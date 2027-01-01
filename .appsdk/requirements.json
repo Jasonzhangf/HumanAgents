@@ -1214,9 +1214,36 @@
         "version": 1
       },
       "version": 45
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "现在鸿蒙的客户端还有一个问题 就是会出现我们刷新的时候整个界面闪 整个页面刷新的情况 不应该这样子",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-harmony-no-refresh-flash-20261231",
+        "requirement_id": "humanagent-harmony-no-refresh-flash",
+        "text": "Fix HarmonyOS client full-page refresh and full-UI flash issues across ArkTS policies, UiOtaUpdater cache, deferred OTA banner, NetworkBridge signature dedup, Web shell transport/resync dedup, non-destructive RefreshLiveState, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.26 (versionCode 27).\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-no-refresh-flash\",\"files\":[\"crates/ha-ui/src/store.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/live_sync/tests.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/ui-ota-policy.test.mjs clients/harmony/tests/endpoint.test.mjs clients/harmony/tests/webview-recovery.test.mjs tests/ui/harmony-client-contract.mjs tests/release/multi-client-wasm-sync.test.mjs\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "现在鸿蒙的客户端还有一个问题 就是会出现我们刷新的时候整个界面闪 整个页面刷新的情况 不应该这样子",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-harmony-no-refresh-flash",
+        "status": "active",
+        "text": "Fix HarmonyOS client full-page refresh and full-UI flash issues across ArkTS policies, UiOtaUpdater cache, deferred OTA banner, NetworkBridge signature dedup, Web shell transport/resync dedup, non-destructive RefreshLiveState, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.26 (versionCode 27).\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-no-refresh-flash\",\"files\":[\"crates/ha-ui/src/store.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/live_sync/tests.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/ui-ota-policy.test.mjs clients/harmony/tests/endpoint.test.mjs clients/harmony/tests/webview-recovery.test.mjs tests/ui/harmony-client-contract.mjs tests/release/multi-client-wasm-sync.test.mjs\"}",
+        "version": 1
+      },
+      "version": 46
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 45
+  "version": 46
 }

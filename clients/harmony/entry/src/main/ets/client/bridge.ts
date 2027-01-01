@@ -17,6 +17,7 @@ interface PickerCommand {
   offset?: number;
   base64?: string;
   buildId?: string;
+  manual?: boolean;
 }
 
 export class EndpointPickerBridge {
@@ -32,11 +33,12 @@ export class EndpointPickerBridge {
   private readonly checkUiBundleUpdate?: () => void;
   private readonly uiOtaBegin?: (manifestJson: string) => boolean;
   private readonly uiOtaChunk?: (fileName: string, offset: number, base64: string) => boolean;
-  private readonly uiOtaCommit?: (buildId: string) => boolean;
+  private readonly uiOtaCommit?: (buildId: string, manual: boolean) => boolean;
   private readonly getUiOtaStatus?: () => Object;
   private readonly setAutoCheckUiOta?: (enabled: boolean) => void;
   private readonly confirmUiOtaBootHealthy?: () => boolean;
   private readonly rollbackUiOta?: () => Object;
+  private readonly applyPendingUiOta?: () => void;
 
   constructor(
     openPicker: () => void,
@@ -51,11 +53,12 @@ export class EndpointPickerBridge {
     checkUiBundleUpdate?: () => void,
     uiOtaBegin?: (manifestJson: string) => boolean,
     uiOtaChunk?: (fileName: string, offset: number, base64: string) => boolean,
-    uiOtaCommit?: (buildId: string) => boolean,
+    uiOtaCommit?: (buildId: string, manual: boolean) => boolean,
     getUiOtaStatus?: () => Object,
     setAutoCheckUiOta?: (enabled: boolean) => void,
     confirmUiOtaBootHealthy?: () => boolean,
     rollbackUiOta?: () => Object,
+    applyPendingUiOta?: () => void,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -74,6 +77,7 @@ export class EndpointPickerBridge {
     this.setAutoCheckUiOta = setAutoCheckUiOta;
     this.confirmUiOtaBootHealthy = confirmUiOtaBootHealthy;
     this.rollbackUiOta = rollbackUiOta;
+    this.applyPendingUiOta = applyPendingUiOta;
   }
 
   postCommand(json: string): string {
@@ -172,7 +176,9 @@ export class EndpointPickerBridge {
         return JSON.stringify({ ok });
       }
       case 'uiOtaCommit': {
-        const ok = this.uiOtaCommit ? this.uiOtaCommit(String(command.buildId ?? '')) : false;
+        const ok = this.uiOtaCommit
+          ? this.uiOtaCommit(String(command.buildId ?? ''), Boolean(command.manual))
+          : false;
         return JSON.stringify({ ok });
       }
       case 'getUiOtaStatus': {
@@ -186,6 +192,12 @@ export class EndpointPickerBridge {
       case 'rollbackUiOta': {
         const result = this.rollbackUiOta ? this.rollbackUiOta() : { rolledBack: false };
         return JSON.stringify({ ok: true, result });
+      }
+      case 'applyPendingUiOta': {
+        if (this.applyPendingUiOta) {
+          this.applyPendingUiOta();
+        }
+        return '{"ok":true}';
       }
       default:
         throw new Error('不支持此原生命令');

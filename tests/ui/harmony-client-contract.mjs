@@ -420,3 +420,60 @@ test('Harmony Index.ets restores main-frame error handlers, boot watchdog, and a
   assert.match(indexSrc, /if \(isTextAsset\) \{\s*response\.setResponseEncoding\('utf-8'\);/);
   assert.match(indexSrc, /runHarmonyRelayUiOta/);
 });
+
+test('Harmony anti-flash and no-surprise-refresh contracts stay enforced across ArkTS, bridge, and web shell', () => {
+  const indexSrc = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(indexSrc, /decideOtaPostPromoteAction\(/);
+  assert.match(indexSrc, /decidePageBeginLoadingOverlay\(/);
+  assert.match(indexSrc, /decideNetworkNotifyAction\(/);
+  assert.match(indexSrc, /applyPendingUiOta/);
+  assert.match(indexSrc, /__HA_ON_HARMONY_OTA_READY__/);
+
+  const onPageEndMatch = indexSrc.match(/\.onPageEnd\(\(\) => \{[\s\S]*?\n      \}\)/);
+  assert.ok(onPageEndMatch, 'onPageEnd handler must exist in Index.ets');
+  assert.doesNotMatch(
+    onPageEndMatch[0],
+    /maybeRunAutoUiOtaCheck\(/,
+    'onPageEnd must not trigger duplicate auto OTA check alongside aboutToAppear launch delay',
+  );
+
+  const colorJson = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/resources/base/element/color.json', import.meta.url),
+    'utf8',
+  );
+  assert.match(colorJson, /#0d0f11/i);
+
+  const abilitySrc = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(abilitySrc, /THEME_BACKGROUND = '#0d0f11'/i);
+
+  const bridgeTs = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/ets/client/bridge.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(bridgeTs, /case 'applyPendingUiOta'/);
+
+  const htmlSrc = fs.readFileSync(
+    new URL('../../docs/ui/v2/index.html', import.meta.url),
+    'utf8',
+  );
+  const wsOnOpenMatch = htmlSrc.match(/ws\.onopen = \(\) => \{[\s\S]*?\/\/ Resumable GET replay/);
+  assert.ok(wsOnOpenMatch, 'ZTermRelayClient ws.onopen block must exist');
+  assert.doesNotMatch(
+    wsOnOpenMatch[0],
+    /runHarmonyRelayUiOta\(/,
+    'ws.onopen must not auto-run Relay UI OTA independently of native Index.ets coordinator',
+  );
+  assert.match(
+    htmlSrc,
+    /document\.querySelector\('\[data-harmony-ota-status="1"\],\s*\[data-ui-act="harmony-rollback-ota"\]'\)/,
+    'syncHarmonyPreferenceBadges must gate synchronous getUiOtaStatus bridge calls on DOM presence',
+  );
+  assert.match(htmlSrc, /window\.__HA_ON_HARMONY_OTA_READY__/);
+  assert.match(htmlSrc, /action:\s*'applyPendingUiOta'/);
+});

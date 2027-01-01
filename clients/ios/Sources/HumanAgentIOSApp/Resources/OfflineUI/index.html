@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="1e82c390ef4df800" />
+  <meta name="ha-ui-build-id" content="bdedb9520d6d70ef" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -850,12 +850,6 @@
               this.sendSseSub(true);
               if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
             }
-            if (harmonyAutoCheckUiOtaEnabled && window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
-              if (Date.now() - lastHarmonyRelayOtaAt >= 300000) {
-                lastHarmonyRelayOtaAt = Date.now();
-                void runHarmonyRelayUiOta(false).catch(() => {});
-              }
-            }
             // Resumable GET replay: re-send idempotent in-flight GETs that survived a socket drop.
             for (const [reqId, entry] of this.pendingHttp.entries()) {
               if (entry.method === 'GET' && entry.payload && !entry.inFlightSent) {
@@ -1148,8 +1142,6 @@
       },
     };
 
-    let lastHarmonyRelayOtaAt = 0;
-
     function callHarmonyBridge(payload) {
       if (!window.HumanAgentHarmony || typeof window.HumanAgentHarmony.postCommand !== 'function') {
         return null;
@@ -1225,12 +1217,14 @@
           },
         });
       }
-      const commitRes = callHarmonyBridge({ action: 'uiOtaCommit', buildId: targetBuild });
+      const commitRes = callHarmonyBridge({ action: 'uiOtaCommit', buildId: targetBuild, manual: Boolean(manual) });
       if (!commitRes || !commitRes.ok) {
         if (manual) setOtaToast('提交中继 UI OTA 失败');
         return { ok: false, updated: false, error: 'uiOtaCommit failed' };
       }
-      setOtaToast(`中继 UI OTA 已就绪（${targetBuild.slice(0, 8)}），正在刷新…`);
+      setOtaToast(manual
+        ? `中继 UI OTA 已就绪（${targetBuild.slice(0, 8)}），正在刷新…`
+        : '新版本界面已下载就绪，可随时点击刷新');
       return { ok: true, updated: true, buildId: targetBuild };
     }
 
@@ -1714,6 +1708,19 @@
             return;
           }
         }
+        // Preserve an active healthy direct endpoint without disturbing SSE or triggering refresh_live_state.
+        const isHardFailReason = reason === 'boot' || reason === 'failover' || reason === 'probe_failed' || reason === 'heartbeat_timeout';
+        if (!isHardFailReason && activeTransportMode !== 'zterm-relay' && activeDirectEndpoint) {
+          const directAlive = await probeEndpointAlive(activeDirectEndpoint, 2500);
+          if (directAlive) {
+            lastStreamActivityAt = Date.now();
+            endpointHealthFailures = 0;
+            if (!activeSse || activeSse.readyState === 2) {
+              ensureSseConnected(`${activeDirectEndpoint}/api/events`);
+            }
+            return;
+          }
+        }
         // Scope direct probes to the selected machine's endpoints when known.
         const selectedHostId = lastMachine?.kind === 'remote' ? lastMachine.hostId : (relayCfg?.hostId || '');
         const matchedHost = selectedHostId ? cachedRelayHosts.find((h) => h.hostId === selectedHostId) : null;
@@ -1724,6 +1731,13 @@
             : (lastMachine?.kind === 'manual' && lastMachine.url
               ? [lastMachine.url]
               : readKnownEndpointCandidates().filter((ep) => isBundledOfflineOrigin() || ep !== currentBase)));
+        if (activeTransportMode === 'zterm-relay' && ZTermRelayClient.connected && reason === 'native_network_change') {
+          const directUpgrade = pool.length ? await raceEndpointHealth(pool, 1400) : '';
+          if (directUpgrade) {
+            switchToDirectTransport(directUpgrade);
+          }
+          return;
+        }
         const winner = pool.length ? await raceEndpointHealth(pool, 1800) : '';
         if (winner) {
           if (activeTransportMode !== classifyDirectTransportKind(winner) || activeDirectEndpoint !== winner || !activeSse || activeSse.readyState === 2) {
@@ -2015,22 +2029,34 @@
       void resolveBestTransport(reason || 'network_change');
     }
 
+    let lastForegroundResumeAt = 0;
+
     function notifyNativeForegroundResume() {
+      const now = Date.now();
+      if (now - lastForegroundResumeAt < 800) return;
+      lastForegroundResumeAt = now;
       sseRetryAttempt = 0;
       ZTermRelayClient.retryAttempt = 0;
-      const idleMs = Date.now() - lastStreamActivityAt;
+      const idleMs = now - lastStreamActivityAt;
+      const hadCursor = lastSseSeq > 0;
       if (activeTransportMode === 'zterm-relay') {
         if (!ZTermRelayClient.connected || idleMs > STREAM_RESUME_STALE_MS) {
           ZTermRelayClient.ensureSocket();
-          ZTermRelayClient.sendSignal({ type: 'ha-ping', ts: Date.now() });
-          if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
+          ZTermRelayClient.sendSignal({ type: 'ha-ping', ts: now });
+          if (!hadCursor && wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
         }
         void probeLiveConnectionNow(false);
+        return;
+      }
+      if (activeSseBaseUrl && (!activeSse || activeSse.readyState === 2)) {
+        ensureSseConnected(activeSseBaseUrl);
+        if (!hadCursor && wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
         return;
       }
       if (idleMs > STREAM_RESUME_STALE_MS || !activeSse || activeSse.readyState !== 1) {
         void resolveBestTransport('foreground_resume');
       } else {
+        if (!hadCursor && wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
         void refreshKnownEndpointCandidates();
       }
     }
@@ -2207,17 +2233,38 @@
     function showClientUpdateReadyBanner(detail) {
       const banner = document.getElementById('ha-client-update-banner');
       const txt = document.getElementById('ha-client-update-text');
+      const installBtn = document.getElementById('ha-client-update-install');
       if (!banner) return;
-      const ver = detail && (detail.versionName || detail.version || '');
-      if (txt) txt.textContent = ver ? `新版本客户端 ${ver} 已下载就绪` : '新版本客户端已下载就绪';
+      const isHarmony = Boolean(window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function');
+      const ver = detail && (detail.versionName || detail.version || (detail.buildId ? String(detail.buildId).slice(0, 8) : ''));
+      if (txt) {
+        if (isHarmony) {
+          txt.textContent = ver ? `新版本界面 ${ver} 已下载就绪` : '新版本界面已下载就绪';
+        } else {
+          txt.textContent = ver ? `新版本客户端 ${ver} 已下载就绪` : '新版本客户端已下载就绪';
+        }
+      }
+      if (installBtn && isHarmony) {
+        installBtn.textContent = '立即刷新';
+      }
       banner.hidden = false;
     }
+
+    window.__HA_ON_HARMONY_OTA_READY__ = (detail) => {
+      showClientUpdateReadyBanner(detail);
+    };
 
     document.getElementById('ha-client-update-dismiss')?.addEventListener('click', () => {
       const banner = document.getElementById('ha-client-update-banner');
       if (banner) banner.hidden = true;
     });
     document.getElementById('ha-client-update-install')?.addEventListener('click', () => {
+      if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+        const banner = document.getElementById('ha-client-update-banner');
+        if (banner) banner.hidden = true;
+        callHarmonyBridge({ action: 'applyPendingUiOta' });
+        return;
+      }
       postNativeBridge({ action: 'installDownloadedUpdate' });
     });
 
@@ -3794,20 +3841,6 @@
       } catch {}
     }
 
-    function handleForegroundResync() {
-      if (document.visibilityState === 'hidden') return;
-      const hadCursor = lastSseSeq > 0;
-      if (activeSseBaseUrl && (!activeSse || activeSse.readyState === 2)) {
-        ensureSseConnected(activeSseBaseUrl);
-        if (!hadCursor && wasmExports) {
-          dispatchAction({ act: 'refresh_live_state' }, true);
-        }
-        return;
-      }
-      if (!hadCursor && wasmExports) {
-        dispatchAction({ act: 'refresh_live_state' }, true);
-      }
-    }
     let composerResizeRaf = 0;
     window.addEventListener('resize', () => {
       if (composerResizeRaf) return;
@@ -3816,9 +3849,6 @@
         resizeComposerInput();
       });
     });
-
-    document.addEventListener('visibilitychange', handleForegroundResync);
-    window.addEventListener('online', handleForegroundResync);
 
     function resizeComposerInput(el) {
       const ta = el && el.id === 'ha-composer-input' ? el : document.getElementById('ha-composer-input');
@@ -3969,7 +3999,11 @@
       if (autoFloatBtn) {
         autoFloatBtn.textContent = harmonyAutoFloatEnabled ? '已开启' : '已关闭';
       }
-      if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+      if (
+        window.HumanAgentHarmony
+        && typeof window.HumanAgentHarmony.postCommand === 'function'
+        && document.querySelector('[data-harmony-ota-status="1"], [data-ui-act="harmony-rollback-ota"]')
+      ) {
         const res = callHarmonyBridge({ action: 'getUiOtaStatus' });
         if (res && res.status) applyHarmonyOtaStatus(res.status);
       }
@@ -4096,6 +4130,7 @@
           action.act === 'ingest_sse_event'
           || action.act === 'ingest_http_response'
           || action.act === 'note_live_connection'
+          || action.act === 'refresh_live_state'
         ),
       );
       if (isBackgroundAction) {
@@ -4106,7 +4141,7 @@
           && action.act === 'ingest_http_response'
           && (String(action.tag || '').startsWith('op:') || action.tag === 'providers_config'),
         );
-        if (includeShell) scheduleShellDiffRender(urgentHttp);
+        if (includeShell && action.act !== 'refresh_live_state') scheduleShellDiffRender(urgentHttp);
         return out;
       }
       pendingHistoryPush = !historyReplaying && ROUTE_PUSH_ACTS.has(String(action && action.act || ''));
