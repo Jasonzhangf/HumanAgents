@@ -14,8 +14,7 @@ use crate::routing::{
 };
 use crate::state::{
     append_jsonl_0600, next_seq, now_iso, read_active_pair_code, read_target,
-    remove_file_if_exists, write_gateway_status, write_target, GatewayHandle, QqCredentials,
-    SharedQqState,
+    write_gateway_status, write_target, GatewayHandle, QqCredentials, SharedQqState,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -429,8 +428,11 @@ async fn handle_c2c_message(
             if let Err(e) = write_target(state_dir, &sender_id, bound_via) {
                 eprintln!("[plugin-qqbot] write target.json failed: {e}");
             }
-            if let Err(e) = remove_file_if_exists(&state_dir.join("pairing.json")) {
-                eprintln!("[plugin-qqbot] remove pairing.json failed: {e}");
+            let pairing_path = state_dir.join("pairing.json");
+            if let Err(e) = std::fs::remove_file(&pairing_path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("[plugin-qqbot] remove {} failed: {e}", pairing_path.display());
+                }
             }
             if let Err(e) = send_text(
                 state,

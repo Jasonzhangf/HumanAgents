@@ -23,7 +23,10 @@ use policy::{
     CUA_ACTION_SPEC_TABLE,
 };
 use serde_json::{json, Value};
-use types::{AppGrantState, DisplayBounds, GrantDecision, MouseButton, Point2D};
+use types::{
+    lookup_label, AppGrantState, DisplayBounds, GrantDecision, MouseButton, Point2D,
+    APP_GRANT_LABELS, MOUSE_BUTTON_LABELS,
+};
 
 const DEFAULT_DRY_RUN_BOUNDS: DisplayBounds = DisplayBounds {
     display_id: 0,
@@ -77,8 +80,10 @@ fn parse_point(params: &Value) -> Result<Point2D, RpcServiceError> {
 
 fn enforce_policy(method: &str, params: &Value, dry_run: bool) -> Result<policy::PolicyOutcome, RpcServiceError> {
     let bundle_id = opt_str(params, "bundleId").or_else(|| opt_str(params, "bundle_id"));
-    let grant_state = AppGrantState::from_opt_str(
+    let grant_state = lookup_label(
+        APP_GRANT_LABELS,
         opt_str(params, "grantState").or_else(|| opt_str(params, "grant_state")),
+        AppGrantState::Unset,
     );
     let outcome = evaluate_policy(method, bundle_id, grant_state, dry_run)
         .map_err(RpcServiceError::invalid_params)?;
@@ -147,8 +152,10 @@ async fn handle_method(
                 .or_else(|| opt_str(&params, "method"))
                 .unwrap_or("cua.click");
             let bundle_id = opt_str(&params, "bundleId").or_else(|| opt_str(&params, "bundle_id"));
-            let grant_state = AppGrantState::from_opt_str(
+            let grant_state = lookup_label(
+                APP_GRANT_LABELS,
                 opt_str(&params, "grantState").or_else(|| opt_str(&params, "grant_state")),
+                AppGrantState::Unset,
             );
             let outcome = evaluate_policy(target_method, bundle_id, grant_state, dry_run)
                 .map_err(RpcServiceError::invalid_params)?;
@@ -244,7 +251,7 @@ async fn handle_method(
             let bounds = parse_display_bounds_override(&params, dry_run)?;
             let (pt, clamped) = clamp_to_display(parse_point(&params)?, bounds)
                 .map_err(RpcServiceError::invalid_params)?;
-            let button = MouseButton::from_opt_str(opt_str(&params, "button"));
+            let button = lookup_label(MOUSE_BUTTON_LABELS, opt_str(&params, "button"), MouseButton::Left);
             let clicks = opt_u64(&params, "clicks").unwrap_or(1) as u32;
             if !dry_run {
                 platform::post_click(pt, button, clicks).map_err(RpcServiceError::internal)?;

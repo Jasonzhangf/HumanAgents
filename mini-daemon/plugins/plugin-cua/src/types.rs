@@ -12,6 +12,17 @@ pub enum CuaRiskTier {
     Critical,
 }
 
+pub fn lookup_label<T: Copy>(table: &[(&str, T)], raw: Option<&str>, fallback: T) -> T {
+    let Some(token) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback;
+    };
+    table
+        .iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(token))
+        .map(|(_, val)| *val)
+        .unwrap_or(fallback)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppGrantState {
@@ -20,15 +31,14 @@ pub enum AppGrantState {
     Denied,
 }
 
-impl AppGrantState {
-    pub fn from_opt_str(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("allowed") | Some("allow") | Some("granted") => Self::Allowed,
-            Some("denied") | Some("deny") | Some("blocked") => Self::Denied,
-            _ => Self::Unset,
-        }
-    }
-}
+pub const APP_GRANT_LABELS: &[(&str, AppGrantState)] = &[
+    ("allowed", AppGrantState::Allowed),
+    ("allow", AppGrantState::Allowed),
+    ("granted", AppGrantState::Allowed),
+    ("denied", AppGrantState::Denied),
+    ("deny", AppGrantState::Denied),
+    ("blocked", AppGrantState::Denied),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,15 +56,11 @@ pub enum MouseButton {
     Center,
 }
 
-impl MouseButton {
-    pub fn from_opt_str(raw: Option<&str>) -> Self {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("right") => Self::Right,
-            Some("middle") | Some("center") => Self::Center,
-            _ => Self::Left,
-        }
-    }
-}
+pub const MOUSE_BUTTON_LABELS: &[(&str, MouseButton)] = &[
+    ("right", MouseButton::Right),
+    ("middle", MouseButton::Center),
+    ("center", MouseButton::Center),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point2D {

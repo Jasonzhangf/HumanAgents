@@ -240,14 +240,6 @@ fn open_file_0600(path: &Path, truncate: bool, append: bool) -> Result<std::fs::
         .map_err(|e| format!("open {} failed: {e}", path.display()))
 }
 
-pub fn remove_file_if_exists(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove {} failed: {e}", path.display())),
-    }
-}
-
 pub fn load_all_credentials(state_dir: &Path) -> Vec<QqCredentials> {
     let Some(parsed) = read_json_safe(&state_dir.join("credentials.json")) else {
         return Vec::new();
@@ -305,7 +297,11 @@ pub fn read_active_app_id(state_dir: &Path) -> Option<String> {
 pub fn write_active_app_id(state_dir: &Path, app_id: Option<&str>) -> Result<(), String> {
     let path = state_dir.join("active-bot.json");
     match app_id.map(str::trim).filter(|s| !s.is_empty()) {
-        None => remove_file_if_exists(&path),
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("remove {} failed: {e}", path.display())),
+        },
         Some(id) => write_json_0600(&path, &json!({ "appId": id, "updatedAt": now_iso() })),
     }
 }

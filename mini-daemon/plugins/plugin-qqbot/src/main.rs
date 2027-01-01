@@ -19,7 +19,7 @@ use routing::canonical_rpc_method;
 use serde_json::{json, Value};
 use state::{
     generate_pairing_file, load_active_credentials, load_all_credentials, mask_id, now_iso,
-    read_active_app_id, read_json_safe, read_target, remove_file_if_exists, save_all_credentials,
+    read_active_app_id, read_json_safe, read_target, save_all_credentials,
     write_active_app_id, write_json_0600, QqOutboundSenderMeta, RuntimeConfig, SharedQqState,
 };
 use std::sync::atomic::Ordering;
@@ -149,10 +149,14 @@ async fn handle_method(
             Ok(json!({ "ok": true, "engine": "rust-native", "qrSession": qr }))
         }
         "qqbot.qr_cancel" => {
-            remove_file_if_exists(&state_dir.join("qr-session.json"))
-                .map_err(RpcServiceError::internal)?;
-            remove_file_if_exists(&state_dir.join("pairing.json"))
-                .map_err(RpcServiceError::internal)?;
+            for name in ["qr-session.json", "pairing.json"] {
+                let p = state_dir.join(name);
+                if let Err(e) = std::fs::remove_file(&p) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(RpcServiceError::internal(format!("remove {} failed: {e}", p.display())));
+                    }
+                }
+            }
             Ok(json!({ "ok": true, "cancelled": true }))
         }
         "qqbot.select_bot" => {

@@ -290,11 +290,11 @@ pub fn list_windows(limit: usize) -> Result<Vec<WindowInfo>, String> {
         if entry.is_null() {
             continue;
         }
-        let window_id = dict_i64(entry, "kCGWindowNumber").unwrap_or(0).max(0) as u64;
-        let pid = dict_i32(entry, "kCGWindowOwnerPID").unwrap_or(0);
+        let window_id = dict_number::<i64>(entry, "kCGWindowNumber", kCFNumberSInt64Type).unwrap_or(0).max(0) as u64;
+        let pid = dict_number::<i32>(entry, "kCGWindowOwnerPID", kCFNumberSInt32Type).unwrap_or(0);
         let owner_name = dict_string(entry, "kCGWindowOwnerName").unwrap_or_default();
         let title = dict_string(entry, "kCGWindowName").unwrap_or_default();
-        let layer = dict_i64(entry, "kCGWindowLayer").unwrap_or(0);
+        let layer = dict_number::<i64>(entry, "kCGWindowLayer", kCFNumberSInt64Type).unwrap_or(0);
         let bounds = dict_bounds(entry).unwrap_or(DisplayBounds {
             display_id: 0,
             x: 0.0,
@@ -395,33 +395,15 @@ fn dict_string(dict: CFDictionaryRef, key: &str) -> Option<String> {
     cf_to_string(dict_value(dict, key)?)
 }
 
-fn dict_i32(dict: CFDictionaryRef, key: &str) -> Option<i32> {
+fn dict_number<T: Copy + Default>(dict: CFDictionaryRef, key: &str, num_type: u32) -> Option<T> {
     let val = dict_value(dict, key)?;
     if unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
         return None;
     }
-    let mut out: i32 = 0;
-    let ok = unsafe { CFNumberGetValue(val as CFNumberRef, kCFNumberSInt32Type, &mut out as *mut i32 as *mut c_void) };
-    ok.then_some(out)
-}
-
-fn dict_i64(dict: CFDictionaryRef, key: &str) -> Option<i64> {
-    let val = dict_value(dict, key)?;
-    if unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
-        return None;
-    }
-    let mut out: i64 = 0;
-    let ok = unsafe { CFNumberGetValue(val as CFNumberRef, kCFNumberSInt64Type, &mut out as *mut i64 as *mut c_void) };
-    ok.then_some(out)
-}
-
-fn dict_f64(dict: CFDictionaryRef, key: &str) -> Option<f64> {
-    let val = dict_value(dict, key)?;
-    if unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
-        return None;
-    }
-    let mut out: f64 = 0.0;
-    let ok = unsafe { CFNumberGetValue(val as CFNumberRef, kCFNumberFloat64Type, &mut out as *mut f64 as *mut c_void) };
+    let mut out = T::default();
+    let ok = unsafe {
+        CFNumberGetValue(val as CFNumberRef, num_type, &mut out as *mut T as *mut c_void)
+    };
     ok.then_some(out)
 }
 
@@ -429,9 +411,9 @@ fn dict_bounds(dict: CFDictionaryRef) -> Option<DisplayBounds> {
     let b = dict_value(dict, "kCGWindowBounds")? as CFDictionaryRef;
     Some(DisplayBounds {
         display_id: 0,
-        x: dict_f64(b, "X")?,
-        y: dict_f64(b, "Y")?,
-        width: dict_f64(b, "Width")?,
-        height: dict_f64(b, "Height")?,
+        x: dict_number::<f64>(b, "X", kCFNumberFloat64Type)?,
+        y: dict_number::<f64>(b, "Y", kCFNumberFloat64Type)?,
+        width: dict_number::<f64>(b, "Width", kCFNumberFloat64Type)?,
+        height: dict_number::<f64>(b, "Height", kCFNumberFloat64Type)?,
     })
 }
