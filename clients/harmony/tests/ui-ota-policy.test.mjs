@@ -7,8 +7,11 @@ import {
   MAX_OTA_BOOT_FAILURES,
   decideOtaAutoCheckAction,
   decideOtaBootReconcileAction,
+  decideOtaPostPromoteAction,
   decideOtaRollbackTarget,
   decideOtaStageGateAction,
+  decideNetworkNotifyAction,
+  decidePageBeginLoadingOverlay,
   decidePublicManifestCheckOutcome,
   isPublicOtaManifestValid,
   isValidSha256Hex,
@@ -213,5 +216,96 @@ test('manifest check, stage gate, and URL helpers validate strictly', () => {
   assert.equal(
     resolvePublicZipUrl(`${DEFAULT_PUBLIC_UI_OTA_MANIFEST_URL}?t=123`, 'https://cdn.example.com/ui.zip'),
     'https://cdn.example.com/ui.zip',
+  );
+});
+
+test('post-promote OTA policy defers silent updates to banner and refreshes only manual or recovery', () => {
+  assert.equal(
+    decideOtaPostPromoteAction({ silent: true, hasPageError: false, renderExited: false, webAttached: true }),
+    'DEFER_BANNER',
+  );
+  assert.equal(
+    decideOtaPostPromoteAction({ silent: false, hasPageError: false, renderExited: false, webAttached: true }),
+    'REFRESH_NOW',
+  );
+  assert.equal(
+    decideOtaPostPromoteAction({ silent: false, hasPageError: false, renderExited: false, webAttached: false }),
+    'DEFER_BANNER',
+  );
+  assert.equal(
+    decideOtaPostPromoteAction({ silent: true, hasPageError: true, renderExited: false, webAttached: true }),
+    'RECREATE_SESSION',
+  );
+  assert.equal(
+    decideOtaPostPromoteAction({ silent: true, hasPageError: false, renderExited: true, webAttached: true }),
+    'RECREATE_SESSION',
+  );
+});
+
+test('onPageBegin loading overlay policy suppresses flash after first render or during error', () => {
+  assert.equal(
+    decidePageBeginLoadingOverlay({ hasPageError: false, hasRenderedOnce: false }),
+    'SHOW_LOADING',
+  );
+  assert.equal(
+    decidePageBeginLoadingOverlay({ hasPageError: false, hasRenderedOnce: true }),
+    'HIDE_LOADING',
+  );
+  assert.equal(
+    decidePageBeginLoadingOverlay({ hasPageError: true, hasRenderedOnce: false }),
+    'HIDE_LOADING',
+  );
+});
+
+test('network notify policy enforces boot quiet window, netLost bypass, and signature dedup', () => {
+  assert.equal(
+    decideNetworkNotifyAction({
+      sinceStartMs: 500,
+      minBootQuietMs: 1200,
+      isNetLost: true,
+      signatureKnown: false,
+      signatureChanged: true,
+    }),
+    'SKIP',
+  );
+  assert.equal(
+    decideNetworkNotifyAction({
+      sinceStartMs: 2000,
+      minBootQuietMs: 1200,
+      isNetLost: true,
+      signatureKnown: true,
+      signatureChanged: false,
+    }),
+    'NOTIFY',
+  );
+  assert.equal(
+    decideNetworkNotifyAction({
+      sinceStartMs: 2000,
+      minBootQuietMs: 1200,
+      isNetLost: false,
+      signatureKnown: true,
+      signatureChanged: false,
+    }),
+    'SKIP',
+  );
+  assert.equal(
+    decideNetworkNotifyAction({
+      sinceStartMs: 2000,
+      minBootQuietMs: 1200,
+      isNetLost: false,
+      signatureKnown: true,
+      signatureChanged: true,
+    }),
+    'NOTIFY',
+  );
+  assert.equal(
+    decideNetworkNotifyAction({
+      sinceStartMs: 2000,
+      minBootQuietMs: 1200,
+      isNetLost: false,
+      signatureKnown: false,
+      signatureChanged: false,
+    }),
+    'NOTIFY',
   );
 });

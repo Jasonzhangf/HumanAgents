@@ -1218,6 +1218,33 @@
     {
       "request": {
         "authorization": {
+          "original_text": "现在鸿蒙的客户端还有一个问题 就是会出现我们刷新的时候整个界面闪 整个页面刷新的情况 不应该这样子",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-harmony-no-refresh-flash-20261231",
+        "requirement_id": "humanagent-harmony-no-refresh-flash",
+        "text": "Fix HarmonyOS client full-page refresh and full-UI flash issues across ArkTS policies, UiOtaUpdater cache, deferred OTA banner, NetworkBridge signature dedup, Web shell transport/resync dedup, non-destructive RefreshLiveState, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.26 (versionCode 27).\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-no-refresh-flash\",\"files\":[\"crates/ha-ui/src/store.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/live_sync/tests.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/ui-ota-policy.test.mjs clients/harmony/tests/endpoint.test.mjs clients/harmony/tests/webview-recovery.test.mjs tests/ui/harmony-client-contract.mjs tests/release/multi-client-wasm-sync.test.mjs\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "现在鸿蒙的客户端还有一个问题 就是会出现我们刷新的时候整个界面闪 整个页面刷新的情况 不应该这样子",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-harmony-no-refresh-flash",
+        "status": "active",
+        "text": "Fix HarmonyOS client full-page refresh and full-UI flash issues across ArkTS policies, UiOtaUpdater cache, deferred OTA banner, NetworkBridge signature dedup, Web shell transport/resync dedup, non-destructive RefreshLiveState, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.26 (versionCode 27).\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-no-refresh-flash\",\"files\":[\"crates/ha-ui/src/store.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/live_sync/tests.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/ui-ota-policy.test.mjs clients/harmony/tests/endpoint.test.mjs clients/harmony/tests/webview-recovery.test.mjs tests/ui/harmony-client-contract.mjs tests/release/multi-client-wasm-sync.test.mjs\"}",
+        "version": 1
+      },
+      "version": 46
+    },
+    {
+      "request": {
+        "authorization": {
           "original_text": "我同意都是按你的推荐来做 唯一的区别是我们一次性做完收工 swarm it",
           "role": "user",
           "source": "当前会话用户明确指令（2026-12-31）"
@@ -1240,10 +1267,10 @@
         "text": "Replace multi-hop relay and heavy Kanban UI with Unified Scoped Board, @mention wake table, non-blocking automated Ticket FSM, scoped HTTP board query route, and flat 2-tab Dialogue/Board UI.\nappsdk-feature: {\"feature_id\":\"FEAT-unified-scoped-board\",\"files\":[\"crates/ha-operators/src/fsm/ticket_fsm_op.rs\",\"crates/ha-operators/src/runtime_wire_op.rs\",\"crates/ha-operators/src/subjects/s11_project_center/project_center_op/swarm_wake.rs\",\"crates/ha-server/src/routes/query_table.rs\",\"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\"crates/ha-ui/src/chips/project_global_panels_chip.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/wire_tables.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib --quiet && cargo test -p ha-ui --lib --quiet && cargo test -p ha-server --lib query_table --quiet && pnpm run test:gates\"}",
         "version": 1
       },
-      "version": 46
+      "version": 47
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 46
+  "version": 47
 }

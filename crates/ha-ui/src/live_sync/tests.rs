@@ -392,6 +392,66 @@
     }
 
     #[test]
+    fn refresh_live_state_preserves_authoritative_projection_while_resetting_version_watermark() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_proj"), None);
+        store.pending_http_effects.clear();
+        ingest_http_response(
+            &mut store,
+            "state_snapshot",
+            200,
+            "application/json",
+            r#"{"tasksVersion":50,"projection":{"tasksVersion":50,"agents":{"global:ceo":{"runtimeStatus":"busy"}},"projects":{}}}"#,
+        );
+        assert!(store.authoritative_projection.is_some());
+        assert_eq!(store.authoritative_projection_version, 50);
+
+        store
+            .apply_action(crate::store::UiV2Action::RefreshLiveState)
+            .unwrap();
+        assert!(
+            store.authoritative_projection.is_some(),
+            "RefreshLiveState must keep existing authoritative_projection visible while reconnecting"
+        );
+        assert_eq!(
+            store.authoritative_projection_version, 0,
+            "RefreshLiveState must reset version watermark so post-restart snapshots are accepted"
+        );
+
+        ingest_http_response(
+            &mut store,
+            "state_snapshot",
+            200,
+            "application/json",
+            r#"{"tasksVersion":3,"projection":{"tasksVersion":3,"agents":{"global:ceo":{"runtimeStatus":"idle"}},"projects":{}}}"#,
+        );
+        assert_eq!(store.authoritative_projection_version, 3);
+        assert_eq!(
+            store.agent_runtime_status.get("global:ceo").copied(),
+            Some(ha_types::AgentRuntimeStatus::Idle)
+        );
+    }
+
+    #[test]
+    fn queue_session_hydration_skips_loading_flag_for_already_loaded_slot() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_slot"), None);
+        store.live_hydrating = false;
+        let ak = store.active_agent_key.clone();
+        let slot_key = store.active_session_slot_key();
+        store.chat_loaded_slots.insert(slot_key.clone());
+        store.chat_loading_slots.clear();
+        store.pending_http_effects.clear();
+
+        queue_session_hydration(&mut store, &ak);
+        assert!(
+            !store.chat_loading_slots.contains(&slot_key),
+            "already-loaded chat slot must not re-enter loading state on background refresh"
+        );
+        assert!(!store.is_active_chat_loading());
+    }
+
+    #[test]
     fn live_waiting_ask_card_is_deduplicated_and_resolve_ask_user_clears_optimistically() {
         let mut store = UiV2AppStore::demo(1360);
         enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_ask"), None);

@@ -65,6 +65,7 @@ const HARMONY_SUPPORTED_ACTIONS = new Set([
   'setAutoCheckUiOta',
   'confirmUiOtaBootHealthy',
   'rollbackUiOta',
+  'applyPendingUiOta',
   'takeInboundItem',
 ]);
 
