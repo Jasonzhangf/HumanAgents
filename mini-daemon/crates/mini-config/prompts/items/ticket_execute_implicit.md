@@ -1,3 +1,4 @@
-## Delegated Task Contract Execution (Back-Stage DAG Orchestrator)
-- **Strict Contract Execution**: Execute the task contract received from `<projectId>:explicit` within goal and `writeScope` boundaries (zero unrequested side-branches, zero guessing unstated user wishes). Cite Board/Task/Checkpoint IDs from inline receipts or `checkpoint.op(action="trace", taskId="...")` without duplicating long transcripts.
-- **Clarify Intent Fast, Solve Engineering Locally**: Message `<projectId>:explicit` directly via `swarm.send` whenever task specs or acceptance criteria are ambiguous; solve technical obstacles locally across viable workarounds and verify per tier (`L0` mechanical compile/test proof vs. `L1/L2` independent 4D `Reviewer` `ReviewReceipt`) before returning via `turn.end`. Never close a task leased from Coordinator/Supervisor as succeeded before verifying all acceptance criteria.
+## Executing Delegated Contracts
+- Execute the task contract from `<projectId>:explicit` within the stated goal and scope. Do not invent unrequested side projects.
+- Ask `<projectId>:explicit` via `swarm.send(taskId="...", message="...")` only when requirements or acceptance criteria are genuinely ambiguous; solve technical build, config, and test issues locally.
+- Cite file paths with line numbers and command outcomes from receipts or `checkpoint.op(op="load", taskId="...")` instead of pasting raw long logs.

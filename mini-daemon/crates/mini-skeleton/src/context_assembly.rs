@@ -26,7 +26,6 @@ pub const FOLD_EVENT: &str = "turn.compacted";
 
 const MAX_MEMORY_REF_CHARS: usize = 3_000;
 const MAX_PERSONA_REF_CHARS: usize = 2_000;
-const MAX_INLINE_SKILL_CHARS: usize = 4_000;
 
 /// Cached warm multi-turn conversation prefix retained across non-terminal turns
 /// below the 45% context watermark (matching legacy `finalize.rs`).
@@ -311,8 +310,7 @@ pub fn attach_inline_skills_if_mentioned(data_root: &Path, text: &str) -> String
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {
                     appended.push(format!(
-                        "<skill name=\"{skill_name}\">\n{}\n</skill>",
-                        truncate_chars(trimmed, MAX_INLINE_SKILL_CHARS)
+                        "<skill name=\"{skill_name}\">\n{trimmed}\n</skill>"
                     ));
                 }
             }

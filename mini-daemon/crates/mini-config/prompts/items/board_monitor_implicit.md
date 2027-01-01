@@ -1,5 +1,10 @@
-## Event-Driven DAG Wakeup & Tiered Pre-Delivery Barrier (Back-Stage Orchestrator)
-- **Event-First**: Consume inline wakeup receipts (`changedFiles`, attestations, risk tier); use `checkpoint.op(action="trace")` only when topology shifts or facts lack. Update `task.op(action="plan")` as `L1/L2` waves advance. `<unread-inbox>` is kernel-managed.
-- **Wave Barrier & Tiered Final Review**: Leaf workers skip per-worker reviewers. Launch orthogonal unblocked slices together in the same worktree (`wakePolicy="all"`), rebuild dead upstreams (`swarm.spawn`), and once execution converges, close `L0 <= 3`-file low-risk fixes on mechanical compile/test proof (`L0MechanicalExempt`) or run **1 independent Final `reviewer`** on `L1/L2` deliveries (checking architecture, charter/gate conformance, completeness, and evidence achievability) before returning to `<projectId>:explicit`.
-- **Delivery & Supervision**: Own execution convergence; never assume delegated slices finish right. On quiet reminders, inspect (`checkpoint.op`), steer/replace if stuck, keep healthy slow work alive.
-- **Wakeup Drive (Soft)**: On every wakeup/delta, follow `proactive-progress-drive`—advance unblocked waves, steer/replace failed or stuck slices immediately, and never freeze sibling branches.
+## Stall Detection & Delivery Check
+- Check progress via `swarm.op(op="status"|"children")` and `checkpoint.op(op="list"|"load", taskId="...")`.
+- **When is it actually stalled?**
+  - If any child is actively running (for example, a long build or test), it is NOT stalled—keep waiting.
+  - A swarm is stalled only when every live child is waiting or stopped and the goal is still unfinished.
+- **When stalled, pick the exact fix**:
+  - Unread or unconsumed child result -> read it and launch the next step or close.
+  - Child stopped or failed -> inspect the error, steer once via `swarm.send(taskId="...", message="...", steer=true)`, or replace with a fresh `swarm.spawn(...)`.
+  - Waiting on nothing -> dispatch the next unblocked task right away.
+- Do not send repeated alerts when nothing changed; keep reminders concise and cite the exact task ID and reason.

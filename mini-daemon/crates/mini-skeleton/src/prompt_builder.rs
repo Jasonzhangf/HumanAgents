@@ -14,16 +14,12 @@
 //!   4. `# Workspace` (role, agent_key, workspace cwd placed at tail so prefix stays shared)
 
 use crate::declarative_host::DeclarativeSnapshot;
-use crate::turn_telemetry::truncate_chars;
 use mini_config::{
-    is_global_bp1_role, routed_skills_for_role_id, split_core_identity_and_role_body,
-    TOOL_SCHEMA_V2_MANIFEST,
+    is_global_bp1_role, routed_skills_for_role_id, skill_trigger_hint,
+    split_core_identity_and_role_body, TOOL_SCHEMA_V2_MANIFEST,
 };
 use std::fs;
 use std::path::Path;
-
-const MAX_GLOBAL_AGENTS_CHARS: usize = 6_000;
-const MAX_PROJECT_AGENTS_CHARS: usize = 4_000;
 
 /// Two-block BP1 system prompt output plus optional dynamic project `AGENTS.md` tail
 /// for global roles (`ceo`, `memory`).
@@ -35,7 +31,7 @@ pub struct AssembledSystemPrompt {
     pub dynamic_project_agents_tail: Option<String>,
 }
 
-fn read_bounded_file(path: &Path, max_chars: usize) -> Option<String> {
+fn read_full_text_file(path: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }
@@ -44,15 +40,12 @@ fn read_bounded_file(path: &Path, max_chars: usize) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    Some(truncate_chars(trimmed, max_chars))
+    Some(trimmed.to_string())
 }
 
 fn load_global_agents_md() -> Option<String> {
     let home = std::env::var("HOME").ok()?;
-    read_bounded_file(
-        &Path::new(&home).join(".agents").join("AGENTS.md"),
-        MAX_GLOBAL_AGENTS_CHARS,
-    )
+    read_full_text_file(&Path::new(&home).join(".agents").join("AGENTS.md"))
 }
 
 /// Assemble a two-block BP1 system prompt for `role` with strict byte-0 prefix stability.
@@ -74,7 +67,7 @@ pub fn assemble_role_system_prompt(
 
     let (core_identity, role_body) = split_core_identity_and_role_body(compiled);
     let global_agents = load_global_agents_md();
-    let project_agents = read_bounded_file(&workspace_cwd.join("AGENTS.md"), MAX_PROJECT_AGENTS_CHARS);
+    let project_agents = read_full_text_file(&workspace_cwd.join("AGENTS.md"));
     let is_global_role = is_global_bp1_role(role);
 
     let mut bp0_parts = Vec::new();
@@ -145,15 +138,18 @@ pub fn assemble_role_system_prompt(
             .iter()
             .map(|name| {
                 let path = data_root.join("skills").join(name).join("SKILL.md");
+                let trigger = skill_trigger_hint(name)
+                    .map(|w| format!(" ({w})"))
+                    .unwrap_or_default();
                 if path.is_file() {
-                    format!("- {name}: `{}`", path.display())
+                    format!("- {name}{trigger}: `{}`", path.display())
                 } else {
-                    format!("- {name}")
+                    format!("- {name}{trigger}")
                 }
             })
             .collect();
         bp1_parts.push(format!(
-            "# Available Skills (load via read_file only when the current step needs them)\n{}",
+            "# Available Skills (load full SKILL.md via read_file when its trigger matches)\n{}",
             skill_lines.join("\n")
         ));
     }
