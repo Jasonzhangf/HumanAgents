@@ -180,6 +180,7 @@ pub struct MiniPromptRoleRow {
     pub title: &'static str,
     pub read_only: bool,
     pub global_bp1_only: bool,
+    pub include_persona_profile: bool,
     pub item_ids: &'static [&'static str],
     pub routed_skills: &'static [&'static str],
     pub allowed_tools: &'static [&'static str],
@@ -192,6 +193,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Top-Level Governance Supervisor (CEO)",
         read_only: false,
         global_bp1_only: true,
+        include_persona_profile: true,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -221,6 +223,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Front-Stage Interaction Coordinator",
         read_only: false,
         global_bp1_only: false,
+        include_persona_profile: true,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -252,6 +255,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Back-Stage DAG Orchestrator",
         read_only: false,
         global_bp1_only: false,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -282,6 +286,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Scoped Leaf Execution Worker",
         read_only: false,
         global_bp1_only: false,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -309,6 +314,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Independent Read-Only Verification Reviewer",
         read_only: true,
         global_bp1_only: false,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -334,6 +340,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Independent Read-Only Deep Audit Agent",
         read_only: true,
         global_bp1_only: false,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -357,6 +364,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Autonomous Specialist Mode (TechMaster)",
         read_only: false,
         global_bp1_only: false,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "engineering_discipline",
@@ -395,6 +403,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Offline Episodic-to-Semantic Memory Consolidator",
         read_only: true,
         global_bp1_only: true,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "tools_intel_read",
@@ -410,6 +419,7 @@ pub const MINI_PROMPT_ROLE_COMPOSITION_TABLE: &[MiniPromptRoleRow] = &[
         title: "Dual-Track Reconciliation Sentinel",
         read_only: false,
         global_bp1_only: false,
+        include_persona_profile: false,
         item_ids: &[
             "core_identity",
             "tools_intel_read",
@@ -504,6 +514,29 @@ pub fn allowed_tools_for_role_id(role_id: &str) -> &'static [&'static str] {
 /// in the dynamic tail so BP1 stays cache-hot across workspaces.
 pub fn is_global_bp1_role(role_id: &str) -> bool {
     lookup_prompt_role(role_id).is_some_and(|r| r.global_bp1_only)
+}
+
+/// Returns true iff `role_id` loads `<persona-and-user-profile>` (`SOUL.md` / `USER.md`).
+pub fn role_includes_persona_profile(role_id: &str) -> bool {
+    lookup_prompt_role(role_id).is_some_and(|r| r.include_persona_profile)
+}
+
+/// Canonical terminal `turn.end` completion status whitelist (SSOT shared across
+/// `turn_settlement` and `context_assembly`).
+pub const TURN_END_TERMINAL_STATUSES: &[&str] = &[
+    "completed",
+    "succeeded",
+    "done",
+    "ok",
+    "closed",
+    "resolved",
+    "finished",
+];
+
+/// Returns true iff `status` represents a clean terminal completion on `turn.end`.
+pub fn is_terminal_complete_turn_end_status(status: &str) -> bool {
+    let norm = status.trim().to_ascii_lowercase();
+    TURN_END_TERMINAL_STATUSES.iter().any(|s| *s == norm)
 }
 
 #[cfg(test)]

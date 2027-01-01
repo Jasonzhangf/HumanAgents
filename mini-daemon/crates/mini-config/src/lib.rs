@@ -31,10 +31,11 @@ pub use declarative::{
 };
 pub use ontology::{mini_ontology, MINI_OBJECTS, MINI_RELATIONS};
 pub use prompt_table::{
-    allowed_tools_for_role_id, compile_role_prompt, is_global_bp1_role, lookup_prompt_item,
-    lookup_prompt_role, routed_skills_for_role_id, split_core_identity_and_role_body,
+    allowed_tools_for_role_id, compile_role_prompt, is_global_bp1_role,
+    is_terminal_complete_turn_end_status, lookup_prompt_item, lookup_prompt_role,
+    role_includes_persona_profile, routed_skills_for_role_id, split_core_identity_and_role_body,
     MiniPromptRoleRow, MINI_PROMPT_ITEM_TABLE, MINI_PROMPT_KERNEL_TOKEN_TABLE,
-    MINI_PROMPT_ROLE_COMPOSITION_TABLE,
+    MINI_PROMPT_ROLE_COMPOSITION_TABLE, TURN_END_TERMINAL_STATUSES,
 };
 pub use provider_config::*;
 pub use sidecar_proto::{

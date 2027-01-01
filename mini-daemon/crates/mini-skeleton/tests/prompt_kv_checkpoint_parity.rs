@@ -259,3 +259,132 @@ fn prompt_cache_key_deterministic_and_clamped_to_64_chars() {
     assert!(k1.len() <= 64);
     assert!(k1.starts_with("ha-task-"));
 }
+
+#[tokio::test]
+async fn compaction_preserves_full_bp1_bp3_prefix_memory_persona_checkpoints_and_directive() {
+    let root = tmp_dir("anti-amnesia");
+    let mut cfg = MiniRuntimeConfig::for_data_root(root.clone());
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt: Arc<MiniRuntime> = MiniRuntime::boot(cfg).await.expect("boot");
+    let task = rt.create_task("aa".into(), "keep prefix".into(), Some("proj-aa".into()), None).expect("task");
+
+    let mk = |role: mini_config::MessageRole, content: &str, tcs: Vec<mini_config::ModelToolCall>, tc_id: Option<&str>| ModelMessage {
+        role,
+        content: content.to_string(),
+        images: Vec::new(),
+        tool_calls: tcs,
+        tool_call_id: tc_id.map(str::to_string),
+        extra: BTreeMap::new(),
+    };
+    let tc = |id: &str| mini_config::ModelToolCall {
+        id: id.to_string(),
+        name: "read_file".to_string(),
+        arguments: json!({"path": "a.rs"}),
+        extra: BTreeMap::new(),
+    };
+
+    let mut msgs = vec![
+        mk(mini_config::MessageRole::System, "SYS_BP0_BP1", vec![], None),
+        mk(mini_config::MessageRole::User, "<project-memory-reference>MEM</project-memory-reference>", vec![], None),
+        mk(mini_config::MessageRole::User, "<persona-and-user-profile>PERSONA</persona-and-user-profile>", vec![], None),
+        mk(mini_config::MessageRole::User, "<historical-checkpoints-reference>CP</historical-checkpoints-reference>", vec![], None),
+        mk(mini_config::MessageRole::User, "ORIGINAL_DIRECTIVE_KEEP_ME", vec![], None),
+    ];
+    for i in 1..=5 {
+        let id = format!("c{i}");
+        msgs.push(mk(mini_config::MessageRole::Assistant, &format!("step-{i}"), vec![tc(&id)], None));
+        msgs.push(mk(mini_config::MessageRole::Tool, &format!("res-{i}"), vec![], Some(&id)));
+    }
+
+    let cp_id = mini_skeleton::context_assembly::compact_messages_and_commit_checkpoint(
+        &rt,
+        &task.task_id,
+        &mut msgs,
+        5,
+        180_000,
+        200_000,
+    )
+    .expect("must compact middle turns while keeping full prefix");
+
+    assert_eq!(msgs[0].content, "SYS_BP0_BP1");
+    assert_eq!(msgs[1].content, "<project-memory-reference>MEM</project-memory-reference>");
+    assert_eq!(msgs[2].content, "<persona-and-user-profile>PERSONA</persona-and-user-profile>");
+    assert_eq!(msgs[3].content, "<historical-checkpoints-reference>CP</historical-checkpoints-reference>");
+    assert_eq!(msgs[4].content, "ORIGINAL_DIRECTIVE_KEEP_ME");
+    assert!(msgs[5].content.contains(&cp_id));
+    assert_ne!(msgs[6].role, mini_config::MessageRole::Tool, "no orphan tool message");
+
+    rt.shutdown().await;
+    if let Err(e) = fs::remove_dir_all(&root) {
+        eprintln!("cleanup warning: {e}");
+    }
+}
+
+#[tokio::test]
+async fn warm_resume_never_duplicates_original_directive_and_guards_assistant_tail() {
+    let root = tmp_dir("warm-dedup");
+    let mut cfg = MiniRuntimeConfig::for_data_root(root.clone());
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt: Arc<MiniRuntime> = MiniRuntime::boot(cfg).await.expect("boot");
+    let task = rt.create_task("wd".into(), "original directive".into(), Some("proj-wd".into()), None).expect("task");
+
+    let pinned = rt.declarative.snapshot();
+    let req = MultiTurnRequest {
+        task_id: task.task_id.clone(),
+        agent_key: "proj-wd:worker".into(),
+        session_id: "main".into(),
+        role: "worker".into(),
+        project_id: Some("proj-wd".into()),
+        message: "UNIQUE_ORIG_DIRECTIVE_987".into(),
+        workspace_root: Some(root.clone()),
+        max_steps: 4,
+        delay_ms: None,
+        estimated_context_tokens: None,
+        context_window_tokens: Some(100_000),
+        scripted_steps: Vec::new(),
+        record_user_chat: false,
+    };
+    let cold = assemble_or_resume_turn_context(&rt, &pinned, &req, &root, &[]);
+    let mut with_assistant_tail = cold.messages.clone();
+    with_assistant_tail.push(ModelMessage {
+        role: mini_config::MessageRole::Assistant,
+        content: "partial assistant turn".into(),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        extra: BTreeMap::new(),
+    });
+    rt.live_turn_contexts.lock().expect("lock").insert(
+        task.task_id.clone(),
+        LiveTurnContext {
+            system_prefix: cold.system.full_text.clone(),
+            system_shared_prefix: cold.system.shared_prefix.clone(),
+            system_role_suffix: cold.system.role_suffix.clone(),
+            messages: with_assistant_tail,
+            checkpoint_count: cold.checkpoint_count,
+            seen_journal_len: cold.seen_journal_len,
+            prompt_cache_key: cold.prompt_cache_key.clone(),
+            role: "worker".into(),
+        },
+    );
+
+    let warm = assemble_or_resume_turn_context(&rt, &pinned, &req, &root, &[]);
+    assert!(warm.resumed_warm);
+    let dup_count = warm
+        .messages
+        .iter()
+        .filter(|m| m.content.contains("UNIQUE_ORIG_DIRECTIVE_987"))
+        .count();
+    assert_eq!(dup_count, 1, "original directive must not be duplicated on warm resume");
+    assert_eq!(
+        warm.messages.last().map(|m| m.role),
+        Some(mini_config::MessageRole::User),
+        "warm resume must not end with assistant message"
+    );
+    assert!(warm.messages.last().is_some_and(|m| m.content.contains("[Wakeup]")));
+
+    rt.shutdown().await;
+    if let Err(e) = fs::remove_dir_all(&root) {
+        eprintln!("cleanup warning: {e}");
+    }
+}

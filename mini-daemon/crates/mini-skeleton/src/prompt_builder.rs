@@ -116,14 +116,9 @@ pub fn assemble_role_system_prompt(
             bp1_parts.push(role_body.to_string());
         }
     }
-    if !pinned
-        .bundle
-        .role_prompts
-        .contains_key(role)
-        && matches!(
-            role,
-            "ceo" | "explicit" | "implicit" | "worker" | "reviewer" | "auditor" | "tech_master"
-        )
+    if !pinned.bundle.role_prompts.contains_key(role)
+        && mini_config::lookup_prompt_role(role)
+            .is_some_and(|r| r.item_ids.contains(&"engineering_discipline"))
     {
         bp1_parts.push(crate::builtin_skills::ENGINEERING_DISCIPLINE_PROMPT.trim().to_string());
     }
