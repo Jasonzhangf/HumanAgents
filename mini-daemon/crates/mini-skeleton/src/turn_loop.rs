@@ -87,6 +87,8 @@ pub struct MultiTurnOutcome {
     pub tool_calls_executed: usize,
     pub stopped: bool,
     pub awaiting_human: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_end_status: Option<String>,
     pub compacted_checkpoint_id: Option<String>,
     pub pinned_bundle_version: String,
     pub pinned_bundle_revision: u64,
@@ -209,6 +211,7 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut stopped = false;
     let mut awaiting_human = false;
     let mut delivered_user_reply = false;
+    let mut turn_end_status: Option<String> = None;
     let mut compacted_cp_id: Option<String> = None;
     let mut last_compacted_msg_len: Option<usize> = None;
     let mut usage_stats = StepUsageTelemetry::default();
@@ -528,6 +531,12 @@ pub async fn run_multi_turn_agent_with_permits(
                 delivered_user_reply = true;
             }
             if tc.name == "turn.end" && res.ok {
+                turn_end_status = tc
+                    .arguments
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
                 let is_interactive = req.role.eq_ignore_ascii_case("explicit")
                     || req.role.eq_ignore_ascii_case("ceo");
                 if is_interactive && !delivered_user_reply {
@@ -611,6 +620,7 @@ pub async fn run_multi_turn_agent_with_permits(
         tool_calls_executed,
         stopped,
         awaiting_human,
+        turn_end_status,
         compacted_checkpoint_id: compacted_cp_id,
         pinned_bundle_version: pinned.version.clone(),
         pinned_bundle_revision: pinned.revision,

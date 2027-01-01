@@ -249,27 +249,68 @@ async fn run_one_dispatched_task(
                     latest.stage = TaskStage::WaitingUser;
                     append_lifecycle_event(&rt, &task_id, "task.waiting", BTreeMap::new());
                 } else {
-                    latest.status = TaskStatus::Succeeded;
-                    latest.stage = TaskStage::Closed;
-                    let final_summary = outcome.final_reply.clone();
-                    if !outcome.final_reply.is_empty() {
-                        latest
-                            .extra
-                            .insert("summary".to_string(), Value::String(outcome.final_reply));
+                    let has_live_children = rt.store.snapshot().tasks.values().any(|c| {
+                        c.parent_task_id.as_deref() == Some(task_id.as_str())
+                            && !is_task_archived(c)
+                            && !matches!(
+                                c.status,
+                                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                            )
+                    });
+                    let yield_waiting = has_live_children
+                        || matches!(
+                            outcome.turn_end_status.as_deref(),
+                            Some(
+                                "in_progress"
+                                    | "active"
+                                    | "waiting"
+                                    | "waiting_children"
+                                    | "pending"
+                                    | "running"
+                                    | "yield"
+                            )
+                        );
+                    if yield_waiting {
+                        latest.status = TaskStatus::Waiting;
+                        latest.stage = TaskStage::WaitingUser;
+                        if !outcome.final_reply.is_empty() {
+                            latest
+                                .extra
+                                .insert("summary".to_string(), Value::String(outcome.final_reply));
+                        }
+                        let reason = outcome
+                            .turn_end_status
+                            .clone()
+                            .unwrap_or_else(|| "waiting_children".to_string());
+                        append_lifecycle_event(
+                            &rt,
+                            &task_id,
+                            "task.waiting",
+                            BTreeMap::from([("reason".to_string(), json!(reason))]),
+                        );
+                    } else {
+                        latest.status = TaskStatus::Succeeded;
+                        latest.stage = TaskStage::Closed;
+                        let final_summary = outcome.final_reply.clone();
+                        if !outcome.final_reply.is_empty() {
+                            latest
+                                .extra
+                                .insert("summary".to_string(), Value::String(outcome.final_reply));
+                        }
+                        append_lifecycle_event(
+                            &rt,
+                            &task_id,
+                            "task.closed",
+                            BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
+                        );
+                        rt.store.update_task_in_memory(latest.clone());
+                        rt.sync_active_tasks_index();
+                        publish_task_state(&rt, &latest);
+                        rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
+                        cooldowns.lock().await.remove(&task_id);
+                        rt.queue_notify.notify_one();
+                        return;
                     }
-                    append_lifecycle_event(
-                        &rt,
-                        &task_id,
-                        "task.closed",
-                        BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
-                    );
-                    rt.store.update_task_in_memory(latest.clone());
-                    rt.sync_active_tasks_index();
-                    publish_task_state(&rt, &latest);
-                    rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
-                    cooldowns.lock().await.remove(&task_id);
-                    rt.queue_notify.notify_one();
-                    return;
                 }
                 rt.store.update_task_in_memory(latest.clone());
                 rt.sync_active_tasks_index();
