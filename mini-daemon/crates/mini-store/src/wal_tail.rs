@@ -58,6 +58,8 @@ const LIFECYCLE_OR_CHECKPOINT_KINDS: &[&str] = &[
     "task.resumed",
     "task.retry",
     "task.waiting",
+    "task.blocked",
+    "task.accepted",
     "task.handoff",
 ];
 

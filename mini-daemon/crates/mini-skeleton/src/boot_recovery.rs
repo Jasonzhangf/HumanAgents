@@ -14,7 +14,6 @@ use crate::pause_control::{
     StartupInferenceGateState,
 };
 use crate::projection::is_task_archived;
-use crate::queue_pump::is_recoverable_blocked_task;
 use crate::runtime::{BootRecoveryReport, MiniRuntime};
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{ManagedExecJob, TaskSnapshot, TaskStage, TaskStatus};
@@ -76,19 +75,23 @@ pub(crate) fn mark_interrupted_exec_jobs_on_boot(
     interrupted_tasks
 }
 
-/// Collect parent task IDs that currently have at least one live non-archived child.
+/// Returns `true` when `child` is still actively executing or queued/waiting.
+/// `Blocked` and `ReadyForReview` children MUST NOT trap parents in `waiting_children`.
+pub(crate) fn is_live_inflight_child(child: &TaskSnapshot) -> bool {
+    !is_task_archived(child)
+        && matches!(
+            child.status,
+            TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running | TaskStatus::Waiting
+        )
+}
+
+/// Collect parent task IDs that currently have at least one live in-flight non-archived child.
 pub(crate) fn collect_parents_with_live_children(
     tasks: &BTreeMap<String, TaskSnapshot>,
 ) -> BTreeSet<String> {
     tasks
         .values()
-        .filter(|child| {
-            !is_task_archived(child)
-                && !matches!(
-                    child.status,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                )
-        })
+        .filter(|child| is_live_inflight_child(child))
         .filter_map(|child| child.parent_task_id.clone())
         .collect()
 }
@@ -188,11 +191,15 @@ pub(crate) fn recover_task_map(
             && !parents_with_live_children.contains(&task.task_id)
             && !pending_timer_tids.contains(&task.task_id)
             && !task.directive.trim().is_empty();
-        let is_rec_blocked = is_recoverable_blocked_task(task)
+        let is_blocked_resumable = task.status == TaskStatus::Blocked
+            && !task.quarantined
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+            && !task.directive.trim().is_empty()
             && task.crash_count < tunables.poison_pill_crash_threshold;
 
         // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
-        if outcome.quarantine_poison_pill && !is_rec_blocked {
+        if outcome.quarantine_poison_pill && !is_blocked_resumable {
             task.quarantined = true;
             task.status = TaskStatus::Blocked;
             task.stage = TaskStage::BlockedEscalated;
@@ -201,10 +208,12 @@ pub(crate) fn recover_task_map(
         } else if task.status == TaskStatus::Running
             || (task.status == TaskStatus::Created && !task.directive.trim().is_empty())
             || is_orphan_waiting
-            || is_rec_blocked
+            || is_blocked_resumable
         {
-            if is_rec_blocked {
+            if is_blocked_resumable {
                 task.retry_count = 0;
+                task.last_error = None;
+                task.extra.remove("autoRecoveryWaves");
             }
             task.status = TaskStatus::Queued;
             task.stage = TaskStage::Dispatching;
@@ -249,8 +258,9 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
     }
 
     let mut to_wake = Vec::new();
+    let mut blocked_to_resume = Vec::new();
     for task in snap.tasks.values() {
-        if is_task_archived(task) || task.quarantined || task.status != TaskStatus::Waiting {
+        if is_task_archived(task) || task.quarantined {
             continue;
         }
         let ak = infer_task_agent_key(task);
@@ -260,6 +270,13 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
         if task.pending_ask.is_some() || task.pending_approval.is_some() {
             continue;
         }
+        if task.status == TaskStatus::Blocked && !task.directive.trim().is_empty() {
+            blocked_to_resume.push(task.clone());
+            continue;
+        }
+        if task.status != TaskStatus::Waiting {
+            continue;
+        }
         if pending_timer_tids.contains(&task.task_id) {
             continue;
         }
@@ -267,15 +284,7 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
         let ready_review_only = parents_with_review_child.contains(&task.task_id)
             && !snap.tasks.values().any(|c| {
                 c.parent_task_id.as_deref() == Some(task.task_id.as_str())
-                    && !is_task_archived(c)
-                    && matches!(
-                        c.status,
-                        TaskStatus::Created
-                            | TaskStatus::Queued
-                            | TaskStatus::Running
-                            | TaskStatus::Waiting
-                            | TaskStatus::Blocked
-                    )
+                    && is_live_inflight_child(c)
             });
         if (!has_live_children || ready_review_only) && !task.directive.trim().is_empty() {
             to_wake.push((task.clone(), ready_review_only));
@@ -283,6 +292,26 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
     }
 
     let stamp = now_rfc3339();
+    for mut blocked in blocked_to_resume {
+        blocked.status = TaskStatus::Queued;
+        blocked.stage = TaskStage::Dispatching;
+        blocked.retry_count = 0;
+        blocked.last_error = None;
+        blocked.extra.remove("autoRecoveryWaves");
+        blocked.updated_at = stamp.clone();
+        rt.store.update_task_in_memory(blocked.clone());
+        if let Err(err) = rt.store.append_journal_entry(
+            &blocked.task_id,
+            "task.queued",
+            BTreeMap::from([("reason".to_string(), json!("boot_blocked_auto_resume"))]),
+        ) {
+            log_warn("append boot blocked auto-resume journal", err);
+        }
+        if let Ok(mut guard) = rt.resumed_task_ids.lock() {
+            guard.insert(blocked.task_id.clone());
+        }
+        rt.publish_task_updated_inline(&blocked);
+    }
     for (mut parent, review_only) in to_wake {
         parent.status = TaskStatus::Queued;
         parent.stage = TaskStage::Dispatching;

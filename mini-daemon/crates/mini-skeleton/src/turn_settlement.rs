@@ -6,8 +6,7 @@
 //! - NEVER prematurely closes a turn that hit `max_steps`, exited empty without progress,
 //!   still awaits human input, or still has live children, pending timers, or running exec jobs.
 
-use crate::boot_recovery::load_pending_timer_task_ids;
-use crate::projection::is_task_archived;
+use crate::boot_recovery::{is_live_inflight_child, load_pending_timer_task_ids};
 use crate::runtime::MiniRuntime;
 use crate::turn_loop::MultiTurnOutcome;
 use crate::util::{log_warn, now_ms, now_rfc3339};
@@ -162,6 +161,34 @@ pub async fn settle_dispatched_turn_ok(
     // 7. Explicit `turn.end` status handling.
     let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
     if matches!(end_st, "blocked" | "needs_human" | "paused") {
+        // Delegated child returning `blocked` must hand back as `ReadyForReview` instead of
+        // rendering false red `异常 · 未处理` or deadlocking its parent in `waiting_children`.
+        if latest
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        {
+            latest.status = TaskStatus::ReadyForReview;
+            latest.stage = TaskStage::ReadyForReview;
+            latest.last_error = None;
+            latest
+                .extra
+                .insert("outcome".to_string(), json!(end_st));
+            append_ev(
+                rt,
+                &task_id,
+                "task.handoff",
+                BTreeMap::from([
+                    ("stage".to_string(), json!("ready_for_review")),
+                    ("outcome".to_string(), json!(end_st)),
+                    ("reason".to_string(), json!(final_summary)),
+                ]),
+            );
+            commit_and_publish(rt, &latest);
+            rt.handoff_completed_child_to_parent(&latest, end_st, &final_summary);
+            rt.queue_notify.notify_one();
+            return;
+        }
         latest.status = TaskStatus::Blocked;
         latest.stage = TaskStage::BlockedEscalated;
         latest.last_error = Some(TaskErrorInfo {
@@ -186,7 +213,6 @@ pub async fn settle_dispatched_turn_ok(
             ]),
         );
         commit_and_publish(rt, &latest);
-        rt.handoff_completed_child_to_parent(&latest, "blocked", &final_summary);
         rt.queue_notify.notify_one();
         return;
     }
@@ -209,12 +235,7 @@ pub async fn settle_dispatched_turn_ok(
 
     // 8. Live dependency guards: never close while children, timers, or exec jobs are active.
     let has_live_children = rt.store.snapshot().tasks.values().any(|c| {
-        c.parent_task_id.as_deref() == Some(task_id.as_str())
-            && !is_task_archived(c)
-            && !matches!(
-                c.status,
-                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-            )
+        c.parent_task_id.as_deref() == Some(task_id.as_str()) && is_live_inflight_child(c)
     });
     let has_pending_timer = load_pending_timer_task_ids(&rt.store).contains(&task_id);
     let has_exec_job = has_running_exec_job(rt, &task_id);
