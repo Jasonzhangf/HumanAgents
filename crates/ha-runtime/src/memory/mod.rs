@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 mod approval;
 mod curation;
+mod legacy_migration;
 mod reconcile;
 mod scan;
 
