@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Strict 6-gate 1:1 parity gate for switching :10086 from legacy humanagent-rs to mini-daemon.
+"""Strict 7-gate 1:1 parity gate for switching :10086 from legacy humanagent-rs to mini-daemon.
 
 Modes:
   --shadow     Spawn candidate binary on an isolated shadow data root + mock ZTerm Relay WS server
-               (never touches live ~/.humanagent or production relay) and enforce Gates 1-6.
-  --live-check Validate Gates 1, 3, 4, 5 + real relayConnected==true against live :10086.
+               (never touches live ~/.humanagent or production relay) and enforce Gates 1-7.
+  --live-check Validate Gates 1-5 + real relayConnected==true + Gate 7 against live :10086.
 """
 
 import argparse
@@ -409,6 +409,96 @@ def check_gate5_project_coverage(base_url, golden_rs):
     return True, f"all {len(golden_projs)}/{len(golden_projs)} projects populated"
 
 
+def check_gate7_cluster_qqbot_plugins(base_url, shadow=False):
+    """Gate 7: cluster status peers, qqbot status, plugin-pi retired, active plugins healthy."""
+    errs = []
+    notes = []
+
+    # 1. /api/cluster/status responds 200 with a peers list
+    try:
+        st, _, body = http_req(f"{base_url}/api/cluster/status", timeout=5)
+        if st != 200:
+            errs.append(f"/api/cluster/status HTTP {st}")
+        else:
+            cdata = json.loads(body)
+            peers = cdata.get("peers")
+            if not isinstance(peers, list) and isinstance(cdata.get("cluster"), dict):
+                peers = cdata["cluster"].get("peers")
+            if not isinstance(peers, list):
+                errs.append("/api/cluster/status missing peers list")
+            else:
+                notes.append(f"clusterPeers={len(peers)}")
+    except Exception as e:
+        errs.append(f"/api/cluster/status err={e}")
+
+    # 2. /api/qqbot/status responds 200 cleanly (shadow mode may skip unloaded sidecar plugin-qqbot)
+    try:
+        st, _, body = http_req(f"{base_url}/api/qqbot/status", timeout=5)
+        if st != 200:
+            errs.append(f"/api/qqbot/status HTTP {st}")
+        else:
+            qdata = json.loads(body)
+            if isinstance(qdata, dict) and qdata.get("ok") is False:
+                errs.append(f"/api/qqbot/status ok=false: {qdata.get('error')}")
+            else:
+                notes.append("qqbot=200")
+    except urllib.error.HTTPError as e:
+        if shadow and e.code in (404, 503):
+            notes.append(f"qqbot=shadow-skipped(HTTP {e.code})")
+        else:
+            errs.append(f"/api/qqbot/status HTTP {e.code}")
+    except Exception as e:
+        errs.append(f"/api/qqbot/status err={e}")
+
+    # 3. plugin-pi absent from /api/plugins and all active plugins healthy
+    unhealthy_statuses = {"failed", "quarantined", "rolled_back", "unhealthy"}
+    try:
+        st, _, body = http_req(f"{base_url}/api/plugins", timeout=5)
+        if st != 200:
+            errs.append(f"/api/plugins HTTP {st}")
+        else:
+            pdata = json.loads(body)
+            seen_ids = set()
+            unhealthy = []
+            plugins_field = pdata.get("plugins")
+            if isinstance(plugins_field, dict):
+                for pid, entry in plugins_field.items():
+                    seen_ids.add(str(pid))
+                    if isinstance(entry, dict):
+                        seen_ids.add(str(entry.get("pluginId") or pid))
+                        est = str(entry.get("status") or "").lower()
+                        if est in unhealthy_statuses or entry.get("healthy") is False:
+                            unhealthy.append(f"{pid}:{est or 'unhealthy'}")
+            elif isinstance(plugins_field, list):
+                for entry in plugins_field:
+                    if isinstance(entry, dict):
+                        pid = str(entry.get("pluginId") or entry.get("id") or "")
+                        if pid:
+                            seen_ids.add(pid)
+                        est = str(entry.get("status") or "").lower()
+                        if est in unhealthy_statuses or entry.get("healthy") is False:
+                            unhealthy.append(f"{pid}:{est or 'unhealthy'}")
+            for sidecar in (pdata.get("sidecars") or []):
+                if isinstance(sidecar, dict):
+                    pid = str(sidecar.get("pluginId") or sidecar.get("id") or "")
+                    if pid:
+                        seen_ids.add(pid)
+                    if sidecar.get("healthy") is False:
+                        unhealthy.append(f"{pid}:unhealthy")
+            for retired in ("plugin-pi", "ha-plugin-pi"):
+                if retired in seen_ids:
+                    errs.append(f"retired plugin {retired!r} present in /api/plugins")
+            if unhealthy:
+                errs.append(f"unhealthy plugins: {', '.join(unhealthy)}")
+            notes.append(f"activePlugins={len(seen_ids)}")
+    except Exception as e:
+        errs.append(f"/api/plugins err={e}")
+
+    if errs:
+        return False, "; ".join(errs)
+    return True, ", ".join(notes) + ", plugin-pi absent"
+
+
 def build_shadow_root(live_root, shadow_root):
     os.makedirs(os.path.join(shadow_root, "tasks"), exist_ok=True)
     for fname in ["node.json", "workspaces.json", "config.toml", "inference-pause.json", "startup-inference-gate.json"]:
@@ -539,6 +629,7 @@ def run_shadow_gates(binary, golden_dir):
         results.append(("Gate 3: HarmonyOS client contract", *check_gate3_harmony(base_url)))
         results.append(("Gate 4: Zero-loss non-terminal recovery", *check_gate4_non_terminal_recovery(base_url, shadow_root, wait_hydration_secs=20)))
         results.append(("Gate 5: Per-project browser coverage", *check_gate5_project_coverage(base_url, golden_rs)))
+        results.append(("Gate 7: Cluster, QQBot, plugin-pi retired & plugins health", *check_gate7_cluster_qqbot_plugins(base_url, shadow=True)))
 
         # Gate 6: Hot boot <2s + graceful SIGTERM while SSE open
         g6_errs = []
@@ -591,6 +682,7 @@ def run_live_gates(url, golden_dir):
         ("Gate 3: HarmonyOS client contract", *check_gate3_harmony(url)),
         ("Gate 4: Zero-loss non-terminal recovery", *check_gate4_non_terminal_recovery(url, live_root, wait_hydration_secs=25)),
         ("Gate 5: Per-project browser coverage", *check_gate5_project_coverage(url, golden_rs)),
+        ("Gate 7: Cluster, QQBot, plugin-pi retired & plugins health", *check_gate7_cluster_qqbot_plugins(url, shadow=False)),
     ]
     return results
 
