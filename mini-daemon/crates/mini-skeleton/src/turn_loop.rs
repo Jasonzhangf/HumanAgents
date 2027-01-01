@@ -512,7 +512,9 @@ pub async fn run_multi_turn_agent_with_permits(
             tool_calls_executed += 1;
             last_tool_note = Some(format!("{} ({})", tc.name, if res.ok { "ok" } else { "err" }));
 
-            let output_preview = truncate_chars(&res.output.to_string(), 4096);
+            let (sanitized_output, history_output) =
+                crate::turn_telemetry::sanitize_tool_output_for_history(&res.output, 24_000);
+            let output_preview = truncate_chars(&history_output, 4096);
             append_journal_kv(
                 &rt,
                 &req.task_id,
@@ -532,7 +534,7 @@ pub async fn run_multi_turn_agent_with_permits(
                 task_id: req.task_id.clone(),
                 tool_name: tc.name.clone(),
                 status: if res.ok { "succeeded" } else { "failed" }.to_string(),
-                outcome: Some(res.output.clone()),
+                outcome: Some(sanitized_output),
                 created_at: ts.clone(),
                 updated_at: ts,
                 extra: BTreeMap::new(),
@@ -597,7 +599,7 @@ pub async fn run_multi_turn_agent_with_permits(
             }
             messages.push(ModelMessage {
                 role: MessageRole::Tool,
-                content: res.output.to_string(),
+                content: history_output,
                 images: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some(tc.id.clone()),
