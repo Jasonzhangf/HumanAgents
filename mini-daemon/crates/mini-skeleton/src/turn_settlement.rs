@@ -158,9 +158,9 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
-    // 7. Explicit `turn.end` status handling.
+    // 7. Explicit `turn.end` status handling (strict whitelist for terminal `Succeeded` close).
     let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
-    if matches!(end_st, "blocked" | "needs_human" | "paused") {
+    if end_st.starts_with("blocked") || matches!(end_st, "needs_human" | "paused") {
         // Delegated child returning `blocked` must hand back as `ReadyForReview` instead of
         // rendering false red `异常 · 未处理` or deadlocking its parent in `waiting_children`.
         if latest
@@ -171,9 +171,7 @@ pub async fn settle_dispatched_turn_ok(
             latest.status = TaskStatus::ReadyForReview;
             latest.stage = TaskStage::ReadyForReview;
             latest.last_error = None;
-            latest
-                .extra
-                .insert("outcome".to_string(), json!(end_st));
+            latest.extra.insert("outcome".to_string(), json!(end_st));
             append_ev(
                 rt,
                 &task_id,
@@ -233,20 +231,56 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
+    let is_clean_complete = end_st.is_empty()
+        || matches!(
+            end_st,
+            "completed" | "succeeded" | "done" | "ok" | "closed" | "resolved" | "finished"
+        );
+    if !is_clean_complete {
+        if latest
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        {
+            latest.status = TaskStatus::ReadyForReview;
+            latest.stage = TaskStage::ReadyForReview;
+            latest.last_error = None;
+            latest.extra.insert("outcome".to_string(), json!(end_st));
+            append_ev(
+                rt,
+                &task_id,
+                "task.handoff",
+                BTreeMap::from([
+                    ("stage".to_string(), json!("ready_for_review")),
+                    ("outcome".to_string(), json!(end_st)),
+                    ("reason".to_string(), json!(final_summary)),
+                ]),
+            );
+            commit_and_publish(rt, &latest);
+            rt.handoff_completed_child_to_parent(&latest, end_st, &final_summary);
+            rt.queue_notify.notify_one();
+            return;
+        }
+        latest.status = TaskStatus::Waiting;
+        latest.stage = TaskStage::WaitingUser;
+        append_ev(
+            rt,
+            &task_id,
+            "task.waiting",
+            BTreeMap::from([("reason".to_string(), json!(end_st))]),
+        );
+        commit_and_publish(rt, &latest);
+        return;
+    }
+
     // 8. Live dependency guards: never close while children, timers, or exec jobs are active.
     let has_live_children = rt.store.snapshot().tasks.values().any(|c| {
         c.parent_task_id.as_deref() == Some(task_id.as_str()) && is_live_inflight_child(c)
     });
     let has_pending_timer = load_pending_timer_task_ids(&rt.store).contains(&task_id);
     let has_exec_job = has_running_exec_job(rt, &task_id);
-    let explicit_wait = matches!(
-        end_st,
-        "in_progress" | "active" | "waiting" | "waiting_children" | "pending" | "running" | "yield"
-    );
-    if has_live_children || has_pending_timer || has_exec_job || explicit_wait {
-        let reason = if !end_st.is_empty() {
-            end_st
-        } else if has_live_children {
+    if has_live_children || has_pending_timer || has_exec_job {
+        let reason = if has_live_children {
             "waiting_children"
         } else if has_pending_timer {
             "waiting_timer"

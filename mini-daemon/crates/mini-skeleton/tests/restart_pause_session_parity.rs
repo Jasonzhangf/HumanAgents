@@ -303,6 +303,7 @@ async fn boot_recovery_preserves_and_recovers_full_state_matrix() {
             extra: BTreeMap::new(),
         });
     });
+    let t_owner_rfr = mk("owner-rfr", TaskStatus::ReadyForReview, TaskStage::ReadyForReview, &|_| {});
 
     fs::write(
         root.join("pending-timers.json"),
@@ -327,12 +328,14 @@ async fn boot_recovery_preserves_and_recovers_full_state_matrix() {
     assert_eq!(snap.tasks[&t_blk_user.task_id].status, TaskStatus::Queued);
     assert!(snap.tasks[&t_blk_user.task_id].last_error.is_none());
     assert_eq!(snap.tasks[&t_blk_ask.task_id].status, TaskStatus::Blocked);
+    assert_eq!(snap.tasks[&t_owner_rfr.task_id].status, TaskStatus::Queued);
     assert_eq!(snap.tasks[&t_stopped.task_id].status, TaskStatus::Stopped);
 
     let resumed = rt2.resumed_task_ids.lock().expect("lock").clone();
     assert!(resumed.contains(&t_q.task_id), "pre-restart Queued must be prioritized in resumed_task_ids");
     assert!(resumed.contains(&t_run.task_id));
     assert!(resumed.contains(&t_blk_user.task_id), "all non-paused blocked tasks must auto-resume on boot");
+    assert!(resumed.contains(&t_owner_rfr.task_id), "owner-held ReadyForReview must auto-resume on boot");
     rt2.shutdown().await;
     fs::remove_dir_all(&root).expect("cleanup");
 }
@@ -460,6 +463,56 @@ async fn turn_settlement_never_prematurely_closes_waiting_or_empty_turns() {
     root_out.final_reply = "waiting decision".to_string();
     settle_dispatched_turn_ok(&rt, t_root_blk.clone(), root_out, &cooldowns).await;
     assert_eq!(rt.store.snapshot().tasks[&t_root_blk.task_id].status, TaskStatus::Blocked);
+
+    // 9. Non-whitelisted turn.end statuses (`partial`, `awaiting_final_handoff`) NEVER close as Succeeded.
+    let t_partial_root = mk_running("partial-root");
+    let mut partial_out = base_outcome(&t_partial_root.task_id);
+    partial_out.turn_end_status = Some("partial".to_string());
+    partial_out.final_reply = "more work left".to_string();
+    settle_dispatched_turn_ok(&rt, t_partial_root.clone(), partial_out, &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&t_partial_root.task_id].status, TaskStatus::Waiting);
+
+    let t_handoff_child = mk_running("handoff-child");
+    let mut hc_mut = t_handoff_child.clone();
+    hc_mut.parent_task_id = Some(parent.task_id.clone());
+    rt.store.update_task_in_memory(hc_mut.clone());
+    let mut hc_out = base_outcome(&hc_mut.task_id);
+    hc_out.turn_end_status = Some("awaiting_final_handoff".to_string());
+    hc_out.final_reply = "handoff ready".to_string();
+    settle_dispatched_turn_ok(&rt, hc_mut.clone(), hc_out, &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&hc_mut.task_id].status, TaskStatus::ReadyForReview);
+
+    rt.shutdown().await;
+    fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn send_task_message_wakes_blocked_and_reopens_succeeded_but_not_stopped() {
+    use mini_skeleton::ToolRuntimeHooks;
+    let root = temp_root("send-wake");
+    let rt = MiniRuntime::boot(cfg_for(&root, false)).await.expect("boot");
+
+    let mk = |title: &str, status: TaskStatus, stage: TaskStage| {
+        let mut t = rt.create_task(title.into(), "work".into(), Some("p".into()), None).expect("mk");
+        t.status = status;
+        t.stage = stage;
+        rt.upsert_task(t).expect("save")
+    };
+    let t_blk = mk("blk", TaskStatus::Blocked, TaskStage::BlockedEscalated);
+    let t_ok = mk("ok", TaskStatus::Succeeded, TaskStage::Closed);
+    let t_stop = mk("stop", TaskStatus::Stopped, TaskStage::Closed);
+
+    let r1 = rt.send_task_message(&t_blk.task_id, "retry now", true).expect("wake blk");
+    assert_eq!(r1["woke"], true);
+    assert_eq!(rt.store.snapshot().tasks[&t_blk.task_id].status, TaskStatus::Queued);
+
+    let r2 = rt.send_task_message(&t_ok.task_id, "continue work", true).expect("reopen ok");
+    assert_eq!(r2["woke"], true);
+    assert_eq!(rt.store.snapshot().tasks[&t_ok.task_id].status, TaskStatus::Queued);
+
+    let r3 = rt.send_task_message(&t_stop.task_id, "note only", true).expect("msg stop");
+    assert_eq!(r3["woke"], false);
+    assert_eq!(rt.store.snapshot().tasks[&t_stop.task_id].status, TaskStatus::Stopped);
 
     rt.shutdown().await;
     fs::remove_dir_all(&root).expect("cleanup");

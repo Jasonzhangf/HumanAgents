@@ -803,6 +803,7 @@ impl MiniRuntime {
                 handle.abort();
             }
         }
+        self.sync_active_tasks_index();
         let waiters = self.scheduler.signal_freeze_all();
         let frozen_count = waiters.len();
         if !waiters.is_empty() {
