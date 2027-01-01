@@ -1178,11 +1178,13 @@ def run_dim5():
             expired_boot_active = fh.read().strip()
         assert expired_boot_active == "0.1.0-lkg", f"Expected Commit-Confirmed rollback to 0.1.0-lkg, got {expired_boot_active}"
 
-        # HTTP drop-in parity checks
+        # HTTP drop-in parity checks (aligned with real ha-ui snapshot/projection/ui-schema contract)
         st_snap, snap = req_json(d_shadow.base_url, "GET", "/api/state/snapshot")
-        assert st_snap == 200 and snap["ok"] is True and len(snap["workspaces"]) == 1
+        assert st_snap == 200 and snap["ok"] is True and isinstance(snap["projection"], dict)
+        assert all(k in snap["projection"] for k in ("global", "projects", "agents", "tasksVersion"))
         st_ui_sch, ui_sch = req_json(d_shadow.base_url, "GET", "/api/system/ui-schema")
         assert st_ui_sch == 200 and len(ui_sch["tools"]) == 21
+        assert all(k in ui_sch for k in ("agentRoles", "taskStatuses", "ticketStatuses", "ontology", "operationRegistry", "resourceQueries"))
         st_op, op_res = req_json(
             d_shadow.base_url,
             "POST",

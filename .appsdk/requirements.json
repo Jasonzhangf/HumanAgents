@@ -1322,9 +1322,36 @@
         "version": 1
       },
       "version": 49
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "回退，然后修复后重试 ... 如果本身低本没问题，那么就先不回退，只是修复。",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-mini-daemon-ui-parity-20261231",
+        "requirement_id": "humanagent-mini-daemon-ui-parity",
+        "text": "Align mini-daemon wire and disk contracts with real ha_ui.wasm and ~/.humanagent data (0.0.0.0 bind, workspaces registry, WAL envelope folding for bugs/tickets, legacy journal event + handoff stage/toOwner folding, 23-key ui-schema, 47-field task projection, skip legacy ha-plugin-* when plugin-* exists).\nappsdk-feature: {\"feature_id\":\"FEAT-mini-daemon-ui-parity\",\"files\":[\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/scripts/check-governance.sh\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "回退，然后修复后重试 ... 如果本身低本没问题，那么就先不回退，只是修复。",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-mini-daemon-ui-parity",
+        "status": "active",
+        "text": "Align mini-daemon wire and disk contracts with real ha_ui.wasm and ~/.humanagent data (0.0.0.0 bind, workspaces registry, WAL envelope folding for bugs/tickets, legacy journal event + handoff stage/toOwner folding, 23-key ui-schema, 47-field task projection, skip legacy ha-plugin-* when plugin-* exists).\nappsdk-feature: {\"feature_id\":\"FEAT-mini-daemon-ui-parity\",\"files\":[\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/scripts/check-governance.sh\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh\"}",
+        "version": 1
+      },
+      "version": 50
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 49
+  "version": 50
 }

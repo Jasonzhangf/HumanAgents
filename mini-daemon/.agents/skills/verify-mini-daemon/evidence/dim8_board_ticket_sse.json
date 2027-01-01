@@ -8,7 +8,7 @@
   "codeSpanMentionsIgnored": true,
   "screenshotExtracted": {
     "caption": "Before patch",
-    "entryId": "brd-42cf88e44be84c669dba5cb314d61ba8",
+    "entryId": "brd-cc12b24175e74546986c9ebd57cc5913",
     "path": "/artifacts/before.png",
     "seq": 1
   },
@@ -17,10 +17,10 @@
   "globalScopeCount": 1,
   "mentionsMeBareRoleMatchedSeq": 1,
   "ticketResolveNotifyIssuer": true,
-  "ticketResolveReturnedAt": "2027-01-01T03:36:58.531458+00:00",
+  "ticketResolveReturnedAt": "2027-01-01T03:50:58.717426+00:00",
   "ticketRejectNotifyIssuer": true,
-  "autoRoutedWorkerTaskId": "task-eb055fa3e6c241fb98c6171b3de377da",
-  "autoRoutedVerifierTaskId": "task-c8c001c13a16430eb4b53a24328f700b",
+  "autoRoutedWorkerTaskId": "task-3bab5d6cc44342b9b3f5496189613329",
+  "autoRoutedVerifierTaskId": "task-628bdea3bc4a4f46a7232d3ebf2d0033",
   "compactTaskUpdatedBytes": 161,
   "sseGapResyncEvent": "resync",
   "sseByteCapUnitTestRc": 0

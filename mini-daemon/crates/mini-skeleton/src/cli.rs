@@ -61,7 +61,7 @@ impl CliArgs {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --port".to_string())?;
-                    bind = format!("127.0.0.1:{v}");
+                    bind = format!("0.0.0.0:{v}");
                 }
                 "--bind" => {
                     bind = iter

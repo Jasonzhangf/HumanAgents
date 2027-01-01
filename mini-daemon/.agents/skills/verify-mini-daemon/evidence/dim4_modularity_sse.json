@@ -2,7 +2,7 @@
   "dimension": 4,
   "ok": true,
   "health": {
-    "activeCeoNodeId": "local-5126",
+    "activeCeoNodeId": "local-40875",
     "bootReady": true,
     "booting": false,
     "declarativeRevision": 1,
@@ -11,7 +11,7 @@
     "kernel": "mini-daemon",
     "latestSeq": 0,
     "leaseEpoch": 1,
-    "nodeId": "local-5126",
+    "nodeId": "local-40875",
     "ok": true,
     "ota": {
       "activeVersion": null,
@@ -26,10 +26,10 @@
     "role": "primary",
     "tasks": 0,
     "toolSchemaVersion": "tool-schema-v2",
-    "uptimeMs": 51,
+    "uptimeMs": 50,
     "version": "0.1.0"
   },
-  "taskId": "task-6929dfe983884d24872442417ec95607",
+  "taskId": "task-c0b643b5875144539907515584951514",
   "walExists": true,
   "sseReplayCount": 2,
   "sseGapEvent": {

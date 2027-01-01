@@ -379,6 +379,14 @@ impl PluginHost {
             if !dir.is_dir() {
                 continue;
             }
+            // Skip legacy `ha-plugin-*` sidecars that lack `plugin.handshake` when replaced by `plugin-*`.
+            if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                if let Some(stripped) = name.strip_prefix("ha-plugin-") {
+                    if plugins_search_dir.join(format!("plugin-{stripped}")).is_dir() {
+                        continue;
+                    }
+                }
+            }
             let manifest_path = resolve_plugin_manifest_path(&dir);
             let Some(manifest_path) = manifest_path else {
                 continue;

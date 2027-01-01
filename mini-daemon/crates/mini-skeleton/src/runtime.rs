@@ -15,7 +15,7 @@ use mini_config::{
     BugRecord, BugStatus, CheckpointData, DesignSession, EventScope, JournalEntry,
     KernelConfigFile, ManagedExecJob, MemoryEntry, MemoryEntryStatus, MessageRole, ModelMessage,
     PendingAsk, RccConfigFile, SessionRecord, TaskCategory, TaskKind, TaskSnapshot, TaskStage,
-    TaskStatus, WorkspaceRecord, KERNEL_VERSION,
+    TaskStatus, WorkspaceRecord,
 };
 use mini_store::{load_rcc_config, JsonlStore, RuntimeSnapshot};
 use pipeline_runtime::ontology::CompositeChip;
@@ -109,21 +109,10 @@ impl MiniRuntime {
                 load_rcc_config(&p).ok().flatten()
             });
 
-        // Fold legacy `journal.jsonl`-only tasks through `mini_operators::JournalFoldChip`!
+        // Fold legacy `journal.jsonl`-only tasks through `projection::fold_legacy_journal_entry`
+        // (backed by `mini_operators::JournalFoldChip` + full UI metadata extraction).
         let snap = store
-            .rebuild_snapshot_with_folder(|task, entry| {
-                if let Ok(folded) = mini_operators::fold_journal_event_to_status(
-                    &mini_operators::DEFAULT_JOURNAL_FOLD_POLICY,
-                    &entry.kind,
-                    task.status,
-                    task.stage,
-                    task.owner_epoch,
-                ) {
-                    task.status = folded.next_status;
-                    task.stage = folded.next_stage;
-                    task.owner_epoch = folded.next_epoch;
-                }
-            })
+            .rebuild_snapshot_with_folder(crate::projection::fold_legacy_journal_entry)
             .map_err(|e| format!("rebuild_snapshot failed: {e}"))?;
 
         let boot_report = run_boot_recovery(&store, &snap, &declarative)?;
@@ -399,55 +388,7 @@ impl MiniRuntime {
     }
 
     pub fn state_snapshot_json(&self) -> Value {
-        let snap = self.store.snapshot();
-        let decl = self.declarative.status();
-        let tasks: Vec<_> = snap.tasks.values().cloned().collect();
-        let active_tasks: Vec<_> = tasks
-            .iter()
-            .filter(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting))
-            .cloned()
-            .collect();
-        let mut projects: BTreeMap<String, Value> = BTreeMap::new();
-        for ws in snap.workspaces.values() {
-            projects.insert(
-                ws.project_id.clone(),
-                json!({
-                    "projectId": ws.project_id,
-                    "name": ws.name,
-                    "path": ws.path,
-                    "taskCount": tasks.iter().filter(|t| t.project_id.as_deref() == Some(ws.project_id.as_str())).count(),
-                }),
-            );
-        }
-        json!({
-            "ok": true,
-            "kernel": "mini-daemon",
-            "engine": "rust",
-            "version": KERNEL_VERSION,
-            "bootReady": self.boot_ready.load(Ordering::SeqCst),
-            "booting": !self.boot_ready.load(Ordering::SeqCst),
-            "tasksVersion": self.tasks_version.load(Ordering::SeqCst),
-            "latestSeq": self.sse.latest_seq(),
-            "declarative": decl,
-            "bootRecovery": self.boot_report,
-            "projection": {
-                "global": {
-                    "nodeId": self.node_id,
-                    "role": self.role,
-                    "activeCeoNodeId": self.node_id,
-                    "restartingFreeze": self.restarting_freeze.load(Ordering::SeqCst),
-                },
-                "projects": projects,
-                "agents": {},
-            },
-            "activeTasks": active_tasks,
-            "activeIntakes": [],
-            "tasks": tasks,
-            "sessions": snap.sessions.values().cloned().collect::<Vec<_>>(),
-            "bugs": snap.bugs.values().cloned().collect::<Vec<_>>(),
-            "workspaces": snap.workspaces.values().cloned().collect::<Vec<_>>(),
-            "plugins": self.plugins.list_plugins_json(),
-        })
+        crate::projection::build_ui_state_snapshot(self, 150)
     }
 
     pub fn resolved_ui_root(&self) -> Option<PathBuf> {

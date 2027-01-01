@@ -49,6 +49,16 @@ pub const TASK_JOURNAL_EVENT_TABLE: &[TaskJournalEventRule] = &[
     TaskJournalEventRule { kind: "task.lease_acquired", target_status: None, target_stage: None, lease_bump: true, updates_checkpoint: false },
     TaskJournalEventRule { kind: "task.lease_recovered", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: true, updates_checkpoint: false },
     TaskJournalEventRule { kind: "task.lease_released", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.input", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.updated", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.plan_updated", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.retry", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.stalled", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.inbox_presented", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "checkpoint.prompt_presented", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "turn.compacted", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "model.text", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "model.reasoning", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
     TaskJournalEventRule { kind: "poison.quarantined", target_status: Some(TaskStatus::Blocked), target_stage: Some(TaskStage::BlockedEscalated), lease_bump: true, updates_checkpoint: false },
 ];
 
