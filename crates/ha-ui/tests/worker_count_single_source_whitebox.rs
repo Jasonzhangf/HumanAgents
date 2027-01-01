@@ -889,6 +889,10 @@ fn refresh_live_state_resets_tasks_version_and_projection_after_daemon_restart()
     seed_workspaces();
     dispatch(json!({
         "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
         "action": {
             "act": "ingest_http_response",
             "tag": "agent_sessions:proj-a:explicit",

@@ -393,3 +393,66 @@ fn user_correction_memory_analysis_plan_includes_signals_and_five_questions() {
         );
     }
 }
+
+#[test]
+fn unrecognized_or_failed_review_defaults_to_ceo_manual_audit() {
+    use ha_operators::memory_lifecycle_op::{parse_memory_review_token, MemoryReviewParsedToken};
+
+    assert_eq!(
+        parse_memory_review_token("无结论\n只是给了一些背景"),
+        MemoryReviewParsedToken::Unknown
+    );
+    assert_eq!(
+        parse_memory_review_token("VERDICT: APPROVE\n高价值规则"),
+        MemoryReviewParsedToken::Approve
+    );
+    assert_eq!(
+        parse_memory_review_token("VERDICT: REVISE\n需要改写"),
+        MemoryReviewParsedToken::Revise
+    );
+    assert_eq!(
+        parse_memory_review_token("VERDICT: REJECT\n重复"),
+        MemoryReviewParsedToken::Reject
+    );
+
+    let auto_snap: TaskSnapshot = serde_json::from_value(json!({
+        "taskId": "t-auto-manual-fallback",
+        "title": "Auto review",
+        "directive": "Review",
+        "ownerEpoch": 1,
+        "status": "running",
+        "createdAt": "2026-12-26T00:00:00Z",
+        "updatedAt": "2026-12-26T00:00:00Z",
+        "dispatchPurpose": DispatchPurpose {
+            kind: DispatchPurposeKind::MemoryReview,
+            source_task_id: None,
+            target_id: Some("mem-test-1".into()),
+            scope_ids: vec![],
+            memory_review_trigger: Some(MemoryReviewTrigger::Auto),
+            reconcile_scope: None,
+        }
+    }))
+    .unwrap();
+
+    let unknown = plan_complete_memory_independent_review_pure(
+        &auto_snap,
+        "succeeded",
+        "审核完成，但没有给出结构化结论",
+    )
+    .unwrap();
+    assert_eq!(unknown.verdict_code, "manual_review");
+    assert_eq!(unknown.advice_status, "manual_review_required");
+    assert!(!unknown.should_auto_approve);
+    assert!(!unknown.should_auto_reject);
+
+    let failed = plan_complete_memory_independent_review_pure(
+        &auto_snap,
+        "failed",
+        "VERDICT: APPROVE\n传输中断前的残留文本",
+    )
+    .unwrap();
+    assert_eq!(failed.verdict_code, "manual_review");
+    assert_eq!(failed.advice_status, "manual_review_required");
+    assert!(!failed.should_auto_approve);
+    assert!(!failed.should_auto_reject);
+}

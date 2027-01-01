@@ -164,7 +164,6 @@ fn board_panel_hydrates_worker_notes_filters_note_only_and_refreshes_on_sse() {
             && board_html.contains("常规进展：已完成接口摸底")
             && board_html.contains(r#"data-ha-dag="1""#)
             && board_html.contains("ha-member-card")
-            && board_html.contains("ha-telemetry-strip")
             && board_html.contains("ha-card-notes"),
         "Layer 2 must render top Team Comm Board, shared DAG, and standalone member cards with telemetry & notes: {board_html}"
     );

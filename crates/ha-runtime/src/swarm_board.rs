@@ -1056,7 +1056,7 @@ impl KernelRuntime {
         let mut members: Vec<TaskSnapshot> = st
             .tasks
             .values()
-            .filter(|t| !t.archived && (t.task_id == root_task_id || self.is_task_under_root(&st.tasks, t, root_task_id)))
+            .filter(|t| t.task_id == root_task_id || self.is_task_under_root(&st.tasks, t, root_task_id))
             .map(|v| v.as_ref().clone())
             .collect();
         members.sort_by(|a, b| {
@@ -2137,7 +2137,32 @@ impl KernelRuntime {
                     .then_with(|| a.task_id.cmp(&b.task_id))
             });
             members.truncate(64);
-            let aliases = assign_swarm_member_aliases(&members, alias_root);
+            let mut alias_members: Vec<TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    if alias_root.is_empty() {
+                        canonical_scope_key(
+                            t.project_id
+                                .as_deref()
+                                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                        ) == canon
+                    } else {
+                        t.task_id == alias_root
+                            || self.is_task_under_root(&st.tasks, t, alias_root)
+                    }
+                })
+                .map(|v| v.as_ref().clone())
+                .collect();
+            alias_members.sort_by(|a, b| {
+                let a_root = a.task_id == alias_root;
+                let b_root = b.task_id == alias_root;
+                b_root
+                    .cmp(&a_root)
+                    .then_with(|| a.created_at.cmp(&b.created_at))
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            let aliases = assign_swarm_member_aliases(&alias_members, alias_root);
             let roster: Vec<Value> = members
                 .iter()
                 .map(|m| {

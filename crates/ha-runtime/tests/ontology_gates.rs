@@ -762,7 +762,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     let _ = rt.stop_task(&rev_b.task_id, "settle reviewer").await;
     let _ = rt.stop_task(&exec_b.task_id, "settle executor").await;
 
-    assert!(rt
+    let advisory_update = rt
         .update_structured_ticket(
             &ticket.ticket_id,
             &proj_b_explicit,
@@ -770,7 +770,8 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
             None,
             Some("skip acceptance")
         )
-        .is_err());
+        .expect("ticket terminal update is soft-advisory and must not hard-reject");
+    assert_eq!(advisory_update.status, ha_types::TicketStatus::Resolved);
     let resolved = ha_runtime::tickets::settle_ticket_via_chip(
         &rt,
         &ticket.ticket_id,

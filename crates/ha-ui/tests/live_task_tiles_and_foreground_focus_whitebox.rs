@@ -25,6 +25,10 @@ fn setup_project_with_background_tasks() {
         }
     }));
     assert_eq!(boot["ok"], true, "boot failed: {boot}");
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
 
     let ws_body = json!({
         "globalProjects": [{

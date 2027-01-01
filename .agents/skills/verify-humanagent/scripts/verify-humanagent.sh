@@ -743,9 +743,9 @@ def tool_messages(body):
     return []
 
 perm_comm = load("perm_comm_deny.json")
-assert not tool_ok(perm_comm) and "跨项目封装红线" in tool_text(perm_comm), f"cross-project implicit comm was not denied: {perm_comm}"
+assert tool_ok(perm_comm) and "跨项目协作提示" in tool_text(perm_comm), f"cross-project implicit comm must return soft advisory: {perm_comm}"
 perm_inbox = load("perm_inbox_b.json")
-assert tool_ok(perm_inbox) and tool_messages(perm_inbox) == [], f"denied comm leaked into project B inbox: {perm_inbox}"
+assert tool_ok(perm_inbox) and tool_messages(perm_inbox) == [], f"soft-advisory comm leaked into project B explicit inbox: {perm_inbox}"
 
 perm_timer_deny = load("perm_timer_deny.json")
 assert not tool_ok(perm_timer_deny) and "单项目定时任务隔离" in tool_text(perm_timer_deny), f"cross-project timer was not denied: {perm_timer_deny}"
@@ -763,8 +763,8 @@ permission_boundary = {
     "ok": True,
     "checks": {
         "workspaceIsolationSetup": True,
-        "crossProjectImplicitCommDenied": True,
-        "deniedCommNoInboxDelivery": True,
+        "crossProjectImplicitCommSoftAdvisory": True,
+        "softAdvisoryCommExplicitInboxEmpty": True,
         "crossProjectRecurringTimerDenied": True,
         "deniedTimerNotPersisted": True,
         "sameProjectTimerAllowed": True,
@@ -850,8 +850,8 @@ manifest = {
         "permission-and-project-boundaries": {
             "status": "verified",
             "checks": [
-                "crossProjectImplicitCommDenied",
-                "deniedCommNoInboxDelivery",
+                "crossProjectImplicitCommSoftAdvisory",
+                "softAdvisoryCommExplicitInboxEmpty",
                 "crossProjectRecurringTimerDenied",
                 "deniedTimerNotPersisted",
                 "sameProjectTimerAllowed",

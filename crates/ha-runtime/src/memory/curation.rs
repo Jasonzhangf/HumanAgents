@@ -60,15 +60,6 @@ impl KernelRuntime {
 
         self.rejection_reflection_gen.fetch_add(1, Ordering::SeqCst);
         let batch_ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
-        let mut wm = BTreeMap::new();
-        wm.insert("ids".into(), json!(batch_ids));
-        if let Err(err) = self.store.append(&path, "memory.rejection_reflected", wm) {
-            eprintln!(
-                "[ha-runtime][memory] failed to append memory.rejection_reflected to {}: {err}",
-                path.display()
-            );
-            return None;
-        }
 
         let rejected_samples = batch
             .iter()
@@ -181,6 +172,14 @@ impl KernelRuntime {
                 CreateTrustLevel::Internal,
             )
             .ok()?;
+        let mut wm = BTreeMap::new();
+        wm.insert("ids".into(), json!(batch_ids));
+        if let Err(err) = self.store.append(&path, "memory.rejection_reflected", wm) {
+            eprintln!(
+                "[ha-runtime][memory] task created but failed to append memory.rejection_reflected to {}: {err}",
+                path.display()
+            );
+        }
         Some(created.snapshot.task_id)
     }
 }

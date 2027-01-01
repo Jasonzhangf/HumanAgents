@@ -124,6 +124,7 @@ SKIP_DIRS: Set[str] = {
     ".gradle",
     "out",
     "coverage",
+    "mini-daemon",
 }
 
 TERMINAL_WORD_TOKENS: Set[str] = {

@@ -47,7 +47,7 @@ fn setup_runtime(tmp: &TempRunDir) -> (Arc<KernelRuntime>, String, String, Strin
         provider: Some("fake".into()),
         ..Default::default()
     }));
-    let rt = KernelRuntime::new(cfg, false);
+    let rt = KernelRuntime::new(cfg, true);
     let ws = rt.create_workspace_with_machine(
         "DurableGovSuite",
         tmp.ws_dir.to_str().expect("ws path"),
@@ -351,6 +351,13 @@ async fn s6_swarm_spawn_assigns_short_member_aliases_and_routes_closed_peer_ment
         )
         .unwrap()
         .snapshot;
+    rt.escalate_task_blocked(
+        &lead.task_id,
+        ha_types::ApprovalKind::Feedback,
+        "Hold lead for swarm mention routing fixture",
+        &explicit_key,
+    )
+    .expect("block lead to keep it non-terminal during swarm routing");
 
     let spawn_res = rt
         .handle_kernel_tool(
@@ -479,6 +486,6 @@ async fn s6_swarm_spawn_assigns_short_member_aliases_and_routes_closed_peer_ment
     assert_eq!(
         post_json["escalatedClosedMentions"][0]["escalatedToLeaderTaskId"],
         json!(lead.task_id),
-        "Mentioning closed @w1 must automatically escalate fallback notice to @leader: {post_json}"
+        "Mentioning closed @w1 must automatically escalate fallback notice to @leader: {post_json} roster={board_json}"
     );
 }

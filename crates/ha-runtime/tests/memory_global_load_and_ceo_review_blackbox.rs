@@ -707,3 +707,80 @@ fn memory_proposal_rejects_orphan_project_and_keeps_global_scope() {
 
     drop(fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn unrecognized_auto_review_stays_pending_for_ceo_manual_audit() {
+    let dir = make_temp_dir("mem-review-manual-fallback");
+    let proj_dir = dir.join("proj-manual");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let rt = make_fake_runtime(&dir);
+    let ws = rt.create_workspace_with_machine(
+        "ProjManual",
+        &proj_dir.display().to_string(),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    let entry = rt
+        .propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some(&proj_id),
+            None,
+            "未识别结论测试规则",
+            "此提案不能因 Reviewer 输出无法识别而自动入库或自动拒绝。",
+        )
+        .unwrap();
+    let review = rt
+        .request_memory_independent_review(&entry.id, true)
+        .unwrap()
+        .expect("review task created");
+    let rev_tid = review["reviewerTaskId"].as_str().unwrap().to_string();
+    let rev_snap = rt.get_task(&rev_tid).unwrap().snapshot;
+    let holder = rev_snap.agent_key.clone().unwrap();
+
+    let mut args = BTreeMap::new();
+    args.insert("outcome".into(), Value::String("succeeded".into()));
+    args.insert(
+        "summary".into(),
+        Value::String("审核过程结束，但这里没有给出系统可识别的结构化结论。".into()),
+    );
+    let res = rt
+        .handle_kernel_tool(
+            &rev_tid,
+            &rev_snap,
+            &holder,
+            &ToolCall {
+                call_id: "c-rev-manual".into(),
+                name: "turn.end".into(),
+                arguments: args,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res.ok, "reviewer turn.end must succeed: {:?}", res);
+
+    let after = rt
+        .list_active_memories(None)
+        .into_iter()
+        .find(|m| m.id == entry.id)
+        .expect("proposal remains active");
+    assert!(!after.approved, "unrecognized verdict must not auto-approve");
+    assert_eq!(after.status, ha_types::MemoryApprovalStatus::Pending);
+    let advice = after
+        .review_advice
+        .expect("review advice must be recorded for CEO manual audit");
+    assert_eq!(advice.status, "manual_review_required");
+    assert_eq!(advice.verdict, "manual_review");
+    assert!(!advice.auto_rejected);
+    let proj_md = dir.join("memory").join("projects").join(format!("{proj_id}.md"));
+    assert!(
+        !fs::read_to_string(&proj_md)
+            .unwrap_or_default()
+            .contains(&entry.id),
+        "unrecognized verdict must not write project memory markdown"
+    );
+
+    drop(fs::remove_dir_all(&dir));
+}
