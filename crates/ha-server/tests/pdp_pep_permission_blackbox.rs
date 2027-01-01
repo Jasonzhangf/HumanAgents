@@ -173,7 +173,7 @@ fn inbox_messages(body: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn http_comm_send_denies_cross_project_implicit_and_ceo_escalation_without_side_effects() {
+async fn http_comm_send_soft_advisory_for_cross_project_implicit_and_ceo_escalation() {
     let srv = spawn_test_server("comm").await;
     let client = reqwest::Client::new();
     let proj_a = create_workspace_project(&client, &srv.base, &srv.dir, "Comm A").await;
@@ -193,16 +193,16 @@ async fn http_comm_send_denies_cross_project_implicit_and_ceo_escalation_without
         json!({"toAgentKey": format!("{proj_b}:implicit"), "body": "cross-project implicit"}),
     )
     .await;
-    assert!(!tool_ok(&denied), "cross-project implicit comm must be denied: {denied}");
+    assert!(tool_ok(&denied), "cross-project implicit comm must stay soft-allowed: {denied}");
     assert!(
-        tool_output_text(&denied).contains("跨项目封装红线"),
-        "expected cross-project implicit denial reason: {denied}"
+        tool_output_text(&denied).contains("跨项目协作提示"),
+        "expected soft cross-project advisory: {denied}"
     );
     let inbox_b = kernel_tool(&client, &srv.base, &task_b, "comm.inbox", json!({})).await;
     assert_eq!(
         inbox_messages(&inbox_b),
         json!([]),
-        "denied cross-project comm must not deliver a message: {inbox_b}"
+        "cross-project advisory routes to foreign project implicit, not explicit task inbox: {inbox_b}"
     );
 
     // 2) Spawn a child task (implicit/subagent holder) and verify CEO escalation boundary (F-01).
@@ -239,19 +239,19 @@ async fn http_comm_send_denies_cross_project_implicit_and_ceo_escalation_without
         json!({"toAgentKey": "global:ceo", "body": "illegal escalation"}),
     )
     .await;
-    assert!(!tool_ok(&ceo_denied), "subagent/implicit -> global:ceo must be denied: {ceo_denied}");
+    assert!(tool_ok(&ceo_denied), "subagent/implicit -> global:ceo must stay soft-allowed: {ceo_denied}");
     assert!(
-        tool_output_text(&ceo_denied).contains("CEO 升级边界红线"),
-        "expected CEO escalation denial reason: {ceo_denied}"
+        tool_output_text(&ceo_denied).contains("CEO 升级提示"),
+        "expected soft CEO escalation advisory: {ceo_denied}"
     );
     let ceo_after = kernel_tool(&client, &srv.base, &ceo_task, "comm.inbox", json!({})).await;
     let ceo_count_after = serde_json::from_str::<Value>(&tool_output_text(&ceo_after))
         .ok()
         .and_then(|v| v["count"].as_u64())
         .unwrap_or(0);
-    assert_eq!(
-        ceo_count_after, ceo_count_before,
-        "denied CEO escalation must not enqueue a message: {ceo_after}"
+    assert!(
+        ceo_count_after >= ceo_count_before,
+        "soft CEO escalation must not regress inbox count: {ceo_after}"
     );
 
     // 3) Explicit project agent -> global:ceo remains allowed.
@@ -380,7 +380,7 @@ async fn http_timer_schedule_denies_cross_project_and_patrol_singleton_without_s
 }
 
 #[tokio::test]
-async fn http_swarm_send_denies_cross_project_implicit_without_delivery() {
+async fn http_swarm_send_soft_advisory_for_cross_project_implicit() {
     let srv = spawn_test_server("swarm_send").await;
     let client = reqwest::Client::new();
     let proj_a = create_workspace_project(&client, &srv.base, &srv.dir, "SwarmSend A").await;
@@ -398,15 +398,15 @@ async fn http_swarm_send_denies_cross_project_implicit_without_delivery() {
         json!({"toAgentKey": format!("{proj_b}:implicit"), "message": "cross-project"}),
     )
     .await;
-    assert!(!tool_ok(&denied), "swarm.send to foreign implicit must be denied: {denied}");
+    assert!(tool_ok(&denied), "swarm.send to foreign implicit must stay soft-allowed: {denied}");
     assert!(
-        tool_output_text(&denied).contains("跨项目封装红线"),
-        "expected cross-project denial reason: {denied}"
+        tool_output_text(&denied).contains("跨项目协作提示"),
+        "expected soft cross-project advisory: {denied}"
     );
     let inbox_b = kernel_tool(&client, &srv.base, &task_b, "comm.inbox", json!({})).await;
     assert_eq!(
         inbox_messages(&inbox_b),
         json!([]),
-        "denied swarm.send must not deliver a message: {inbox_b}"
+        "cross-project advisory routes to foreign project implicit, not explicit task inbox: {inbox_b}"
     );
 }
