@@ -334,6 +334,23 @@ fn semantic_stage_label(status: TaskStatus, stage: TaskStage, archived: bool) ->
     }
 }
 
+fn canonical_subagent_role_wire(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(str::trim).unwrap_or("") {
+        "worker" | "planner" => Some("worker"),
+        "reviewer" => Some("reviewer"),
+        "auditor" => Some("auditor"),
+        "tech_master" | "techmaster" => Some("tech_master"),
+        _ => None,
+    }
+}
+
+fn is_phantom_uncreated_task(t: &TaskSnapshot) -> bool {
+    t.directive.trim().is_empty()
+        && t.current_owner.trim().is_empty()
+        && t.turn_count == 0
+        && t.title == t.task_id
+}
+
 fn enrich_live_stats(t: &TaskSnapshot) -> Value {
     let raw = t.extra.get("liveStats").and_then(Value::as_object);
     let get_val = |k: &str, def: Value| raw.and_then(|m| m.get(k)).cloned().unwrap_or(def);
@@ -485,6 +502,9 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
     for (k, v) in pairs {
         obj.insert(k.to_string(), v);
     }
+    let subagent_role =
+        canonical_subagent_role_wire(t.extra.get("subagentRole").and_then(Value::as_str));
+    obj.insert("subagentRole".to_string(), json!(subagent_role));
     Value::Object(obj)
 }
 
@@ -498,7 +518,7 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
     let mut global_waiting = 0usize;
 
     for t in tasks {
-        if task_archived(t) {
+        if task_archived(t) || is_phantom_uncreated_task(t) {
             continue;
         }
         let lane = task_lane(t);
@@ -512,13 +532,8 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
         let proj_id = t.project_id.clone().unwrap_or_else(|| {
             agent_key.split(':').next().unwrap_or("global").to_string()
         });
-        let subagent_role = t
-            .extra
-            .get("subagentRole")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| agent_key.rsplit(':').next().filter(|s| !s.is_empty()).map(str::to_string));
+        let subagent_role =
+            canonical_subagent_role_wire(t.extra.get("subagentRole").and_then(Value::as_str));
         let is_running = lane == BoardLane::Running;
         let is_waiting = lane == BoardLane::Waiting;
         global_live += 1;
@@ -606,7 +621,7 @@ pub fn build_ui_state_snapshot(rt: &MiniRuntime, active_limit: usize) -> Value {
     let mut active_tasks: Vec<&TaskSnapshot> = all_tasks
         .into_iter()
         .filter(|t| {
-            if task_archived(t) {
+            if task_archived(t) || is_phantom_uncreated_task(t) {
                 return false;
             }
             let lane = task_lane(t);
@@ -831,5 +846,54 @@ mod tests {
         let p_run = project_task_for_ui(&running);
         assert_eq!(p_run["runtimeStatus"], "busy");
         assert_eq!(p_run["semanticStage"], "执行中");
+    }
+
+    #[test]
+    fn ui_projection_emits_only_canonical_subagent_roles_and_skips_phantom_tasks() {
+        let mk_run = |id: &str, proj: &str, owner: &str, role: Option<&str>| {
+            let mut t = blank_task(id);
+            t.project_id = Some(proj.to_string());
+            t.current_owner = owner.to_string();
+            if let Some(r) = role {
+                t.extra.insert("subagentRole".to_string(), json!(r));
+            }
+            t
+        };
+        let t_mem = mk_run("t-mem", "p1", "global:memory", None);
+        let t_exp = mk_run("t-exp", "p1", "p1:explicit", None);
+        let t_imp = mk_run("t-imp", "p1", "p1:implicit", None);
+        let t_wrk = mk_run("t-wrk", "p1", "p1:w", Some("planner"));
+        let t_rev = mk_run("t-rev", "p1", "p1:r", Some("reviewer"));
+        let t_aud = mk_run("t-aud", "p1", "p1:a", Some("auditor"));
+        let t_tm = mk_run("t-tm", "p1", "p1:t", Some("tech_master"));
+
+        let mut phantom = blank_task("global:ceo");
+        phantom.status = TaskStatus::Queued;
+        phantom.stage = TaskStage::Dispatching;
+        phantom.directive = String::new();
+        phantom.current_owner = String::new();
+        phantom.turn_count = 0;
+
+        let all = [&t_mem, &t_exp, &t_imp, &t_wrk, &t_rev, &t_aud, &t_tm, &phantom];
+        let proj = build_ui_projection(&all, 7);
+        assert_eq!(proj["global"]["liveCount"], 7);
+        assert!(proj["projects"].get("global").is_none());
+
+        let rts = proj["projects"]["p1"]["reasoningTasks"]
+            .as_array()
+            .expect("reasoningTasks");
+        let by_id: std::collections::BTreeMap<&str, &Value> = rts
+            .iter()
+            .map(|r| (r["taskId"].as_str().expect("taskId"), r))
+            .collect();
+        assert_eq!(by_id["t-mem"]["subagentRole"], Value::Null);
+        assert_eq!(by_id["t-exp"]["subagentRole"], Value::Null);
+        assert_eq!(by_id["t-imp"]["subagentRole"], Value::Null);
+        assert_eq!(by_id["t-wrk"]["subagentRole"], "worker");
+        assert_eq!(by_id["t-rev"]["subagentRole"], "reviewer");
+        assert_eq!(by_id["t-aud"]["subagentRole"], "auditor");
+        assert_eq!(by_id["t-tm"]["subagentRole"], "tech_master");
+        assert_eq!(project_task_for_ui(&t_mem)["subagentRole"], Value::Null);
+        assert_eq!(project_task_for_ui(&t_wrk)["subagentRole"], "worker");
     }
 }
