@@ -46,9 +46,16 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.status,
         TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
     );
+    let effective_kind = if entry.kind == "task.queued"
+        && (was_terminal || entry.data.get("op").and_then(Value::as_str) == Some("reopen"))
+    {
+        "task.reopened"
+    } else {
+        entry.kind.as_str()
+    };
     if let Ok(folded) = mini_operators::fold_journal_event_to_status(
         &mini_operators::DEFAULT_JOURNAL_FOLD_POLICY,
-        &entry.kind,
+        effective_kind,
         task.status,
         task.stage,
         task.owner_epoch,
