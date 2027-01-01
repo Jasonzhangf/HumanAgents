@@ -20,7 +20,13 @@ import {
 } from '../client/floating-state';
 import { GlobalFloatingController } from '../client/global-float';
 import { inboundQueue, ingestDropEvent } from '../client/inbound-reader';
-import { UiOtaStatus, UiOtaUpdater } from '../client/ui-ota-updater';
+import { UiOtaRollbackResult, UiOtaStatus, UiOtaUpdater } from '../client/ui-ota-updater';
+import {
+  DEFAULT_PUBLIC_UI_OTA_MANIFEST_URL,
+  FOREGROUND_OTA_CHECK_COOLDOWN_MS,
+  LAUNCH_OTA_CHECK_DELAY_MS,
+  decideOtaAutoCheckAction,
+} from '../client/ui-ota-policy';
 import {
   evaluateWebViewRecovery,
   RecoveryAction,
@@ -32,7 +38,6 @@ import {
 // Serve bundled OfflineUI assets under one local virtual origin so UI opens instantaneously offline.
 const APP_ORIGIN = 'http://humanagent.localhost/';
 const LOCAL_ORIGIN_RULE = 'http://humanagent.localhost';
-const AUTO_OTA_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const NATIVE_FOREGROUND_RESUME_SCRIPT =
   'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume()';
 const NATIVE_NETWORK_CHANGE_SCRIPT =
@@ -190,6 +195,8 @@ struct Index {
   };
   private dropNoticeTimer: number = -1;
   private bootWatchTimer: number = -1;
+  private autoOtaLaunchTimer: number = -1;
+  private disposed: boolean = false;
   private lastConsoleError: string = '';
   private isForeground: boolean = true;
   private pendingRecreate: boolean = false;
@@ -235,6 +242,7 @@ struct Index {
       this.context.eventHub.on('ha:app-background', this.appBackgroundHandler);
       // Mount bundled OfflineUI immediately on boot (never block UI launch on LAN/Tailscale IP probes).
       this.mount(this.createSession(candidates, relayConfig));
+      this.maybeRunAutoUiOtaCheck('launch');
     } catch (error) {
       this.showPickerError(error);
     }
@@ -254,10 +262,15 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     this.network.dispose();
     if (this.dropNoticeTimer >= 0) {
       clearTimeout(this.dropNoticeTimer);
       this.dropNoticeTimer = -1;
+    }
+    if (this.autoOtaLaunchTimer >= 0) {
+      clearTimeout(this.autoOtaLaunchTimer);
+      this.autoOtaLaunchTimer = -1;
     }
     this.clearBootWatchdog();
     if (this.context) {
@@ -327,7 +340,7 @@ struct Index {
       session.controller.runJavaScript(NATIVE_FOREGROUND_RESUME_SCRIPT).catch((error: Object) => {
         hilog.warn(0x0000, 'HumanAgent', 'Foreground resume JS failed: %{public}s', String(error));
       });
-      this.maybeRunAutoUiOtaCheck();
+      this.maybeRunAutoUiOtaCheck('foreground');
     }
   }
 
@@ -518,18 +531,32 @@ struct Index {
       },
       (): Object => {
         ensureCurrentSession();
-        const fallbackStatus: UiOtaStatus = {
-          activeBuildId: '',
-          source: 'rawfile',
-          nativeHapOtaSupported: false,
-          lastCheckedAt: 0,
-          lastError: '',
-        };
-        return this.uiOtaUpdater?.getStatus() ?? fallbackStatus;
+        return this.buildUiOtaStatus();
       },
       (enabled: boolean) => {
         ensureCurrentSession();
         this.applyAutoCheckUiOta(enabled);
+      },
+      (): boolean => {
+        ensureCurrentSession();
+        const confirmed = this.uiOtaUpdater?.confirmBootHealthy() ?? false;
+        this.pushUiOtaStatusToWeb(this.buildUiOtaStatus());
+        return confirmed;
+      },
+      (): Object => {
+        ensureCurrentSession();
+        const res: UiOtaRollbackResult = this.uiOtaUpdater?.rollbackToPrevious('已回滚到上一版本界面') ?? {
+          rolledBack: false,
+          source: 'rawfile',
+          buildId: '',
+        };
+        if (res.rolledBack) {
+          this.showDropNotice(res.source === 'ota' ? `已回滚至 ${res.buildId.slice(0, 8)}，正在刷新…` : '已回滚至内置界面，正在刷新…');
+          this.recreateActiveSession(false);
+        } else {
+          this.showDropNotice('当前已是内置界面，无可回滚版本');
+        }
+        return res;
       },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');
@@ -537,28 +564,74 @@ struct Index {
     return new WebSession(id, endpoints, bridge, this.autoFloatEnabled, this.autoCheckUiOta, relayConfig);
   }
 
+  private buildUiOtaStatus(): UiOtaStatus {
+    const fallbackStatus: UiOtaStatus = {
+      activeBuildId: '',
+      activeVersionName: '',
+      bundledBuildId: '',
+      source: 'rawfile',
+      nativeHapOtaSupported: false,
+      canRollback: false,
+      previousBuildId: '',
+      manifestUrl: DEFAULT_PUBLIC_UI_OTA_MANIFEST_URL,
+      checking: false,
+      downloading: false,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      pendingVerify: false,
+      lastCheckedAt: 0,
+      lastError: '',
+    };
+    return this.uiOtaUpdater?.getStatus() ?? fallbackStatus;
+  }
+
+  private pushUiOtaStatusToWeb(status: UiOtaStatus): void {
+    const session = this.sessions[0];
+    if (!session || !session.attached || !session.pageLoaded || session.renderExited) {
+      return;
+    }
+    const payload = JSON.stringify(status);
+    session.controller.runJavaScript(
+      `window.__HA_ON_HARMONY_OTA_STATUS__ && window.__HA_ON_HARMONY_OTA_STATUS__(${payload})`,
+    ).catch((_error: Object) => {});
+  }
+
   private applyAutoCheckUiOta(enabled: boolean): void {
     this.autoCheckUiOta = enabled;
     void this.store?.saveAutoCheckUiOta(enabled).catch((error: Object) => {
       hilog.warn(0x0000, 'HumanAgent', 'saveAutoCheckUiOta failed: %{public}s', String(error));
     });
-    this.showDropNotice(enabled ? '已开启自动检查界面更新' : '已关闭自动检查界面更新');
+    this.showDropNotice(enabled ? '已开启自动检查客户端 OTA' : '已关闭自动检查客户端 OTA');
     if (enabled) {
       this.lastAutoOtaCheckAt = Date.now();
       void this.runUiBundleOtaCheck(true);
     }
   }
 
-  private maybeRunAutoUiOtaCheck(): void {
-    if (!this.autoCheckUiOta) {
-      return;
-    }
-    const session = this.sessions[0];
-    if (!session || !session.endpoint) {
-      return;
-    }
+  private maybeRunAutoUiOtaCheck(reason: 'launch' | 'foreground'): void {
     const now = Date.now();
-    if (this.lastAutoOtaCheckAt > 0 && now - this.lastAutoOtaCheckAt < AUTO_OTA_CHECK_INTERVAL_MS) {
+    const action = decideOtaAutoCheckAction({
+      disposed: this.disposed,
+      autoCheck: this.autoCheckUiOta,
+      reason,
+      elapsedSinceLastCheckMs: now - this.lastAutoOtaCheckAt,
+      cooldownMs: FOREGROUND_OTA_CHECK_COOLDOWN_MS,
+    });
+    if (action === 'SKIP') {
+      return;
+    }
+    if (action === 'SCHEDULE_LAUNCH_DELAY') {
+      if (this.autoOtaLaunchTimer >= 0) {
+        clearTimeout(this.autoOtaLaunchTimer);
+      }
+      this.autoOtaLaunchTimer = setTimeout(() => {
+        this.autoOtaLaunchTimer = -1;
+        if (!this.disposed && this.autoCheckUiOta) {
+          this.lastAutoOtaCheckAt = Date.now();
+          void this.runUiBundleOtaCheck(true);
+        }
+      }, LAUNCH_OTA_CHECK_DELAY_MS);
       return;
     }
     this.lastAutoOtaCheckAt = now;
@@ -717,15 +790,13 @@ struct Index {
       this.showDropNotice('正在检查界面更新…');
     }
     try {
-      if (!ep) {
-        if (!invokeRelayFallback() && !silent) {
-          this.showDropNotice('当前界面未就绪，请先点击重试恢复界面');
-        }
-        return;
-      }
-      const res = await updater.checkAndUpdateDirect(ep);
-      if (res.updated) {
-        this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
+      // 1) Independent public HTTPS ZIP OTA (works without Mac Daemon / Tailscale, like ZTerm).
+      const pubRes = await updater.checkAndUpdatePublic(undefined, (st: UiOtaStatus) => {
+        this.pushUiOtaStatusToWeb(st);
+      });
+      if (pubRes.updated) {
+        this.pushUiOtaStatusToWeb(updater.getStatus());
+        this.showDropNotice(`客户端已热更新至 ${pubRes.buildId.slice(0, 8)}`);
         if (this.pageError || session?.renderExited) {
           this.recreateActiveSession(false);
         } else if (session && session.attached) {
@@ -733,28 +804,53 @@ struct Index {
         }
         return;
       }
-      if (res.error) {
-        const hasRelayConfig = this.store?.loadRelayConfig() !== null;
-        if (hasRelayConfig && invokeRelayFallback()) {
-          if (!silent) {
-            this.showDropNotice('直连检查失败，正在改用 ZTerm 公网中继检查界面 OTA…');
-          }
-          return;
-        }
+      if (!pubRes.error) {
+        this.pushUiOtaStatusToWeb(updater.getStatus());
         if (!silent) {
-          if (!session || !session.pageLoaded || session.renderExited) {
-            this.showDropNotice('直连更新检查失败，请先点击重试恢复界面');
-          } else {
-            this.showDropNotice(`界面 OTA 检查失败：${res.error}`);
-          }
+          this.showDropNotice(`客户端界面已是最新（${pubRes.buildId.slice(0, 8)}）`);
         }
         return;
       }
+      // 2) Fallback: direct Mac daemon /v2/ bundle check (LAN / Tailscale).
+      if (ep) {
+        const res = await updater.checkAndUpdateDirect(ep);
+        if (res.updated) {
+          this.pushUiOtaStatusToWeb(updater.getStatus());
+          this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
+          if (this.pageError || session?.renderExited) {
+            this.recreateActiveSession(false);
+          } else if (session && session.attached) {
+            session.controller.refresh();
+          }
+          return;
+        }
+        if (!res.error) {
+          this.pushUiOtaStatusToWeb(updater.getStatus());
+          if (!silent) {
+            this.showDropNotice(`界面已是最新（${res.buildId.slice(0, 8)}）`);
+          }
+          return;
+        }
+      }
+      // 3) Fallback: ZTerm Relay WS tunnel.
+      const hasRelayConfig = this.store?.loadRelayConfig() !== null;
+      if (hasRelayConfig && invokeRelayFallback()) {
+        if (!silent) {
+          this.showDropNotice('公网与直连失败，正在改用 ZTerm 中继检查客户端 OTA…');
+        }
+        return;
+      }
+      this.pushUiOtaStatusToWeb(updater.getStatus());
       if (!silent) {
-        this.showDropNotice(`界面已是最新（${res.buildId.slice(0, 8)}）`);
+        if (!session || !session.pageLoaded || session.renderExited) {
+          this.showDropNotice('客户端 OTA 检查失败，请先点击重试恢复界面');
+        } else {
+          this.showDropNotice(`客户端 OTA 检查失败：${pubRes.error}`);
+        }
       }
     } finally {
       this.otaChecking = false;
+      this.pushUiOtaStatusToWeb(updater.getStatus());
     }
   }
 
@@ -865,6 +961,8 @@ struct Index {
         if (cleaned === 'ok') {
           this.autoRecreateCount = 0;
           this.renderProbeAttempt = 0;
+          this.uiOtaUpdater?.confirmBootHealthy();
+          this.pushUiOtaStatusToWeb(this.buildUiOtaStatus());
           return;
         }
         const facts: WebViewRecoveryFacts = {
@@ -963,8 +1061,9 @@ struct Index {
           this.flushInboundToWeb();
           if (session.endpoint) {
             void this.refreshCandidateEndpoints(session.endpoint);
-            this.maybeRunAutoUiOtaCheck();
           }
+          this.pushUiOtaStatusToWeb(this.buildUiOtaStatus());
+          this.maybeRunAutoUiOtaCheck('foreground');
         }
       })
       .onErrorReceive((event) => {

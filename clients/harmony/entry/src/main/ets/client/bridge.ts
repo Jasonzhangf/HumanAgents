@@ -35,6 +35,8 @@ export class EndpointPickerBridge {
   private readonly uiOtaCommit?: (buildId: string) => boolean;
   private readonly getUiOtaStatus?: () => Object;
   private readonly setAutoCheckUiOta?: (enabled: boolean) => void;
+  private readonly confirmUiOtaBootHealthy?: () => boolean;
+  private readonly rollbackUiOta?: () => Object;
 
   constructor(
     openPicker: () => void,
@@ -52,6 +54,8 @@ export class EndpointPickerBridge {
     uiOtaCommit?: (buildId: string) => boolean,
     getUiOtaStatus?: () => Object,
     setAutoCheckUiOta?: (enabled: boolean) => void,
+    confirmUiOtaBootHealthy?: () => boolean,
+    rollbackUiOta?: () => Object,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -68,6 +72,8 @@ export class EndpointPickerBridge {
     this.uiOtaCommit = uiOtaCommit;
     this.getUiOtaStatus = getUiOtaStatus;
     this.setAutoCheckUiOta = setAutoCheckUiOta;
+    this.confirmUiOtaBootHealthy = confirmUiOtaBootHealthy;
+    this.rollbackUiOta = rollbackUiOta;
   }
 
   postCommand(json: string): string {
@@ -172,6 +178,14 @@ export class EndpointPickerBridge {
       case 'getUiOtaStatus': {
         const status = this.getUiOtaStatus ? this.getUiOtaStatus() : {};
         return JSON.stringify({ ok: true, status });
+      }
+      case 'confirmUiOtaBootHealthy': {
+        const ok = this.confirmUiOtaBootHealthy ? this.confirmUiOtaBootHealthy() : false;
+        return JSON.stringify({ ok });
+      }
+      case 'rollbackUiOta': {
+        const result = this.rollbackUiOta ? this.rollbackUiOta() : { rolledBack: false };
+        return JSON.stringify({ ok: true, result });
       }
       default:
         throw new Error('不支持此原生命令');

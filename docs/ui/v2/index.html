@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="5cb2163025948bb9" />
+  <meta name="ha-ui-build-id" content="1e82c390ef4df800" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -3929,6 +3929,37 @@
       return true;
     }
 
+    function applyHarmonyOtaStatus(status) {
+      if (!status || typeof status !== 'object') return;
+      const statusRow = document.querySelector('[data-harmony-ota-status="1"]');
+      if (statusRow) {
+        const subEl = statusRow.querySelector('.group-item-sub');
+        const trailEl = statusRow.querySelector('.group-item-trail');
+        const src = status.source === 'ota' ? '公网 OTA' : '内置';
+        const bid = String(status.activeBuildId || '').slice(0, 8);
+        if (trailEl && bid) {
+          trailEl.textContent = status.activeVersionName ? `${status.activeVersionName} · ${bid}` : bid;
+        }
+        if (subEl) {
+          if (status.downloading) {
+            subEl.textContent = `正在下载客户端 OTA：${Number(status.percent || 0)}%`;
+          } else if (status.checking) {
+            subEl.textContent = '正在检查公网客户端 OTA 更新…';
+          } else if (status.lastError) {
+            subEl.textContent = `来源：${src} · 上次错误：${status.lastError}`;
+          } else {
+            subEl.textContent = `来源：${src}${bid ? ` (${bid})` : ''} · SHA-256 校验 · 启动异常自动回滚`;
+          }
+        }
+      }
+      const rbBtn = document.querySelector('[data-ui-act="harmony-rollback-ota"] .group-item-trail');
+      if (rbBtn) {
+        rbBtn.textContent = status.canRollback ? '回滚 ›' : '当前内置';
+      }
+    }
+
+    window.__HA_ON_HARMONY_OTA_STATUS__ = applyHarmonyOtaStatus;
+
     function syncHarmonyPreferenceBadges() {
       const autoOtaBtn = document.querySelector('[data-ui-act="harmony-toggle-auto-ota"] .group-item-trail');
       if (autoOtaBtn) {
@@ -3937,6 +3968,10 @@
       const autoFloatBtn = document.querySelector('[data-ui-act="harmony-toggle-auto-float"] .group-item-trail');
       if (autoFloatBtn) {
         autoFloatBtn.textContent = harmonyAutoFloatEnabled ? '已开启' : '已关闭';
+      }
+      if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+        const res = callHarmonyBridge({ action: 'getUiOtaStatus' });
+        if (res && res.status) applyHarmonyOtaStatus(res.status);
       }
     }
 
@@ -5610,8 +5645,14 @@
           harmonyAutoCheckUiOtaEnabled = !harmonyAutoCheckUiOtaEnabled;
           callHarmonyBridge({ action: 'setAutoCheckUiOta', enabled: harmonyAutoCheckUiOtaEnabled });
           syncHarmonyPreferenceBadges();
-          setOtaToast(harmonyAutoCheckUiOtaEnabled ? '已开启自动检查界面 OTA' : '已关闭自动检查界面 OTA');
+          setOtaToast(harmonyAutoCheckUiOtaEnabled ? '已开启自动检查客户端 OTA' : '已关闭自动检查客户端 OTA');
           setTimeout(() => setOtaToast(''), 2400);
+          return;
+        }
+        if (ds.uiAct === 'harmony-rollback-ota') {
+          if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+            callHarmonyBridge({ action: 'rollbackUiOta' });
+          }
           return;
         }
         if (ds.uiAct === 'client-check-update') {

@@ -2055,20 +2055,23 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
                 vec![
                     PlanarGroupRow {
                         leading_icon: Some((IconId::SysOta, DotSemantic::None)),
-                        title: "鸿蒙客户端版本".into(),
+                        title: "鸿蒙客户端版本与状态".into(),
                         subtitle: Some(
-                            "系统限制应用内自装 .hap；界面与前端逻辑通过客户端 UI 包自动热更新"
+                            "公网 HTTPS 独立 ZIP 热更新（SHA-256 校验 · 启动异常自动回滚）"
                                 .into(),
                         ),
                         trailing_text: Some(ver_badge),
                         trailing_dot: DotSemantic::Normal,
-                        action_attr: None,
+                        action_attr: Some((
+                            "data-harmony-ota-status".into(),
+                            "1".into(),
+                        )),
                         highlighted: false,
                     },
                     PlanarGroupRow::interactive(
                         Some((IconId::SysOta, DotSemantic::Normal)),
                         "立即检查客户端 OTA",
-                        Some("直连或经 ZTerm 中继拉取最新客户端界面包".into()),
+                        Some("优先走公网 HTTPS，失败时回退直连或 ZTerm 中继".into()),
                         "立即检查 ›",
                         "data-ui-act",
                         "client-check-update",
@@ -2076,10 +2079,18 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
                     PlanarGroupRow::interactive(
                         Some((IconId::SysOta, DotSemantic::Normal)),
                         "自动检查客户端 OTA",
-                        Some("启动与回前台时自动检测并静默热更新客户端界面".into()),
+                        Some("启动延迟与回前台冷却后自动检测并静默热更新".into()),
                         "切换",
                         "data-ui-act",
                         "harmony-toggle-auto-ota",
+                    ),
+                    PlanarGroupRow::interactive(
+                        Some((IconId::ActRerun, DotSemantic::None)),
+                        "回滚上一版客户端界面",
+                        Some("若热更新后界面异常，一键回滚到上一版或内置界面".into()),
+                        "回滚 ›",
+                        "data-ui-act",
+                        "harmony-rollback-ota",
                     ),
                 ]
             })
@@ -5084,12 +5095,14 @@ mod tests {
         let html = render_ota_sub_tab(&store);
         assert!(html.contains("客户端 OTA（App 与界面包）"));
         assert!(html.contains("服务端守护进程 OTA（Daemon）"));
-        assert!(html.contains("鸿蒙客户端版本"));
+        assert!(html.contains("鸿蒙客户端版本与状态"));
         assert!(html.contains("v0.1.24"));
         assert!(html.contains("立即检查客户端 OTA"));
         assert!(html.contains("自动检查客户端 OTA"));
+        assert!(html.contains("回滚上一版客户端界面"));
         assert!(html.contains(r#"data-ui-act="client-check-update""#));
         assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-ota""#));
+        assert!(html.contains(r#"data-ui-act="harmony-rollback-ota""#));
         let client_pos = html.find("客户端 OTA（App 与界面包）").unwrap();
         let daemon_pos = html.find("服务端守护进程 OTA（Daemon）").unwrap();
         assert!(client_pos < daemon_pos);
