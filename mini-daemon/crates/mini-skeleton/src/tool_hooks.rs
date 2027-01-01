@@ -723,6 +723,22 @@ impl ToolRuntimeHooks for MiniRuntime {
                 let sub = args.get("ticketOp").and_then(Value::as_str).unwrap_or("ticket.update");
                 crate::board_ticket::apply_ticket_op(self, id, sub, args)
             }
+            op @ ("ticket.create" | "ticket_create" | "ticket.update" | "ticket_update" | "ticket.resolve" | "ticket.reject" | "ticket.close" | "ticket.reopen" | "ticket.triage" | "ticket.start" | "ticket.audit") => {
+                let is_create = matches!(op, "ticket.create" | "ticket_create");
+                let id = args
+                    .get("ticketId")
+                    .or_else(|| args.get("id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| is_create.then(|| format!("tkt-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])))
+                    .ok_or("missing `ticketId`")?;
+                let normalized = match op {
+                    "ticket.create" | "ticket_create" | "ticket_update" => "ticket.update",
+                    other => other,
+                };
+                crate::board_ticket::apply_ticket_op(self, &id, normalized, args)
+            }
             "bug.dispatch_ticket" => {
                 let id = args.get("bugId").and_then(Value::as_str).ok_or("missing `bugId`")?;
                 crate::board_ticket::dispatch_bug_to_ticket(self, id, args)

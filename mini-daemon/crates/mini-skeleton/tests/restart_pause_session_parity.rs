@@ -294,6 +294,15 @@ async fn boot_recovery_preserves_and_recovers_full_state_matrix() {
         });
     });
     let t_stopped = mk("stopped-closed", TaskStatus::Stopped, TaskStage::Closed, &|_| {});
+    let t_blk_ask = mk("blk-ask", TaskStatus::Blocked, TaskStage::BlockedEscalated, &|t| {
+        t.pending_ask = Some(PendingAsk {
+            question: "confirm?".into(),
+            options: Vec::new(),
+            asked_by: None,
+            multi_select: false,
+            extra: BTreeMap::new(),
+        });
+    });
 
     fs::write(
         root.join("pending-timers.json"),
@@ -315,12 +324,15 @@ async fn boot_recovery_preserves_and_recovers_full_state_matrix() {
     assert_eq!(snap.tasks[&t_wait_timer.task_id].status, TaskStatus::Waiting);
     assert_eq!(snap.tasks[&t_wait_orphan.task_id].status, TaskStatus::Queued);
     assert_eq!(snap.tasks[&t_blk_rec.task_id].status, TaskStatus::Queued);
-    assert_eq!(snap.tasks[&t_blk_user.task_id].status, TaskStatus::Blocked);
+    assert_eq!(snap.tasks[&t_blk_user.task_id].status, TaskStatus::Queued);
+    assert!(snap.tasks[&t_blk_user.task_id].last_error.is_none());
+    assert_eq!(snap.tasks[&t_blk_ask.task_id].status, TaskStatus::Blocked);
     assert_eq!(snap.tasks[&t_stopped.task_id].status, TaskStatus::Stopped);
 
     let resumed = rt2.resumed_task_ids.lock().expect("lock").clone();
     assert!(resumed.contains(&t_q.task_id), "pre-restart Queued must be prioritized in resumed_task_ids");
     assert!(resumed.contains(&t_run.task_id));
+    assert!(resumed.contains(&t_blk_user.task_id), "all non-paused blocked tasks must auto-resume on boot");
     rt2.shutdown().await;
     fs::remove_dir_all(&root).expect("cleanup");
 }
@@ -411,6 +423,75 @@ async fn turn_settlement_never_prematurely_closes_waiting_or_empty_turns() {
     let t6 = mk_running("clean");
     settle_dispatched_turn_ok(&rt, t6.clone(), base_outcome(&t6.task_id), &cooldowns).await;
     assert_eq!(rt.store.snapshot().tasks[&t6.task_id].status, TaskStatus::Succeeded);
+
+    // 7. Delegated child returning turn.end(status="blocked") -> ReadyForReview (not Blocked),
+    //    wakes parent, and does NOT trap parent in waiting_children.
+    let mut parent = rt.create_task("parent".into(), "coordinate".into(), Some("p".into()), None).expect("parent");
+    parent.status = TaskStatus::Waiting;
+    parent.stage = TaskStage::WaitingUser;
+    rt.store.update_task_in_memory(parent.clone());
+
+    let mut child = mk_running("child-blocked");
+    child.parent_task_id = Some(parent.task_id.clone());
+    rt.store.update_task_in_memory(child.clone());
+    let mut child_out = base_outcome(&child.task_id);
+    child_out.turn_end_status = Some("blocked".to_string());
+    child_out.final_reply = "external profile missing".to_string();
+    settle_dispatched_turn_ok(&rt, child.clone(), child_out, &cooldowns).await;
+
+    let snap_after = rt.store.snapshot();
+    assert_eq!(snap_after.tasks[&child.task_id].status, TaskStatus::ReadyForReview);
+    assert_eq!(snap_after.tasks[&child.task_id].stage, TaskStage::ReadyForReview);
+    assert!(snap_after.tasks[&child.task_id].last_error.is_none());
+    assert_eq!(snap_after.tasks[&parent.task_id].status, TaskStatus::Queued);
+
+    // Parent settling after child reached ReadyForReview does NOT re-enter waiting_children.
+    let mut p_run = snap_after.tasks[&parent.task_id].clone();
+    p_run.status = TaskStatus::Running;
+    p_run.stage = TaskStage::Executing;
+    rt.store.update_task_in_memory(p_run.clone());
+    settle_dispatched_turn_ok(&rt, p_run.clone(), base_outcome(&p_run.task_id), &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&parent.task_id].status, TaskStatus::Succeeded);
+
+    // 8. Standalone root returning turn.end(status="blocked") -> Blocked.
+    let t_root_blk = mk_running("root-blocked");
+    let mut root_out = base_outcome(&t_root_blk.task_id);
+    root_out.turn_end_status = Some("blocked".to_string());
+    root_out.final_reply = "waiting decision".to_string();
+    settle_dispatched_turn_ok(&rt, t_root_blk.clone(), root_out, &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&t_root_blk.task_id].status, TaskStatus::Blocked);
+
+    rt.shutdown().await;
+    fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn ledger_op_supports_ticket_create_and_update() {
+    use mini_skeleton::ToolRuntimeHooks;
+    let root = temp_root("ledger-ticket");
+    let rt = MiniRuntime::boot(cfg_for(&root, false)).await.expect("boot");
+
+    let created = rt
+        .ledger_op(
+            "ticket.create",
+            &json!({ "title": "SLA晚报", "projectId": "proj-1" }),
+        )
+        .expect("ticket.create");
+    let tid = created["entity"]["ticketId"]
+        .as_str()
+        .expect("generated ticketId")
+        .to_string();
+    assert!(tid.starts_with("tkt-"));
+    assert_eq!(created["entity"]["title"], "SLA晚报");
+
+    let updated = rt
+        .ledger_op(
+            "ticket.update",
+            &json!({ "ticketId": tid, "projectId": "proj-1", "resolution": "ack" }),
+        )
+        .expect("ticket.update");
+    assert_eq!(updated["entity"]["ticketId"], tid);
+    assert_eq!(updated["entity"]["resolution"], "ack");
 
     rt.shutdown().await;
     fs::remove_dir_all(&root).expect("cleanup");

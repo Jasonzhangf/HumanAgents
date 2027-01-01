@@ -72,11 +72,8 @@ async fn boot_recovery_requeues_running_orphan_waiting_and_recoverable_blocked()
     assert_eq!(snap.tasks["task-orphan-wait"].status, TaskStatus::Queued);
     assert_eq!(snap.tasks["task-rec-blocked"].status, TaskStatus::Queued);
     assert_eq!(snap.tasks["task-rec-blocked"].retry_count, 0);
-    assert_eq!(snap.tasks["task-term-blocked"].status, TaskStatus::Blocked);
-
-    let proj_term = project_task_for_ui(&snap.tasks["task-term-blocked"]);
-    assert_eq!(proj_term["lastError"]["message"], "bad schema");
-    assert_eq!(proj_term["lastError"]["retryable"], false);
+    assert_eq!(snap.tasks["task-term-blocked"].status, TaskStatus::Queued);
+    assert!(snap.tasks["task-term-blocked"].last_error.is_none());
 
     let mut ask_task = rt
         .create_task("ask".into(), "waiting human".into(), None, None)
@@ -139,4 +136,20 @@ fn fold_blocked_journal_populates_last_error_and_respects_flags() {
     assert_eq!(err.message, "HTTP 502 upstream blip");
     assert!(err.retryable);
     assert_eq!(err.recovery_class, Some(ErrorRecoveryClass::RecoverableInfra));
+
+    let term_entry = mini_config::JournalEntry {
+        seq: 3,
+        ts: "2027-01-01T00:01:00Z".into(),
+        kind: "task.blocked".into(),
+        data: BTreeMap::from([
+            ("reason".into(), json!("bad schema")),
+            ("recoveryClass".into(), json!("terminal_logic")),
+            ("retryable".into(), json!(false)),
+        ]),
+        extra: BTreeMap::new(),
+    };
+    fold_legacy_journal_entry(&mut task, &term_entry);
+    let proj_term = project_task_for_ui(&task);
+    assert_eq!(proj_term["lastError"]["message"], "bad schema");
+    assert_eq!(proj_term["lastError"]["retryable"], false);
 }
