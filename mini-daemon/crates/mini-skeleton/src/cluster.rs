@@ -20,7 +20,7 @@ const PROBE_TIMEOUT_SECS: u64 = 3;
 const PROXY_TIMEOUT_SECS: u64 = 15;
 const CLUSTER_POLL_INTERVAL_SECS: u64 = 30;
 
-fn extract_peer_id(peer: &Value) -> Option<&str> {
+pub(crate) fn extract_peer_id(peer: &Value) -> Option<&str> {
     peer.get("nodeId")
         .or_else(|| peer.get("id"))
         .or_else(|| peer.get("node_id"))
@@ -86,7 +86,7 @@ pub async fn get_cluster_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Valu
     }))
 }
 
-fn bump_sync_version(rec: &mut ClusterStatusRecord) {
+pub(crate) fn bump_sync_version(rec: &mut ClusterStatusRecord) {
     let cur = rec
         .extra
         .get("syncVersion")
@@ -174,11 +174,14 @@ pub async fn post_cluster_op(
             rec.lease_epoch = rec.lease_epoch.saturating_add(1);
             bump_sync_version(&mut rec);
         }
-        "set_ceo" | "promote" => {
+        "set_ceo" | "promote" | "designate_ceo" => {
             let ceo = body
-                .get("activeCeoNodeId")
+                .get("targetNodeId")
+                .or_else(|| body.get("activeCeoNodeId"))
                 .or_else(|| body.get("nodeId"))
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .unwrap_or(&id);
             rec.active_ceo_node_id = Some(ceo.to_string());
             rec.lease_epoch = rec.lease_epoch.saturating_add(1);

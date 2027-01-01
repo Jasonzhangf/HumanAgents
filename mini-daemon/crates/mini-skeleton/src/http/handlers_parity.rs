@@ -576,7 +576,8 @@ pub async fn agent_paths(
     AxumPath(key): AxumPath<String>,
 ) -> Json<Value> {
     let ws: Vec<_> = rt.store.snapshot().workspaces.values().cloned().collect();
-    Json(json!({ "ok": true, "agentKey": key, "workspaces": ws }))
+    let allowed = super::op_kernel_handlers::load_agent_allowed_paths(&rt, &key);
+    Json(json!({ "ok": true, "agentKey": key, "workspaces": ws, "allowedPaths": allowed }))
 }
 
 #[cfg(test)]
