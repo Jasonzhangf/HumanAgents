@@ -4,7 +4,7 @@
 
 use crate::host_ops::{probe_macos_permissions, redact_vault_entry};
 use crate::runtime::MiniRuntime;
-use crate::tools::{build_bug_record, check_path_safety, parse_task_status_hint};
+use crate::tools::{build_bug_record, check_path_safety};
 use crate::util::now_rfc3339;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -122,15 +122,9 @@ async fn dispatch_kernel_op(
             if op_key == "task.inspect_stall" {
                 return Ok(rt.scheduler.inspect_stall(id));
             }
-            if op_key == "task.stop" {
-                rt.scheduler.stop(id, "human stop");
-            }
             let existing = rt
-                .store
-                .snapshot()
-                .tasks
-                .get(id)
-                .cloned()
+                .ensure_task_loaded(id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
                 .ok_or_else(|| (StatusCode::NOT_FOUND, format!("task not found: {id}")))?;
             // Wire `ReviewGateChip` for engineering delivery acceptance (`task.close`/`task.audit`/`task.batch_review`).
             if matches!(op_key, "task.close" | "task.audit" | "task.batch_review")
@@ -165,28 +159,9 @@ async fn dispatch_kernel_op(
                 }
             }
             let sub = op_key.split('.').nth(1).unwrap_or("");
-            let next_status = parse_task_status_hint(sub);
             let updated = rt
-                .store
-                .cas_update_task(id, existing.owner_epoch, |task| {
-                    if let Some(st) = next_status {
-                        task.status = st;
-                        if matches!(st, TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed) {
-                            task.stage = TaskStage::Closed;
-                        }
-                    }
-                    if let Some(owner) = body.get("owner").and_then(Value::as_str) {
-                        task.current_owner = owner.to_string();
-                    }
-                })
-                .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
-            if let Ok(Value::Object(snap_map)) = serde_json::to_value(&updated) {
-                let data: std::collections::BTreeMap<String, Value> = snap_map.into_iter().collect();
-                if let Err(err) = rt.append_task_journal(&updated.task_id, "task.snapshot", data) {
-                    crate::util::log_warn("append task.snapshot on task op", err);
-                }
-            }
-            rt.bump_tasks_version();
+                .apply_task_op(id, sub, body)
+                .map_err(|e| (StatusCode::CONFLICT, e))?;
             Ok(json!({ "ok": true, "op": op_key, "entity": updated }))
         }
         "bug" => {
@@ -271,6 +246,14 @@ async fn dispatch_kernel_op(
                 .map_err(|e| (StatusCode::BAD_REQUEST, e))
         }
         "workspace" | "project" => {
+            if op_key == "project.pause" {
+                let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                return Ok(if paused {
+                    rt.pause_project(id)
+                } else {
+                    rt.resume_project(id)
+                });
+            }
             if op_key == "project.swarm_post" {
                 let raw_scope = body.get("scope").and_then(Value::as_str).unwrap_or("project");
                 let entry = BoardEntry {
@@ -319,9 +302,26 @@ async fn dispatch_kernel_op(
         }
         "runtime" => {
             if op_key == "runtime.stop_all" {
-                rt.restarting_freeze.store(true, Ordering::SeqCst);
+                let reason = body
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("global-emergency-brake");
+                return Ok(rt.stop_all_reasoning(reason));
             } else if op_key == "runtime.resume_all" {
-                rt.restarting_freeze.store(false, Ordering::SeqCst);
+                return Ok(rt.resume_all_reasoning());
+            } else if op_key == "runtime.resolve_startup_gate" {
+                let allow = body
+                    .get("allowInference")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                return Ok(rt.resolve_startup_inference_gate(allow));
+            } else if op_key == "runtime.stop_agent" {
+                let agent_key = body.get("agentKey").and_then(Value::as_str).unwrap_or(id);
+                let reason = body
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("agent-cascade-stop");
+                return Ok(rt.stop_agent_cascade(agent_key, reason));
             } else if op_key == "runtime.set_self_source_repo" {
                 let repo = body.get("repoPath").and_then(Value::as_str).unwrap_or("");
                 let actor_role = body.get("actorRole").and_then(Value::as_str).unwrap_or("tech_master");
@@ -415,6 +415,14 @@ fn handle_agent_op(
     body: &Value,
     ts: &str,
 ) -> Result<Value, (StatusCode, String)> {
+    if op_key == "agent.pause" {
+        let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        return Ok(if paused {
+            rt.pause_agent(id)
+        } else {
+            rt.resume_agent(id)
+        });
+    }
     if op_key == "agent.add_board" {
         let project_id = body.get("projectId").and_then(Value::as_str).unwrap_or("global");
         let raw_scope = body.get("scope").and_then(Value::as_str).unwrap_or("project");

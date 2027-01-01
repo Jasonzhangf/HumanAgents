@@ -53,6 +53,85 @@ impl MiniRuntime {
         }
     }
 
+    /// Single shared task op handler used by both `POST /api/op/task/{id}` and `ToolRuntimeHooks::task_op`.
+    pub(crate) fn apply_task_op(
+        &self,
+        task_id: &str,
+        sub_op: &str,
+        args: &Value,
+    ) -> Result<TaskSnapshot, String> {
+        let existing = self
+            .ensure_task_loaded(task_id)?
+            .ok_or_else(|| format!("task not found: {task_id}"))?;
+        let next_status = crate::tools::parse_task_status_hint(sub_op);
+        let is_resume_like = matches!(sub_op, "resume" | "reopen" | "enqueue" | "start" | "dispatch");
+        if sub_op == "stop" {
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("human stop");
+            let _signaled = self.scheduler.stop(task_id, reason);
+        } else if is_resume_like {
+            self.clear_task_from_pause_entries(task_id);
+        }
+        let owner_override = args.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
+        let stamp = now_rfc3339();
+        let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
+            if let Some(st) = next_status {
+                t.status = st;
+                t.stage = match st {
+                    TaskStatus::Queued => TaskStage::Dispatching,
+                    TaskStatus::Waiting => TaskStage::WaitingUser,
+                    TaskStatus::ReadyForReview => TaskStage::ReadyForReview,
+                    TaskStatus::Succeeded | TaskStatus::Failed => TaskStage::Closed,
+                    TaskStatus::Stopped => {
+                        if sub_op == "close" {
+                            TaskStage::Closed
+                        } else if t.stage == TaskStage::Closed {
+                            TaskStage::Dispatching
+                        } else {
+                            t.stage
+                        }
+                    }
+                    TaskStatus::Blocked => TaskStage::BlockedEscalated,
+                    _ => t.stage,
+                };
+            }
+            if let Some(ref owner) = owner_override {
+                t.current_owner = owner.clone();
+            }
+            t.updated_at = stamp.clone();
+        })?;
+        let journal_kind = match next_status {
+            Some(TaskStatus::Queued) => "task.queued",
+            Some(TaskStatus::Waiting) => "task.waiting",
+            Some(TaskStatus::Succeeded) => "task.closed",
+            Some(TaskStatus::Stopped) => "task.stopped",
+            _ => "task.updated",
+        };
+        if let Err(err) = self.store.append_journal_entry(
+            task_id,
+            journal_kind,
+            BTreeMap::from([
+                ("op".to_string(), json!(sub_op)),
+                ("status".to_string(), json!(updated.status)),
+            ]),
+        ) {
+            log_warn(&format!("append {journal_kind} journal"), err);
+        }
+        if is_resume_like || next_status == Some(TaskStatus::Queued) {
+            if let Ok(mut guard) = self.resumed_task_ids.lock() {
+                guard.insert(task_id.to_string());
+            }
+        }
+        self.sync_active_tasks_index();
+        self.publish_task_updated_inline(&updated);
+        if next_status == Some(TaskStatus::Queued) {
+            self.queue_notify.notify_one();
+        }
+        Ok(updated)
+    }
+
     /// Bump `tasks_version` and publish a `task.updated` SSE frame carrying inline `task` + `projection`.
     pub(crate) fn publish_task_updated_inline(&self, task: &TaskSnapshot) {
         let ver = self.bump_tasks_version();
@@ -289,51 +368,7 @@ impl ToolRuntimeHooks for MiniRuntime {
         if op == "inspect_stall" {
             return Ok(self.scheduler.inspect_stall(task_id));
         }
-        let existing = self
-            .ensure_task_loaded(task_id)?
-            .ok_or_else(|| format!("task not found: {task_id}"))?;
-        let next_status = crate::tools::parse_task_status_hint(op);
-        let owner_override = args.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
-        let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
-            if let Some(st) = next_status {
-                t.status = st;
-                t.stage = match st {
-                    TaskStatus::Queued => TaskStage::Dispatching,
-                    TaskStatus::Waiting => TaskStage::WaitingUser,
-                    TaskStatus::ReadyForReview => TaskStage::ReadyForReview,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed => {
-                        TaskStage::Closed
-                    }
-                    TaskStatus::Blocked => TaskStage::BlockedEscalated,
-                    _ => t.stage,
-                };
-            }
-            if let Some(ref owner) = owner_override {
-                t.current_owner = owner.clone();
-            }
-        })?;
-        let journal_kind = match next_status {
-            Some(TaskStatus::Queued) => "task.queued",
-            Some(TaskStatus::Waiting) => "task.waiting",
-            Some(TaskStatus::Succeeded) => "task.closed",
-            Some(TaskStatus::Stopped) => "task.stopped",
-            _ => "task.updated",
-        };
-        if let Err(err) = self.store.append_journal_entry(
-            task_id,
-            journal_kind,
-            BTreeMap::from([
-                ("op".to_string(), json!(op)),
-                ("status".to_string(), json!(updated.status)),
-            ]),
-        ) {
-            log_warn(&format!("append {journal_kind} journal"), err);
-        }
-        self.sync_active_tasks_index();
-        self.publish_task_updated_inline(&updated);
-        if next_status == Some(TaskStatus::Queued) {
-            self.queue_notify.notify_one();
-        }
+        let updated = self.apply_task_op(task_id, op, args)?;
         Ok(json!({ "task": updated }))
     }
 
