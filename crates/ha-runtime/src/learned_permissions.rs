@@ -1,6 +1,10 @@
 //! S3 3-Tier Structured Soft-Confirmation Learning (`learned-permissions.json`) with
 //! One-Strike Revocation (`memory-audit/policy-mutations.jsonl`) and S2 Patrol/AutoHeal
 //! Deterministic Trigger Deduplication.
+//!
+//! Governance mode: soft permission memory only. Learned scopes are injected as advisory
+//! prompt hints to reduce repeated confirmations; they never bypass sandbox, host-safety,
+//! sensitive-path, or explicit runtime approval gates.
 
 use crate::KernelRuntime;
 use ha_operators::fsm::{

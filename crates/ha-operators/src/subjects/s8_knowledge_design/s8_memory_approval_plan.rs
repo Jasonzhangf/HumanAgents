@@ -651,11 +651,11 @@ pub fn plan_memory_independent_review_pure(
     );
     let mode_note = mux::mux2(
         auto_reject,
-        "本轮为 CEO 代审模式：`VERDICT: APPROVE` 将直接默认自动入库落盘（用户事后可在已入库记忆中随时剔除或修改）；`VERDICT: REJECT` 将自动拒绝。",
+        "本轮为 CEO 代审模式：`VERDICT: APPROVE` 将直接默认自动入库落盘（用户事后可在已入库记忆中随时剔除或修改）；`VERDICT: REJECT` 将自动拒绝；未给出可识别 `VERDICT` 或审核任务失败时不会自动入库/拒绝，将默认转 CEO 手动审计并保持待审批。",
         "请严格按四项标准执行只读核查：",
     );
     let directive = format!(
-        "{mode_header}\n            {mode_note}\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，CEO 代审模式下直接自动入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
+        "{mode_header}\n            {mode_note}\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，CEO 代审模式下直接自动入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。若无法给出明确结论，请保留 `VERDICT: REVISE` 或直接失败；系统不会把无法识别的结论当作通过。",
         entry.title, entry.content
     );
     let auto_suffix = mux::mux2(auto_reject, "（CEO 代审：通过即默认自动入库）", "");

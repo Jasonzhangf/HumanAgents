@@ -1,6 +1,9 @@
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
-use ha_types::{ConsoleAgentRole, MemoryAuditTriggerMode, TaskCategory, TaskStage, TaskStatus};
+use ha_types::{
+    ConsoleAgentRole, MemoryAuditTriggerMode, MemoryTargetScope, TaskCategory, TaskStage,
+    TaskStatus,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -216,6 +219,147 @@ fn project_core_memory_indexes_newest_approved_titles_without_template_noise() {
         rendered.len() < 4096,
         "on-demand index must remain compact for KV cache efficiency, got {} bytes",
         rendered.len()
+    );
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn daily_global_audit_reviews_project_memories_and_extracts_global_rules() {
+    let dir = make_temp_dir("mem-daily-global-project-review");
+    let proj_dir = dir.join("repo-global-review");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let rt = make_fake_runtime(&dir);
+    let ws = rt.create_workspace_with_machine(
+        "GlobalReviewRepo",
+        &proj_dir.display().to_string(),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    rt.pause_agent("global:memory").await;
+    rt.pause_project(&proj_id).await;
+    rt.set_memory_audit_trigger_mode(MemoryAuditTriggerMode::Daily);
+
+    let proj_md_dir = dir.join("memory").join("projects");
+    fs::create_dir_all(&proj_md_dir).unwrap();
+    let proj_md = proj_md_dir.join(format!("{proj_id}.md"));
+    fs::write(
+        &proj_md,
+        "<!-- mem:mem-global-review -->\n- [已审批] 跨项目规则候选：所有项目共享统一的原子写盘封装。\n",
+    )
+    .unwrap();
+
+    let created = rt.run_daily_memory_audit();
+    assert!(
+        !created.is_empty(),
+        "existing project memory docs must trigger the daily global review"
+    );
+    let global_task = rt
+        .list_tasks(None)
+        .into_iter()
+        .find(|t| {
+            t.snapshot.task_category == TaskCategory::MemoryAudit
+                && t.snapshot.project_id.as_deref() == Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        })
+        .expect("daily global CEO memory extraction task must be created");
+    let directive = &global_task.snapshot.directive;
+    assert!(
+        directive.contains(&proj_md.file_name().unwrap().to_string_lossy().to_string()),
+        "global review directive must list project memory files: {directive}"
+    );
+    assert!(
+        directive.contains("CEO 每日全局记忆提炼") && directive.contains("global_memory"),
+        "global review directive must instruct extraction into global memory: {directive}"
+    );
+    assert!(
+        directive.contains("memory.propose_approval")
+            && directive.contains("memory/global-memory.md"),
+        "global review directive must route extraction through memory proposals and global doc: {directive}"
+    );
+
+    let second = rt.run_daily_memory_audit();
+    assert!(
+        second.is_empty(),
+        "daily global review must be idempotent within the same day, got {second:?}"
+    );
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn rejection_reflection_busy_does_not_consume_watermark() {
+    let dir = make_temp_dir("mem-rejection-busy");
+    let rt = make_fake_runtime(&dir);
+    rt.pause_agent("global:memory").await;
+
+    let entry = rt.propose_memory_for_approval(
+        MemoryTargetScope::GlobalMemory,
+        None,
+        None,
+        "拒绝复盘测试提案",
+        "用于验证忙碌时不会错误写入 rejection_reflected 水位。",
+    ).unwrap();
+    rt.settle_memory_via_chip(&entry.id, false, true)
+        .expect("human rejection must succeed");
+
+    let busy = rt
+        .create_task(
+            TaskCreateInput {
+                title: "占用 memory agent".into(),
+                directive: "busy".into(),
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into()),
+                initial_owner: Some("global:memory".into()),
+                agent_key: Some("global:memory".into()),
+                task_category: Some(TaskCategory::MemoryAudit),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    assert_eq!(busy.snapshot.agent_key.as_deref(), Some("global:memory"));
+
+    assert!(
+        rt.trigger_rejection_habit_reflection().is_none(),
+        "busy memory agent must defer rejection reflection"
+    );
+    let ledger = fs::read_to_string(dir.join("memory").join("pending.jsonl")).unwrap_or_default();
+    assert!(
+        !ledger.contains("memory.rejection_reflected"),
+        "deferred rejection reflection must not consume the watermark: {ledger}"
+    );
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn rejection_reflection_success_writes_watermark_after_task_dispatch() {
+    let dir = make_temp_dir("mem-rejection-success");
+    let rt = make_fake_runtime(&dir);
+    rt.pause_agent("global:memory").await;
+
+    let entry = rt
+        .propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            None,
+            None,
+            "拒绝复盘成功测试",
+            "验证任务创建成功后才写入 reflection 水位。",
+        )
+        .unwrap();
+    rt.settle_memory_via_chip(&entry.id, false, true)
+        .expect("human rejection must succeed");
+
+    let task_id = rt
+        .trigger_rejection_habit_reflection()
+        .expect("free memory agent must dispatch reflection task");
+    assert!(!task_id.is_empty());
+    let ledger = fs::read_to_string(dir.join("memory").join("pending.jsonl")).unwrap_or_default();
+    assert!(
+        ledger.contains("memory.rejection_reflected") && ledger.contains(&entry.id),
+        "successful dispatch must persist the rejection reflection watermark: {ledger}"
     );
 
     drop(fs::remove_dir_all(&dir));

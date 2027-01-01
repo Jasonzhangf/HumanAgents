@@ -1535,7 +1535,7 @@ pub fn format_workspace_orientation_tail(
         "<workspace-orientation workspaceCwd=\"{workspace_cwd}\" worktree=\"{wt}\">\nPrimary working directory: `{workspace_cwd}` (worktree: `{wt}`). In Turbo mode, writes inside this directory/worktree proceed directly; if asked to modify files outside `{workspace_cwd}` (and not listed under [Pre-Confirmed Scope] below), remind the user once in Chinese via `ask.user(mode=\"spec_confirm\", ...)` before mutating."
     );
     if !pre_confirmed_scopes.is_empty() {
-        out.push_str("\n[Pre-Confirmed Scope]");
+        out.push_str("\n[Soft Pre-Confirmed Scope] 软权限记忆：仅用于减少重复确认，不绕过沙箱、宿主机危险命令、敏感路径或显式运行时审批，如运行时仍要求审批必须正常执行。");
         for (cls, prefix) in pre_confirmed_scopes {
             out.push_str(&format!("\n- {cls}: `{prefix}`"));
         }

@@ -492,6 +492,7 @@ pub enum MemoryReviewParsedToken {
     Approve,
     Revise,
     Reject,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,22 +512,22 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
     MemoryReviewVerdictRule {
         outcome_failed: Some(true),
         parsed_token: None,
-        auto_reject_enabled: Some(true),
-        verdict_code: "reject",
-        advice_status: "auto_rejected",
-        should_auto_reject: true,
-        should_auto_approve: false,
-        empty_fallback_reason: "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。",
-    },
-    MemoryReviewVerdictRule {
-        outcome_failed: Some(true),
-        parsed_token: None,
-        auto_reject_enabled: Some(false),
-        verdict_code: "reject",
-        advice_status: "recommend_reject",
+        auto_reject_enabled: None,
+        verdict_code: "manual_review",
+        advice_status: "manual_review_required",
         should_auto_reject: false,
         should_auto_approve: false,
-        empty_fallback_reason: "独立审计建议直接拒绝该提案（无长期复用价值或属流水账）。",
+        empty_fallback_reason: "独立审核任务未成功完成，无法判定提案质量；默认转 CEO 手动审计并保持待审批。",
+    },
+    MemoryReviewVerdictRule {
+        outcome_failed: Some(false),
+        parsed_token: Some(MemoryReviewParsedToken::Unknown),
+        auto_reject_enabled: None,
+        verdict_code: "manual_review",
+        advice_status: "manual_review_required",
+        should_auto_reject: false,
+        should_auto_approve: false,
+        empty_fallback_reason: "未识别到明确的审核结论（缺少 VERDICT）；默认转 CEO 手动审计并保持待审批。",
     },
     MemoryReviewVerdictRule {
         outcome_failed: Some(false),
@@ -581,30 +582,33 @@ pub const MEMORY_REVIEW_VERDICT_DECISION_TABLE: &[MemoryReviewVerdictRule] = &[
 ];
 
 pub fn parse_memory_review_token(summary_note: &str) -> MemoryReviewParsedToken {
-    let trimmed = summary_note.trim();
-    let upper = trimmed.to_ascii_uppercase();
-    let first_line = trimmed
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_uppercase();
-    let is_reject = first_line.contains("VERDICT: REJECT")
-        || first_line.starts_with("REJECT")
-        || (upper.contains("VERDICT: REJECT")
-            && !upper.contains("VERDICT: APPROVE")
-            && !upper.contains("VERDICT: REVISE"));
-    if is_reject {
-        return MemoryReviewParsedToken::Reject;
+    for raw_line in summary_note.trim().lines() {
+        let line = raw_line.trim().to_ascii_uppercase();
+        let token_text = if let Some(rest) = line
+            .strip_prefix("VERDICT:")
+            .or_else(|| line.strip_prefix("VERDICT："))
+        {
+            rest.trim_start()
+        } else if line.starts_with("APPROVE")
+            || line.starts_with("REVISE")
+            || line.starts_with("REJECT")
+        {
+            line.as_str()
+        } else {
+            continue;
+        };
+        if token_text.starts_with("APPROVE") {
+            return MemoryReviewParsedToken::Approve;
+        }
+        if token_text.starts_with("REVISE") {
+            return MemoryReviewParsedToken::Revise;
+        }
+        if token_text.starts_with("REJECT") {
+            return MemoryReviewParsedToken::Reject;
+        }
+        return MemoryReviewParsedToken::Unknown;
     }
-    let is_revise = first_line.contains("VERDICT: REVISE")
-        || first_line.starts_with("REVISE")
-        || (upper.contains("VERDICT: REVISE") && !upper.contains("VERDICT: APPROVE"));
-    if is_revise {
-        MemoryReviewParsedToken::Revise
-    } else {
-        MemoryReviewParsedToken::Approve
-    }
+    MemoryReviewParsedToken::Unknown
 }
 
 pub fn evaluate_memory_review_verdict(

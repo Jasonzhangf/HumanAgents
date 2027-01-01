@@ -377,48 +377,45 @@ impl KernelRuntime {
         (expired_count, pruned)
     }
 
+    /// Reliable daily memory catch-up: safe to call on startup and after local date rollover.
+    /// Every step is idempotent (backup/audit markers + pending-ledger watermark).
+    pub fn run_daily_memory_catchup(self: &std::sync::Arc<Self>) {
+        self.ensure_today_daily_backup();
+        drop(self.run_daily_midnight_consolidation());
+        drop(self.run_daily_memory_audit());
+    }
+
     pub(crate) fn spawn_midnight_memory_consolidator(self: &std::sync::Arc<Self>) {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
         let rt = std::sync::Arc::clone(self);
         tokio::spawn(async move {
-            // Startup catch-up: if the daemon was offline at the previous midnight,
-            // run today's idempotent project-wide audit check instead of waiting a full day.
-            let rt_catchup = std::sync::Arc::clone(&rt);
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                let rt_bg = std::sync::Arc::clone(&rt_catchup);
-                if let Err(err) = tokio::task::spawn_blocking(move || {
-                    drop(rt_bg.run_daily_memory_audit());
-                })
-                .await
-                {
-                    eprintln!("[memory][consolidator] startup catch-up failed: {err}");
-                }
-            });
+            let mut last_maintenance_day = String::new();
             loop {
-                let now = chrono::Local::now();
-                let next_midnight = (now + chrono::Duration::days(1))
-                    .date_naive()
-                    .and_hms_opt(0, 0, 5)
-                    .and_then(|dt| dt.and_local_timezone(chrono::Local).single());
-                let wait_secs = next_midnight
-                    .map(|target| (target - now).num_seconds().max(60) as u64)
-                    .unwrap_or(86_400);
-                tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+                let day_changed = last_maintenance_day != today;
                 let rt_bg = std::sync::Arc::clone(&rt);
-                if let Err(err) = tokio::task::spawn_blocking(move || {
-                    if let Err(err) = rt_bg.run_daily_backup() {
-                        eprintln!("[memory][consolidator] run_daily_backup failed: {err}");
+                let sweep = tokio::task::spawn_blocking(move || {
+                    if day_changed {
+                        rt_bg.run_daily_memory_catchup();
                     }
-                    drop(rt_bg.run_daily_midnight_consolidation());
-                    drop(rt_bg.run_daily_memory_audit());
+                    // Rejected proposals must not depend on the 45s in-process debounce alone:
+                    // retry every tick until a task is actually dispatched and watermarked.
+                    drop(rt_bg.trigger_rejection_habit_reflection());
                 })
-                .await
-                {
-                    eprintln!("[memory][consolidator] spawn_blocking failed: {err}");
+                .await;
+                match sweep {
+                    Ok(()) => {
+                        if day_changed {
+                            last_maintenance_day = today;
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[memory][consolidator] maintenance sweep failed: {err}");
+                    }
                 }
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             }
         });
     }
@@ -448,6 +445,22 @@ impl KernelRuntime {
         } else if should_schedule_mem {
             drop(self.activate_memory_agent_for_closed_task(&closed, &outcome));
         }
+    }
+
+    fn list_project_memory_docs_for_global_review(&self) -> Vec<PathBuf> {
+        let dir = self.config.data_root.join("memory").join("projects");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md")
+            })
+            .collect();
+        files.sort();
+        files
     }
 
     pub fn run_daily_memory_audit(self: &std::sync::Arc<Self>) -> Vec<String> {
@@ -482,6 +495,7 @@ impl KernelRuntime {
         }
 
         let watermarks = load_audit_watermarks(&self.config.data_root);
+        let global_project_memory_files = self.list_project_memory_docs_for_global_review();
         let mut created_ids = Vec::new();
         for (proj_id, raw_proj_name, cwd) in projects {
             let proj_name = sanitize_audit_project_display_name(&raw_proj_name, &proj_id);
@@ -607,12 +621,15 @@ impl KernelRuntime {
                 12,
                 since_chat_ts,
             );
+            let global_review_due = ha_types::is_global_project(&proj_id)
+                && !global_project_memory_files.is_empty();
             if !matches!(
                 evaluate_memory_audit_project_change_gate(
                     git_has_changes,
                     !unscanned_source_ids.is_empty()
                         || !stream_delta_lines.is_empty()
-                        || !recent_user_signals.is_empty(),
+                        || !recent_user_signals.is_empty()
+                        || global_review_due,
                 ),
                 Ok(MemoryAuditProjectChangeDecision::RunAudit)
             ) {
@@ -638,6 +655,28 @@ impl KernelRuntime {
             plan.directive.push_str(
                 "\n\n存量卫生维护：检查 `memory/projects/` 与 `memory/global-memory.md` 中是否存在重复、冲突或过期条目，并在结论中标注待清理/合并项。",
             );
+            if global_review_due {
+                let project_memory_listing = global_project_memory_files
+                    .iter()
+                    .map(|path| format!("- `{}`", path.display()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let global_memory_doc = self
+                    .config
+                    .data_root
+                    .join("memory")
+                    .join("global-memory.md");
+                let user_preferences_doc = self
+                    .config
+                    .data_root
+                    .join("memory")
+                    .join("user-preferences.md");
+                plan.directive.push_str(&format!(
+                    "\n\n[CEO 每日全局记忆提炼（必做）]\n请每天逐个审阅以下项目记忆文件：\n{project_memory_listing}\n\n对照全局记忆文档 `{}` 与用户偏好文档 `{}`，先用 `read_file` 读取项目记忆全文，再提取其中**真正跨项目可复用**的重要规则、用户长期偏好、架构不变量或全局协作约束：\n- 将提炼出的全局规则通过 `memory.propose_approval(scope=\"global_memory\", title=\"...\", content=\"...\")` 提交（必要时说明替代哪条旧全局规则）；\n- 用户长期偏好通过 `memory.propose_approval(scope=\"user_preference\", ...)` 提交；\n- 只属于单一项目的细节必须保留在项目记忆中，严禁提升为全局记忆；\n- 即使今天没有 git diff，也必须完成本次项目记忆巡检，并在 `turn.end` 中说明审阅了哪些项目记忆、提炼/跳过了什么、提交了哪些全局提案。",
+                    global_memory_doc.display(),
+                    user_preferences_doc.display(),
+                ));
+            }
             if let Ok(created) = self.create_task(
                 crate::TaskCreateInput {
                     title: plan.task_title,
@@ -1125,6 +1164,7 @@ impl KernelRuntime {
 ## 审批与记忆治理原则
 - 项目 `ask.user` 与人工审批直连用户（QQ Bot），5 分钟未回复提醒一次，不转交 CEO 代批。
 - 记忆治理默认由 CEO 代审，审过即自动入库；用户事后在已入库记忆中检查、剔除或修改。
+- 自动审核结论无法识别或审核任务未成功时，默认转 CEO 手动审计并保持待审批，绝不自动入库或自动拒绝。
 
 ## 通用工程与沟通习惯
 （待补充）
