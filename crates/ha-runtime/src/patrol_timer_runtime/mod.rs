@@ -49,4 +49,5 @@ pub struct PatrolSubscription {
 
 mod patrol_sub;
 mod timers;
+mod wake;
 mod watchdog;

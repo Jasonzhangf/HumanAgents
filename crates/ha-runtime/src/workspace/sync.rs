@@ -755,6 +755,19 @@ impl KernelRuntime {
         Ok(())
     }
 
+    pub(crate) fn send_timer_agent_comm(&self, to: &str, subject: &str, body: &str, timer_id: &str, wake_id: &str) -> Result<(), KernelError> {
+        self.store.append(&self.agent_safe_dir(to).join("inbox.jsonl"), "comm.message", std::collections::BTreeMap::from([
+            ("from".into(), serde_json::json!("timer-wakeup")),
+            ("to".into(), serde_json::json!(to)),
+            ("subject".into(), serde_json::json!(subject)),
+            ("body".into(), serde_json::json!(body)),
+            ("timerId".into(), serde_json::json!(timer_id)),
+            ("timerWakeId".into(), serde_json::json!(wake_id)),
+        ]))?;
+        self.broadcast_update("comm.message", serde_json::json!({"from":"timer-wakeup", "to":to}));
+        Ok(())
+    }
+
     pub fn list_agent_inbox(&self, agent_key: &str) -> Vec<serde_json::Value> {
         let inbox_path = self.agent_safe_dir(agent_key).join("inbox.jsonl");
         let mut inbox_items: Vec<serde_json::Value> = self
@@ -783,7 +796,7 @@ impl KernelRuntime {
     }
 
     /// Peek at the next unread subjects without acknowledging any messages.
-    pub(crate) fn new_comm_titles(&self, agent_key: &str, seen: &mut u64) -> Vec<String> {
+    pub(crate) fn new_comm_titles(&self, agent_key: &str, seen: &mut u64, pending_wakes: &mut Vec<String>) -> Vec<String> {
         let dir = self.agent_safe_dir(agent_key);
         let after = (*seen).max(Self::comm_inbox_cursor(&dir.join("inbox-cursor.json")));
         let path = dir.join("inbox.jsonl");
@@ -795,9 +808,23 @@ impl KernelRuntime {
             |e| e.seq > after.saturating_add(1),
         );
         let entries = if earlier { self.comm_inbox_history(agent_key) } else { tail };
+        let mut wake_ids = std::collections::HashSet::new();
         entries.into_iter().filter(|e| e.seq > after)
-            .filter_map(|e| Some((e.seq, e.data.get("subject")?.as_str()?.to_owned())))
+            .filter(|e| self.timer_comm_deliverable(agent_key, e))
+            .filter(|e| e.data.get("timerWakeId").and_then(serde_json::Value::as_str).is_none_or(|id| wake_ids.insert(id.to_owned())))
             .take(limit)
+            .filter_map(|e| {
+                let title = e.data.get("subject")?.as_str()?;
+                let text = match e.data.get("timerWakeId").and_then(serde_json::Value::as_str) {
+                    Some(id) => {
+                        if pending_wakes.iter().any(|s| s == id) { return None; }
+                        pending_wakes.push(id.to_owned());
+                        format!("{} — {}", title, e.data.get("body")?.as_str()?)
+                    }
+                    None => title.to_owned(),
+                };
+                Some((e.seq, text))
+            })
             .map(|(seq, title)| { *seen = seq; title })
             .collect()
     }
@@ -828,8 +855,11 @@ impl KernelRuntime {
                 }
             }
         }
+        let mut wake_ids = std::collections::HashSet::new();
         entries
             .into_iter()
+            .filter(|e| self.timer_comm_deliverable(agent_key, e))
+            .filter(|e| e.data.get("timerWakeId").and_then(serde_json::Value::as_str).is_none_or(|id| wake_ids.insert(id.to_owned())))
             .filter(|e| include_read || e.seq > last_read)
             .collect()
     }

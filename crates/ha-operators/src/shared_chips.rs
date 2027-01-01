@@ -1166,3 +1166,49 @@ pub fn shared_task_card_projection_chip<'a>(
     )
 }
 
+
+/// Disjoint timer occurrence settlement: cancellation wins over retry/receipt.
+/// Columns: eligible, accepted, exhausted, deadline_due; None is a wildcard.
+// @table:decisions module=timer-wake object=TimerWakeSettlement
+pub const TIMER_WAKE_SETTLEMENT_TABLE: &[( [Option<bool>; 4], ha_types::TimerWakeAction)] = &[
+    ([Some(false), None, None, None], ha_types::TimerWakeAction::Cancel),
+    ([Some(true), Some(true), None, None], ha_types::TimerWakeAction::Accepted),
+    ([Some(true), Some(false), None, Some(false)], ha_types::TimerWakeAction::Wait),
+    ([Some(true), Some(false), Some(true), Some(true)], ha_types::TimerWakeAction::Exhausted),
+    ([Some(true), Some(false), Some(false), Some(true)], ha_types::TimerWakeAction::Retry),
+];
+
+pub fn timer_wake_settlement(facts: [bool; 4]) -> ha_types::TimerWakeAction {
+    appsdk_table_engine::find_rule(TIMER_WAKE_SETTLEMENT_TABLE,
+        |(pattern, _)| pattern.iter().zip(facts).all(|(p, f)| p.is_none_or(|v| v == f)))
+        .expect("timer wake rules are disjoint").expect("timer wake table is total").1
+}
+
+#[cfg(test)]
+mod timer_wake_settlement_tests {
+    use super::*;
+    use ha_types::TimerWakeAction::*;
+
+    #[test]
+    fn timer_wake_table_is_total_disjoint_and_receipt_gated() {
+        let cases = [
+            ([false, false, false, false], Cancel),
+            ([false, false, false, true], Cancel),
+            ([false, false, true, false], Cancel),
+            ([false, false, true, true], Cancel),
+            ([false, true, false, false], Cancel),
+            ([false, true, false, true], Cancel),
+            ([false, true, true, false], Cancel),
+            ([false, true, true, true], Cancel),
+            ([true, false, false, false], Wait),
+            ([true, false, false, true], Retry),
+            ([true, false, true, false], Wait),
+            ([true, false, true, true], Exhausted),
+            ([true, true, false, false], Accepted),
+            ([true, true, false, true], Accepted),
+            ([true, true, true, false], Accepted),
+            ([true, true, true, true], Accepted),
+        ];
+        cases.into_iter().for_each(|(facts, expected)| assert_eq!(timer_wake_settlement(facts), expected));
+    }
+}

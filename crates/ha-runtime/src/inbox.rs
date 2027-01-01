@@ -742,6 +742,8 @@ impl KernelRuntime {
                 Err(err) => return Err(err),
             }
         }
+        self.confirm_timer_wakes(holder, &seen.pending_timer_wake_ids, task_id)?;
+        seen.pending_timer_wake_ids.clear();
         if let Some(receipt) = seen.take_confirm_receipt(holder) {
             self.store.append(&self.store.journal_path(task_id), INBOX_PRESENTED, receipt)?;
         }
@@ -782,7 +784,7 @@ impl KernelRuntime {
             }
         };
         if allowed_names.contains(&"comm.inbox") {
-            add("comm.inbox", self.new_comm_titles(holder, &mut seen.comm_seq));
+            add("comm.inbox", self.new_comm_titles(holder, &mut seen.comm_seq, &mut seen.pending_timer_wake_ids));
         }
         if allowed_names.contains(&"inbox.list") {
             let mut current = std::collections::BTreeMap::new();

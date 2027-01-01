@@ -67,3 +67,7 @@ pub fn test_tmp_root() -> &'static str {
         fallback.to_string_lossy().into_owned()
     })
 }
+
+/// Durable timer occurrence disposition; enqueue is deliberately not acceptance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerWakeAction { Cancel, Accepted, Exhausted, Retry, Wait }

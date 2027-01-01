@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 // @table:decisions id=ha_store.wal_fsync_required_kind object=WalFsyncRequiredKind module=journal
 const WAL_FSYNC_REQUIRED_KIND_TABLE: &[(&str, bool)] = &[
     ("checkpoint", true),
+    ("timer.wake.attempt", true),
+    ("timer.wake.accepted", true),
+    ("timer.wake.canceled", true),
+    ("timer.wake.exhausted", true),
     (crate::checkpoint::PROMPT_PRESENTED, true),
     ("task.closed", true),
     ("task.handoff", true),

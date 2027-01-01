@@ -61,6 +61,9 @@ pub struct InboxNotices {
     pub pending_board: BTreeSet<(String, u64)>,
     #[serde(default)]
     pub comm_seq: u64,
+    /// Exact timer occurrence notices included in the unconfirmed model input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_timer_wake_ids: Vec<String>,
     #[serde(default)]
     pub queued: BTreeMap<String, String>,
     /// Queued inbox item IDs presented to the model in the active turn; auto-claimed on model confirm.
@@ -120,6 +123,7 @@ impl InboxNotices {
         self.leading = live.leading;
         self.directed_positions = live.directed_positions;
         self.rebuilt_positions = live.rebuilt_positions;
+        self.pending_timer_wake_ids = live.pending_timer_wake_ids;
         self.pending = live.pending;
         self.pending_task_inputs = live.pending_task_inputs;
         self.task_input_seq = self.task_input_seq.max(live.task_input_seq);
