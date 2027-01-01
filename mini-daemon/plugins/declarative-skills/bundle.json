@@ -1,0 +1,57 @@
+{
+  "bundleId": "mini-daemon-declarative-skills",
+  "schemaVersion": "1.0.0",
+  "revision": 1,
+  "rolePrompts": {
+    "explicit": {
+      "role": "explicit",
+      "systemPrefix": "Front-Stage Interaction Coordinator: handle user requests directly or fan out bounded worker/verifier tasks.",
+      "allowedTools": [
+        "read_file",
+        "read_image",
+        "write_file",
+        "edit_file",
+        "exec_command",
+        "swarm.spawn",
+        "swarm.send",
+        "swarm.stop",
+        "ask.user",
+        "user.reply",
+        "user.present",
+        "turn.end"
+      ],
+      "readOnly": false
+    },
+    "worker": {
+      "role": "worker",
+      "systemPrefix": "Bounded execution worker: complete assigned task inside workspace scope and conclude with verifiable evidence.",
+      "allowedTools": [
+        "read_file",
+        "read_image",
+        "write_file",
+        "edit_file",
+        "exec_command",
+        "turn.end"
+      ],
+      "readOnly": false
+    },
+    "reviewer": {
+      "role": "reviewer",
+      "systemPrefix": "Independent read-only verifier: inspect deliverables and emit a deterministic ReviewReceipt.",
+      "allowedTools": [
+        "read_file",
+        "read_image",
+        "code.op",
+        "turn.end"
+      ],
+      "readOnly": true
+    }
+  },
+  "skills": [
+    {
+      "id": "mini-daemon-ops",
+      "path": "skills/mini-daemon-ops/SKILL.md",
+      "roleScope": ["explicit", "worker", "reviewer"]
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "originMainSha": "6f45afa2b",
+  "deferredDomains": [],
+  "httpRoutes": {
+    "legacyCount": 99,
+    "miniRouterCount": 118,
+    "miniManifestCount": 114,
+    "missingFromMini": []
+  },
+  "resourceOps": {
+    "legacyCount": 145,
+    "miniDispatchCount": 145,
+    "missingFromMini": []
+  },
+  "queryTable": {
+    "legacyCount": 39,
+    "miniDispatchCount": 40,
+    "missingFromMini": []
+  },
+  "toolSchemaV2": {
+    "declaredCount": 21,
+    "implementedCount": 21
+  },
+  "pluginPlanes": [
+    "declarative-skills",
+    "plugin-agy",
+    "plugin-browser",
+    "plugin-cua",
+    "plugin-http-llm",
+    "plugin-mcp",
+    "plugin-patrol",
+    "plugin-pi",
+    "plugin-qqbot",
+    "plugin-zterm",
+    "ui-bundle",
+    "wasm-chips"
+  ]
+}

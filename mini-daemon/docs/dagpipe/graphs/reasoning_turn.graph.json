@@ -1,0 +1,80 @@
+{
+  "id": "推理回合执行图",
+  "version": "1.0.0",
+  "inputs": [
+    {
+      "id": "推理回合请求",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "校验回合租约与上下文预算",
+      "operator": "mini.reasoning.admit_turn_budget",
+      "operator_version": "1",
+      "inputs": ["推理回合请求"],
+      "output": { "id": "已核准回合上下文", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "组装静态前缀与动态尾部",
+      "operator": "mini.reasoning.assemble_prefix_tail",
+      "operator_version": "1",
+      "inputs": ["已核准回合上下文"],
+      "output": { "id": "已组装提示词载荷", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "路由执行后端插件调用",
+      "operator": "mini.reasoning.invoke_backend_plugin",
+      "operator_version": "1",
+      "inputs": ["已组装提示词载荷"],
+      "output": { "id": "模型响应事件流", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "校验模型输出与工具动作掩码",
+      "operator": "mini.reasoning.adjudicate_tool_mask",
+      "operator_version": "1",
+      "inputs": ["模型响应事件流"],
+      "output": { "id": "已核准工具调用批次", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "执行受控工具并落盘幂等回执",
+      "operator": "mini.reasoning.execute_idempotent_tools",
+      "operator_version": "1",
+      "inputs": ["已核准工具调用批次"],
+      "output": { "id": "工具执行回执集", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "提交检查点与回执结算",
+      "operator": "mini.reasoning.settle_turn_checkpoint",
+      "operator_version": "1",
+      "inputs": ["工具执行回执集"],
+      "output": { "id": "推理回合结算回执", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "校验回合租约与上下文预算", "to": "组装静态前缀与动态尾部", "arc_id": "已核准回合上下文" },
+    { "from": "组装静态前缀与动态尾部", "to": "路由执行后端插件调用", "arc_id": "已组装提示词载荷" },
+    { "from": "路由执行后端插件调用", "to": "校验模型输出与工具动作掩码", "arc_id": "模型响应事件流" },
+    { "from": "校验模型输出与工具动作掩码", "to": "执行受控工具并落盘幂等回执", "arc_id": "已核准工具调用批次" },
+    { "from": "执行受控工具并落盘幂等回执", "to": "提交检查点与回执结算", "arc_id": "工具执行回执集" }
+  ],
+  "outputs": ["推理回合结算回执"]
+}

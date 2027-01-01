@@ -1,0 +1,54 @@
+{
+  "ok": true,
+  "mode": "all",
+  "timestampUtc": "2027-01-01T03:36:59Z",
+  "binaries": {
+    "humanagentMini": "/Volumes/Intel/cargo-target/debug/humanagent-mini",
+    "miniRollback": "/Volumes/Intel/cargo-target/debug/mini-rollback",
+    "pluginHttpLlm": "/Volumes/Intel/cargo-target/debug/plugin-http-llm",
+    "pluginPatrol": "/Volumes/Intel/cargo-target/debug/plugin-patrol",
+    "wasmV1": "/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_v1.wasm",
+    "wasmV2Faulty": "/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_v2_faulty.wasm",
+    "wasmLegacy": "/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_legacy.wasm"
+  },
+  "results": {
+    "governance": {
+      "ok": true
+    },
+    "dim1": {
+      "ok": true
+    },
+    "dim2": {
+      "ok": true
+    },
+    "dim3": {
+      "ok": true
+    },
+    "dim4": {
+      "ok": true
+    },
+    "dim5": {
+      "ok": true
+    },
+    "dim6": {
+      "ok": true
+    },
+    "dim7": {
+      "ok": true
+    },
+    "dim8": {
+      "ok": true
+    },
+    "parityDiff": {
+      "ok": true
+    }
+  },
+  "cleanup": {
+    "leakedPids": 0,
+    "runDirRemoved": true,
+    "d2DirRemoved": true,
+    "d6DirRemoved": true,
+    "d7DirRemoved": true,
+    "evidenceSurvived": true
+  }
+}

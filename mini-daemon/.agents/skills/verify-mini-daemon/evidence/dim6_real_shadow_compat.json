@@ -1,0 +1,26 @@
+{
+  "dimension": 6,
+  "ok": true,
+  "copiedRealJournalOnlyTaskIds": [
+    "task-3a2abf36",
+    "task-bfcfe32b",
+    "task-9edc1a2"
+  ],
+  "foldedTaskCount": 3,
+  "healthParity": {
+    "engine": "rust",
+    "bootReady": true,
+    "nodeId": "local-5210",
+    "role": "primary"
+  },
+  "snapshotTasksVersion": 1,
+  "sinceVersionUnchanged": true,
+  "uiSchemaTools": 21,
+  "shadowBoardAndTicketChecks": {
+    "zeroDeferred501": true,
+    "swarmBoardStatus": 200,
+    "swarmBoardMessages": 1,
+    "ticketTriageStatus": 200,
+    "bugDispatchTicketStatus": 200
+  }
+}

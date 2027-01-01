@@ -1,0 +1,20 @@
+{
+  "pluginId": "plugin-mcp",
+  "version": "0.1.0",
+  "kind": "tool",
+  "riskTier": "medium",
+  "transport": "sidecar_uds",
+  "entrypoint": "plugin-mcp",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": ["mcp.list", "mcp.probe", "mcp.call", "mcp.events"],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": ["mcp.list", "mcp.probe", "mcp.call", "mcp.events"]
+  }
+}

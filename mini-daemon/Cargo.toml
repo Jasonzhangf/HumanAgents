@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/mini-config",
+  "crates/mini-operators",
+  "crates/mini-store",
+  "crates/mini-rollback",
+  "crates/mini-skeleton",
+  "plugins/common",
+  "plugins/plugin-http-llm",
+  "plugins/plugin-agy",
+  "plugins/plugin-pi",
+  "plugins/plugin-qqbot",
+  "plugins/plugin-zterm",
+  "plugins/plugin-browser",
+  "plugins/plugin-mcp",
+  "plugins/plugin-patrol",
+  "plugins/plugin-cua",
+]
+exclude = [
+  "plugins/wasm-chips",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Pinned AppSDK symbolic substrate (zero dependency on ../crates/ha-*)
+appsdk-table-engine = { git = "https://github.com/Jasonzhangf/routecodex.git", rev = "c1a255e95c34f57a87df61ed36e4897f766c4b09" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b" }
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b" }
+
+# Core serialization, async runtime, HTTP/SSE, Wasm sandbox, and lock-free state
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "process", "sync", "net", "io-util", "io-std", "signal"] }
+axum = { version = "0.8", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4"] }
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+thiserror = "2.0"
+wasmi = "2.0"
+arc-swap = "1.9"
+
+# Internal workspace crates
+mini-config = { path = "crates/mini-config" }
+mini-operators = { path = "crates/mini-operators" }
+mini-store = { path = "crates/mini-store" }
+mini-rollback = { path = "crates/mini-rollback" }
+plugin-common = { path = "plugins/common" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3

@@ -1,0 +1,69 @@
+{
+  "id": "插件局部升级与回滚图",
+  "version": "1.0.0",
+  "inputs": [
+    {
+      "id": "插件升级候选包",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "校验SemVer协议与能力契约",
+      "operator": "mini.plugin.negotiate_semver_compat",
+      "operator_version": "1",
+      "inputs": ["插件升级候选包"],
+      "output": { "id": "已兼容插件清单", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "暂存候选版本并启动隔离预演",
+      "operator": "mini.plugin.stage_and_rehearse",
+      "operator_version": "1",
+      "inputs": ["已兼容插件清单"],
+      "output": { "id": "隔离预演执行回执", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "校验预演确定性回执与风险分级",
+      "operator": "mini.plugin.adjudicate_promotion_gate",
+      "operator_version": "1",
+      "inputs": ["隔离预演执行回执"],
+      "output": { "id": "已核准晋升指令", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "排空旧版本并切换活跃槽位",
+      "operator": "mini.plugin.drain_and_swap_slot",
+      "operator_version": "1",
+      "inputs": ["已核准晋升指令"],
+      "output": { "id": "观察期槽位快照", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "观察期健康巡检与自动回滚裁决",
+      "operator": "mini.plugin.observe_or_rollback_lkg",
+      "operator_version": "1",
+      "inputs": ["观察期槽位快照"],
+      "output": { "id": "插件升级结算态", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "校验SemVer协议与能力契约", "to": "暂存候选版本并启动隔离预演", "arc_id": "已兼容插件清单" },
+    { "from": "暂存候选版本并启动隔离预演", "to": "校验预演确定性回执与风险分级", "arc_id": "隔离预演执行回执" },
+    { "from": "校验预演确定性回执与风险分级", "to": "排空旧版本并切换活跃槽位", "arc_id": "已核准晋升指令" },
+    { "from": "排空旧版本并切换活跃槽位", "to": "观察期健康巡检与自动回滚裁决", "arc_id": "观察期槽位快照" }
+  ],
+  "outputs": ["插件升级结算态"]
+}

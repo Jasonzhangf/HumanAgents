@@ -1,0 +1,20 @@
+{
+  "pluginId": "plugin-zterm",
+  "version": "0.1.0",
+  "kind": "tool",
+  "riskTier": "high",
+  "transport": "sidecar_uds",
+  "entrypoint": "plugin-zterm",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": ["zterm.status", "zterm.machines", "zterm.exec"],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": ["zterm.status", "zterm.machines", "zterm.exec"]
+  }
+}

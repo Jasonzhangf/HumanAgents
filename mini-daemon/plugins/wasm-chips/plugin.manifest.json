@@ -1,0 +1,28 @@
+{
+  "pluginId": "wasm-chips",
+  "version": "0.1.0",
+  "kind": "wasm_operator",
+  "riskTier": "medium",
+  "transport": "wasm_sandbox",
+  "entrypoint": "dist/wasm_chip_v1.wasm",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": [
+    "wasm.appsdk_chip_v1",
+    "wasm.legacy_ha_v0",
+    "wasm.zero_imports"
+  ],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": [
+      "wasm.appsdk_chip_v1",
+      "wasm.legacy_ha_v0",
+      "wasm.zero_imports"
+    ]
+  }
+}

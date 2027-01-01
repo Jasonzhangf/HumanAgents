@@ -1,0 +1,45 @@
+//! Append-Only WAL (`JsonlStore`), COW snapshots, checkpoints, cold archive `.pack.jsonl.idx`,
+//! immutable version staging (`N=3` retention), and unified entity ledger persistence.
+
+pub mod archive;
+pub mod atomic;
+pub mod aux_ledgers;
+pub mod config_loader;
+pub mod error;
+pub mod ledger;
+pub mod wal;
+
+pub use archive::{append_archive_pack_entry, ArchiveIndexCache, ArchivePackSlice};
+pub use atomic::{
+    atomic_write_bytes, atomic_write_json, atomic_write_ptr, create_immutable_version_dir,
+    prune_version_dirs, read_json_optional, read_ptr, read_slot_pins, stage_declarative_version,
+    stage_plugin_version, stage_version_dir, validate_safe_rel_path, validate_safe_segment,
+};
+pub use config_loader::{kernel_config_from_toml_map, load_rcc_config, parse_simple_toml};
+pub use error::{StoreError, StoreResult};
+pub use ledger::{EntityRecord, LeaseState, RuntimeSnapshot};
+pub use wal::{
+    parse_journal_lenient, parse_jsonl_crash_tolerant, CorruptLine, JsonlReplay, JsonlStore,
+};
+
+use std::path::{Path, PathBuf};
+
+/// Root directory handle retained for backward compatibility with Phase A callers.
+#[derive(Debug, Clone)]
+pub struct MiniStoreRoot {
+    root: PathBuf,
+}
+
+impl MiniStoreRoot {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn open_store(&self) -> JsonlStore {
+        JsonlStore::new(&self.root)
+    }
+}

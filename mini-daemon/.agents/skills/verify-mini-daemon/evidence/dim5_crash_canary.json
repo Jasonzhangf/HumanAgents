@@ -1,0 +1,51 @@
+{
+  "dimension": 5,
+  "ok": true,
+  "bootRecovery": {
+    "quarantinedTasks": [
+      "task-poison-pill"
+    ],
+    "requeuedTasks": 1,
+    "scannedTasks": 2,
+    "skippedCorruptLines": 1
+  },
+  "recoveredTaskStatus": "queued",
+  "recoveredTaskEpoch": 5,
+  "unknownFieldPreserved": "keep-me-v9",
+  "nestedUnknownPreserved": {
+    "tags": [
+      "forward",
+      "compat"
+    ],
+    "tier": 42
+  },
+  "poisonPillQuarantined": true,
+  "bugUnknownFlagPreserved": true,
+  "expiredCommitConfirmedRolledBackTo": "0.1.0-lkg",
+  "uiSchemaToolCount": 21,
+  "uiSwapBefore": "MINI_UI_V1",
+  "uiSwapAfter": "MINI_UI_V2",
+  "oneClickLkgRollbackTo": "0.1.0-lkg",
+  "cliParity": {
+    "status": {
+      "rc": 0,
+      "ok": true
+    },
+    "projects": {
+      "rc": 0,
+      "ok": true
+    },
+    "history": {
+      "rc": 0,
+      "ok": true
+    },
+    "bugs": {
+      "rc": 0,
+      "ok": true
+    },
+    "doctor": {
+      "rc": 0,
+      "ok": true
+    }
+  }
+}

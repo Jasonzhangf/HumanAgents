@@ -1,0 +1,30 @@
+{
+  "dimension": 3,
+  "ok": true,
+  "v1Abi": "appsdk_chip_v1",
+  "v1Output": {
+    "chip": "wasm-chip-v1",
+    "key": "route",
+    "matched": true,
+    "ok": true,
+    "value": "allow"
+  },
+  "legacyAbi": "legacy_ha_v0",
+  "legacyOutput": {
+    "abi": "legacy_ha_v0",
+    "echo": "hello-legacy-abi",
+    "ok": true
+  },
+  "faultyV2AutoRolledBackTo": "1.0.0",
+  "postRollbackEvalVersion": "1.0.0",
+  "postRollbackEvalOutput": {
+    "chip": "wasm-chip-v1",
+    "key": "mode",
+    "matched": true,
+    "ok": true,
+    "value": "fast"
+  },
+  "coreTurnUnaffected": true,
+  "cliForceModuleActiveAfter": "1.0.0",
+  "cliForceKernelActiveAfter": "0.1.0"
+}

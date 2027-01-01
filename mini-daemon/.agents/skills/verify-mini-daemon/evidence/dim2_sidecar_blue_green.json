@@ -1,0 +1,14 @@
+{
+  "dimension": 2,
+  "ok": true,
+  "v1HealthVersion": "1.0.0",
+  "v2StageDrainingVersion": "1.0.0",
+  "v2HealthVersion": "2.0.0",
+  "v1SlowRpcStatus": 200,
+  "v1SlowRpcOk": true,
+  "siblingPatrolOkCount": 11,
+  "siblingPatrolFailCount": 0,
+  "incompatibleStageStatus": 409,
+  "incompatibleStageError": "INCOMPATIBLE_PLUGIN: plugin-http-llm@3.0.0 rejected (IncompatibleProtocolMajor): protocol major mismatch",
+  "postRejectActiveVersion": "2.0.0"
+}

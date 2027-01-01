@@ -1,0 +1,570 @@
+//! Real multi-turn streaming agent reasoning engine wired to:
+//! - `mini_operators::turn_loop_step_chip()` for pure control-word adjudication
+//! - `mini_store` Reconcile-Before-Act `tool_call_id` WAL dedup + checkpoints + chat history
+//! - `RunToYieldScheduler` bounded permits + mid-run `steer`/`stop` watch channels
+//! - `SseBroadcaster` (`assistant.delta`, `reasoning.delta`, `tool.started`, `tool.completed`)
+//! - `tools::execute_tool_v2` (all 21 real tool primitives)
+
+use crate::dag_executor::{ProviderMode, TurnExecError};
+use crate::runtime::MiniRuntime;
+use crate::scheduler::TaskSignal;
+use crate::tools::{execute_tool_v2, ToolExecContext};
+use crate::util::{log_warn, now_ms, now_rfc3339};
+use mini_config::{
+    CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
+    CompressedCheckpoint, EventScope, MessageRole, ModelMessage, ModelToolCall,
+    ToolIdempotencyRecord, CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
+    TOOL_SCHEMA_V2_MANIFEST,
+};
+use mini_operators::{
+    turn_loop_step_chip, TurnLoopAction, TurnLoopStepRequest, DEFAULT_TURN_LOOP_STEP_POLICY,
+};
+use pipeline_runtime::ontology::CompositeChip;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::time::{sleep, Duration};
+
+/// Input payload for executing a full multi-turn reasoning run.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiTurnRequest {
+    pub task_id: String,
+    #[serde(default = "default_agent")]
+    pub agent_key: String,
+    #[serde(default = "default_role")]
+    pub role: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub workspace_root: Option<PathBuf>,
+    #[serde(default = "default_max_steps")]
+    pub max_steps: usize,
+    #[serde(default)]
+    pub delay_ms: Option<u64>,
+    #[serde(default)]
+    pub estimated_context_tokens: Option<usize>,
+    #[serde(default)]
+    pub context_window_tokens: Option<usize>,
+    #[serde(default)]
+    pub scripted_steps: Vec<Value>,
+}
+
+fn default_agent() -> String {
+    "global:ceo".to_string()
+}
+fn default_role() -> String {
+    "explicit".to_string()
+}
+fn default_max_steps() -> usize {
+    12
+}
+
+/// Completed multi-turn execution receipt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiTurnOutcome {
+    pub ok: bool,
+    pub task_id: String,
+    pub final_reply: String,
+    pub backend_used: String,
+    pub steps_executed: usize,
+    pub tool_calls_executed: usize,
+    pub stopped: bool,
+    pub awaiting_human: bool,
+    pub compacted_checkpoint_id: Option<String>,
+    pub pinned_bundle_version: String,
+    pub pinned_bundle_revision: u64,
+    pub policy_version: String,
+    pub tool_schema_version: String,
+}
+
+/// Run a real multi-turn streaming agent loop with Reconcile-Before-Act WAL idempotency.
+pub async fn run_multi_turn_agent(
+    rt: Arc<MiniRuntime>,
+    req: MultiTurnRequest,
+) -> Result<MultiTurnOutcome, TurnExecError> {
+    let pinned = rt.declarative.snapshot();
+    let global_permit = rt
+        .scheduler
+        .global_semaphore()
+        .acquire_owned()
+        .await
+        .map_err(|e| TurnExecError {
+            code: "SCHEDULER_CLOSED",
+            plugin_id: None,
+            message: e.to_string(),
+        })?;
+    let project_key = req.project_id.as_deref().unwrap_or("global");
+    let proj_sem = rt.scheduler.project_semaphore(project_key);
+    let _proj_permit = proj_sem.acquire_owned().await.map_err(|e| TurnExecError {
+        code: "SCHEDULER_CLOSED",
+        plugin_id: None,
+        message: e.to_string(),
+    })?;
+    let mut sig_rx =
+        rt.scheduler
+            .register_active(&req.task_id, req.project_id.clone(), req.agent_key.clone());
+
+    let ws_root = req
+        .workspace_root
+        .clone()
+        .unwrap_or_else(|| rt.data_root().to_path_buf());
+    let ctx = ToolExecContext {
+        task_id: req.task_id.clone(),
+        agent_key: req.agent_key.clone(),
+        project_id: req.project_id.clone(),
+        workspace_root: ws_root,
+        data_root: rt.data_root().to_path_buf(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn crate::tools::ToolRuntimeHooks>,
+    };
+
+    let scope = EventScope::from_project_agent(req.project_id.as_deref(), Some(&req.agent_key));
+    let system_prefix = pinned
+        .bundle
+        .role_prompts
+        .get(&req.role)
+        .map(|r| r.system_prefix.clone())
+        .unwrap_or_else(|| "Default coordinator prefix.".to_string());
+    let role_allowed = pinned
+        .bundle
+        .role_prompts
+        .get(&req.role)
+        .map(|r| r.allowed_tools.clone())
+        .unwrap_or_default();
+
+    let mut messages = vec![
+        ModelMessage {
+            role: MessageRole::System,
+            content: system_prefix.clone(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            extra: BTreeMap::new(),
+        },
+        ModelMessage {
+            role: MessageRole::User,
+            content: req.message.clone(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            extra: BTreeMap::new(),
+        },
+    ];
+    if let Err(err) = rt.store.append_chat_message(&req.agent_key, &req.task_id, &messages[1]) {
+        log_warn("append user chat message", err);
+    }
+
+    let mut final_reply = String::new();
+    let mut backend_used = String::new();
+    let mut tool_calls_executed = 0usize;
+    let mut steps_executed = 0usize;
+    let mut stopped = false;
+    let mut awaiting_human = false;
+    let mut compacted_cp_id: Option<String> = None;
+    let chip = turn_loop_step_chip();
+
+    for step in 0..req.max_steps.max(1) {
+        rt.scheduler.mark_step(&req.task_id, (step + 1) as u32);
+        // Check mid-run stop / steer signals.
+        if sig_rx.has_changed().unwrap_or(false) {
+            let sig = sig_rx.borrow_and_update().clone();
+            match sig {
+                TaskSignal::Stop(reason) => {
+                    stopped = true;
+                    compacted_cp_id = commit_fold_checkpoint(&rt, &req.task_id, &format!("stopped: {reason}"), step as u64);
+                    break;
+                }
+                TaskSignal::Steer(note) => {
+                    messages.push(ModelMessage {
+                        role: MessageRole::User,
+                        content: note,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                        extra: BTreeMap::new(),
+                    });
+                }
+                TaskSignal::None => {}
+            }
+        }
+        for note in rt.scheduler.drain_steers(&req.task_id) {
+            messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: note,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                extra: BTreeMap::new(),
+            });
+        }
+
+        // Pure chip adjudication of context pressure before model call.
+        let est_tokens: u32 = req
+            .estimated_context_tokens
+            .map(|n| n as u32)
+            .unwrap_or_else(|| messages.iter().map(|m| (m.content.len() / 4) as u32).sum::<u32>().max(64));
+        let win_tokens: u32 = req.context_window_tokens.unwrap_or(128_000).max(1) as u32;
+        let loop_verdict = chip
+            .run(
+                &DEFAULT_TURN_LOOP_STEP_POLICY,
+                TurnLoopStepRequest {
+                    context_window_tokens: win_tokens,
+                    used_tokens: est_tokens,
+                    requested_output_tokens: pinned.bundle.reasoning_dag.max_output_tokens as u32,
+                    prev_prefix_bytes: system_prefix.len() as u32,
+                    curr_prefix_bytes: system_prefix.len() as u32,
+                    attempt: 1,
+                    transient_error: false,
+                    dynamic_tail_only: true,
+                    stop_requested: false,
+                    ask_user_called: false,
+                    turn_end_called: false,
+                    has_pending_tool_calls: false,
+                },
+            )
+            .map_err(|e| TurnExecError {
+                code: "TURN_LOOP_POLICY_ERROR",
+                plugin_id: None,
+                message: e,
+            })?;
+        if loop_verdict.action == TurnLoopAction::CompactCheckpoint {
+            compacted_cp_id = commit_fold_checkpoint(&rt, &req.task_id, "auto context compaction", step as u64);
+        }
+
+        if let Some(d) = req.delay_ms.filter(|d| *d > 0) {
+            sleep(Duration::from_millis(d.min(30_000))).await;
+        }
+
+        steps_executed += 1;
+        let (reply_text, tool_calls, used_backend) =
+            invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope).await?;
+        backend_used = used_backend;
+
+        if !reply_text.is_empty() {
+            if let Err(err) = rt.sse.publish(
+                "assistant.delta",
+                scope.clone(),
+                &json!({ "taskId": req.task_id, "step": step, "delta": reply_text }),
+            ) {
+                log_warn("publish assistant.delta", err);
+            }
+            final_reply = reply_text.clone();
+        }
+
+        if tool_calls.is_empty() {
+            let asst = ModelMessage {
+                role: MessageRole::Assistant,
+                content: final_reply.clone(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                extra: BTreeMap::new(),
+            };
+            if let Err(err) = rt.store.append_chat_message(&req.agent_key, &req.task_id, &asst) {
+                log_warn("append final assistant chat message", err);
+            }
+            break;
+        }
+
+        let mut ended_turn = false;
+        // Record assistant tool_calls turn so OpenAI/Anthropic history and plugin-http-llm
+        // `scriptedSteps` assistant-count indexing stay strictly synchronized.
+        messages.push(ModelMessage {
+            role: MessageRole::Assistant,
+            content: reply_text.clone(),
+            images: Vec::new(),
+            tool_calls: tool_calls.clone(),
+            tool_call_id: None,
+            extra: BTreeMap::new(),
+        });
+        for tc in tool_calls {
+            let known = TOOL_SCHEMA_V2_MANIFEST.iter().any(|t| t.name == tc.name);
+            let allowed = known && (role_allowed.is_empty() || role_allowed.contains(&tc.name));
+            if !allowed {
+                messages.push(ModelMessage {
+                    role: MessageRole::Tool,
+                    content: json!({ "ok": false, "error": "TOOL_MASK_DENIED", "tool": tc.name }).to_string(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: Some(tc.id.clone()),
+                    extra: BTreeMap::new(),
+                });
+                continue;
+            }
+
+            // Reconcile-Before-Act: check `tool-idempotency.jsonl` before executing!
+            if let Ok(Some(prev)) = rt.store.find_tool_idempotency(&tc.id) {
+                messages.push(ModelMessage {
+                    role: MessageRole::Tool,
+                    content: json!({ "ok": true, "deduplicated": true, "previousOutcome": prev.outcome }).to_string(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: Some(tc.id.clone()),
+                    extra: BTreeMap::new(),
+                });
+                continue;
+            }
+
+            if let Err(err) = rt.sse.publish(
+                "tool.started",
+                scope.clone(),
+                &json!({ "taskId": req.task_id, "toolCallId": tc.id, "tool": tc.name }),
+            ) {
+                log_warn("publish tool.started", err);
+            }
+
+            let res = execute_tool_v2(&tc.name, &tc.arguments, &ctx).await;
+            tool_calls_executed += 1;
+
+            let ts = now_rfc3339();
+            if let Err(err) = rt.store.record_tool_idempotency(&ToolIdempotencyRecord {
+                tool_call_id: tc.id.clone(),
+                task_id: req.task_id.clone(),
+                tool_name: tc.name.clone(),
+                status: if res.ok { "succeeded" } else { "failed" }.to_string(),
+                outcome: Some(res.output.clone()),
+                created_at: ts.clone(),
+                updated_at: ts,
+                extra: BTreeMap::new(),
+            }) {
+                log_warn("record tool idempotency", err);
+            }
+            if let Err(err) = rt.sse.publish(
+                "tool.completed",
+                scope.clone(),
+                &json!({ "taskId": req.task_id, "toolCallId": tc.id, "tool": tc.name, "ok": res.ok }),
+            ) {
+                log_warn("publish tool.completed", err);
+            }
+
+            if tc.name == "ask.user" {
+                awaiting_human = true;
+            }
+            if res.ends_turn {
+                ended_turn = true;
+            }
+            messages.push(ModelMessage {
+                role: MessageRole::Tool,
+                content: res.output.to_string(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some(tc.id.clone()),
+                extra: BTreeMap::new(),
+            });
+        }
+        if ended_turn {
+            break;
+        }
+    }
+
+    rt.scheduler.unregister_active(&req.task_id);
+    drop(global_permit);
+
+    // Wire `ScopedBoardRouteChip` completion auto-mention routing when task exists in store.
+    if !stopped && !awaiting_human {
+        if let Some(task_snap) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
+            if let Err(err) = crate::board_ticket::route_swarm_completion(
+                &rt,
+                &task_snap,
+                req.role.eq_ignore_ascii_case("reviewer"),
+                None,
+                None,
+                true,
+                if final_reply.is_empty() {
+                    "turn completed"
+                } else {
+                    &final_reply
+                },
+            ) {
+                log_warn("route_swarm_completion", err);
+            }
+        }
+    }
+
+    Ok(MultiTurnOutcome {
+        ok: true,
+        task_id: req.task_id,
+        final_reply,
+        backend_used,
+        steps_executed,
+        tool_calls_executed,
+        stopped,
+        awaiting_human,
+        compacted_checkpoint_id: compacted_cp_id,
+        pinned_bundle_version: pinned.version.clone(),
+        pinned_bundle_revision: pinned.revision,
+        policy_version: CURRENT_POLICY_VERSION.to_string(),
+        tool_schema_version: CURRENT_TOOL_SCHEMA_VERSION.to_string(),
+    })
+}
+
+async fn invoke_backend_step(
+    rt: &MiniRuntime,
+    pinned: &Arc<crate::declarative_host::DeclarativeSnapshot>,
+    req: &MultiTurnRequest,
+    messages: &[ModelMessage],
+    system_prefix: &str,
+    step: usize,
+    scope: &EventScope,
+) -> Result<(String, Vec<ModelToolCall>, String), TurnExecError> {
+    let mut preferred = vec![pinned.bundle.reasoning_dag.default_backend_plugin.clone()];
+    for fb in &pinned.bundle.reasoning_dag.fallback_backend_plugins {
+        if !preferred.contains(fb) {
+            preferred.push(fb.clone());
+        }
+    }
+    let mut candidates = Vec::with_capacity(preferred.len());
+    for pid in &preferred {
+        let enabled = rt.plugins.has_active_sidecar(pid).await;
+        candidates.push(mini_operators::ProviderCandidate {
+            provider_id: pid.as_str(),
+            model: "default",
+            enabled,
+            breaker_phase: pipeline_runtime::operators::timer::CircuitState::Closed,
+            failure_streak: 0,
+        });
+    }
+    let routed_pid = mini_operators::select_provider_route(
+        &mini_operators::DEFAULT_PROVIDER_ROUTE_POLICY,
+        &candidates,
+        0,
+        1,
+    )
+    .ok()
+    .map(|o| o.provider_id.to_string());
+
+    if let Some(pid) = routed_pid {
+        let method = if pid == "plugin-http-llm" {
+            "llm.stream"
+        } else {
+            "backend.complete"
+        };
+        let params = json!({
+            "taskId": req.task_id,
+            "prompt": req.message,
+            "messages": messages,
+            "systemPrefix": system_prefix,
+            "maxTokens": pinned.bundle.reasoning_dag.max_output_tokens,
+            "bundleVersion": pinned.version,
+            "bundleRevision": pinned.revision,
+            "scriptedSteps": req.scripted_steps,
+            "step": step,
+        });
+        match rt
+            .plugins
+            .call_rpc(&pid, method, params, Duration::from_secs(30))
+            .await
+        {
+            Ok(val) => {
+                let text = val
+                    .get("text")
+                    .or_else(|| val.get("reply"))
+                    .or_else(|| val.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let calls: Vec<ModelToolCall> = val
+                    .get("toolCalls")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                if let Some(events) = val.get("events").and_then(Value::as_array) {
+                    for ev in events {
+                        let ev_type = ev.get("type").and_then(Value::as_str);
+                        if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
+                            if let Err(err) = rt.sse.publish(
+                                "reasoning.delta",
+                                scope.clone(),
+                                &json!({ "taskId": req.task_id, "delta": ev["delta"] }),
+                            ) {
+                                log_warn("publish reasoning.delta", err);
+                            }
+                        }
+                    }
+                }
+                return Ok((text, calls, pid));
+            }
+            Err(err) if rt.config.provider_mode == ProviderMode::FakeEcho => {
+                log_warn("plugin backend error, using fake echo fallback", err);
+            }
+            Err(err) => {
+                return Err(TurnExecError {
+                    code: "BACKEND_RPC_FAILED",
+                    plugin_id: Some(pid),
+                    message: err,
+                });
+            }
+        }
+    }
+    if rt.config.provider_mode == ProviderMode::FakeEcho {
+        // Deterministic multi-turn echo scripting if scriptedSteps provided.
+        if let Some(script) = req.scripted_steps.get(step) {
+            let text = script.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            let calls: Vec<ModelToolCall> = script
+                .get("toolCalls")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            return Ok((text, calls, "kernel-echo".to_string()));
+        }
+        return Ok((
+            format!("[echo rev={} step={}] {}", pinned.revision, step, req.message),
+            Vec::new(),
+            "kernel-echo".to_string(),
+        ));
+    }
+    Err(TurnExecError {
+        code: "PLUGIN_UNAVAILABLE",
+        plugin_id: Some(pinned.bundle.reasoning_dag.default_backend_plugin.clone()),
+        message: "no ExecutionBackend plugin loaded".to_string(),
+    })
+}
+
+fn commit_fold_checkpoint(
+    rt: &MiniRuntime,
+    task_id: &str,
+    summary: &str,
+    turn_count: u64,
+) -> Option<String> {
+    let cp_id = format!("cp-{}-{}", now_ms(), turn_count);
+    let cp = CheckpointData {
+        checkpoint_id: cp_id.clone(),
+        summary: summary.to_string(),
+        detail: String::new(),
+        created_at: now_rfc3339(),
+        turn_count,
+        parent_checkpoint_id: None,
+        kind: CheckpointKind::AutoRotation,
+        compaction_status: CheckpointCompactionStatus::MechanicalOnly,
+        branch_status: CheckpointBranchStatus::Active,
+        journal_from_seq: None,
+        journal_to_seq: None,
+        tags: vec!["auto".to_string()],
+        compressed: Some(CompressedCheckpoint {
+            summary: summary.to_string(),
+            purpose: None,
+            process: None,
+            result: None,
+            key_facts: Vec::new(),
+            artifacts: Vec::new(),
+            extra: BTreeMap::new(),
+        }),
+        recovery_state: None,
+        policy_version: Some(CURRENT_POLICY_VERSION.to_string()),
+        tool_schema_version: Some(CURRENT_TOOL_SCHEMA_VERSION.to_string()),
+        extra: BTreeMap::new(),
+    };
+    match rt.store.save_checkpoint(task_id, &cp) {
+        Ok(_path) => Some(cp_id),
+        Err(err) => {
+            log_warn("save fold checkpoint", err);
+            None
+        }
+    }
+}

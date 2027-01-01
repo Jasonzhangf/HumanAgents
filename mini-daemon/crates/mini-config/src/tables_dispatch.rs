@@ -1,0 +1,521 @@
+//! Full 1-to-1 dispatch protocol tables (`@table:protocols`):
+//! - `TASK_JOURNAL_EVENT_TABLE` (legacy `journal.jsonl` event -> `TaskStatus`/`TaskStage`/`lease_bump`)
+//! - `RESOURCE_OP_DISPATCH_TABLE` (all 145 legacy ops including board & non-blocking ticket ops)
+//! - `RESOURCE_QUERY_DISPATCH_TABLE` (all 40 legacy read views from `query_table.rs`)
+//! - `HTTP_ROUTE_MANIFEST` (all 100 legacy routes + 14 native `mini-daemon` control plane routes)
+
+use crate::entities::{TaskStage, TaskStatus};
+
+/// One row mapping a persisted `journal.jsonl` event kind to canonical task status/stage projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskJournalEventRule {
+    pub kind: &'static str,
+    pub target_status: Option<TaskStatus>,
+    pub target_stage: Option<TaskStage>,
+    pub lease_bump: bool,
+    pub updates_checkpoint: bool,
+}
+
+// @table:protocols id=mini_config.task_journal_events direction=req_in
+pub const TASK_JOURNAL_EVENT_TABLE: &[TaskJournalEventRule] = &[
+    TaskJournalEventRule { kind: "task.created", target_status: Some(TaskStatus::Created), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.queued", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.started", target_status: Some(TaskStatus::Running), target_stage: Some(TaskStage::Executing), lease_bump: true, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.waiting", target_status: Some(TaskStatus::Waiting), target_stage: Some(TaskStage::WaitingUser), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.blocked", target_status: Some(TaskStatus::Blocked), target_stage: Some(TaskStage::BlockedEscalated), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.review", target_status: Some(TaskStatus::ReadyForReview), target_stage: Some(TaskStage::ReadyForReview), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.completed", target_status: Some(TaskStatus::Succeeded), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "task.closed", target_status: Some(TaskStatus::Succeeded), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "task.failed", target_status: Some(TaskStatus::Failed), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.stopped", target_status: Some(TaskStatus::Stopped), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "task.archived", target_status: None, target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.unarchived", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.handoff", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: true, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.resumed", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.reopened", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.steered", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "turn.started", target_status: Some(TaskStatus::Running), target_stage: Some(TaskStage::Executing), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "turn.completed", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "tool.call", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "tool.result", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "checkpoint", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "ask.user", target_status: Some(TaskStatus::Waiting), target_stage: Some(TaskStage::WaitingUser), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "ask.resolved", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.approval_requested", target_status: Some(TaskStatus::Waiting), target_stage: Some(TaskStage::WaitingUser), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.approval_resolved", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "review.receipt", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "steer", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "lease.transferred", target_status: None, target_stage: None, lease_bump: true, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.lease_acquired", target_status: None, target_stage: None, lease_bump: true, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.lease_recovered", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: true, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "task.lease_released", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
+    TaskJournalEventRule { kind: "poison.quarantined", target_status: Some(TaskStatus::Blocked), target_stage: Some(TaskStage::BlockedEscalated), lease_bump: true, updates_checkpoint: false },
+];
+
+/// Declarative entry for `POST /api/op/{resource}/{id}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceOpSpec {
+    pub op: &'static str,
+    pub resource: &'static str,
+    pub handler_plane: &'static str,
+    pub guard: &'static str,
+}
+
+const fn op_spec(
+    op: &'static str,
+    resource: &'static str,
+    handler_plane: &'static str,
+    guard: &'static str,
+) -> ResourceOpSpec {
+    ResourceOpSpec {
+        op,
+        resource,
+        handler_plane,
+        guard,
+    }
+}
+
+/// All 145 ops from legacy `RESOURCE_OP_CATALOG_ROWS` (zero deferred ops).
+// @table:protocols id=mini_config.resource_op_dispatch direction=req_in
+pub const RESOURCE_OP_DISPATCH_TABLE: &[ResourceOpSpec] = &[
+    // task.* (16)
+    op_spec("task.stop", "task", "kernel.entity", "live_task_only"),
+    op_spec("task.resume", "task", "kernel.entity", "resumable_task_only"),
+    op_spec("task.reopen", "task", "kernel.entity", "terminal_task_only"),
+    op_spec("task.close", "task", "kernel.entity", "owner_or_human"),
+    op_spec("task.archive", "task", "kernel.store", "terminal_task_only"),
+    op_spec("task.unarchive", "task", "kernel.store", "archived_task_only"),
+    op_spec("task.remove", "task", "kernel.store", "human_confirmed"),
+    op_spec("task.inspect_stall", "task", "kernel.runtime", "readonly_inspect"),
+    op_spec("task.audit", "task", "kernel.runtime", "project_scoped"),
+    op_spec("task.batch_review", "task", "kernel.runtime", "project_scoped"),
+    op_spec("task.audit_rework", "task", "kernel.runtime", "project_scoped"),
+    op_spec("task.switch_model", "task", "kernel.runtime", "provider_configured"),
+    op_spec("task.approve", "task", "kernel.hitl", "human_or_approver"),
+    op_spec("task.approval_audit", "task", "kernel.hitl", "readonly_inspect"),
+    op_spec("task.checkpoint_edit", "task", "kernel.store", "task_exists"),
+    op_spec("task.checkpoint_remove", "task", "kernel.store", "task_exists"),
+    // ticket.* (5 — non-blocking automated ticket lifecycle)
+    op_spec("ticket.triage", "ticket", "kernel.entity", "project_scoped"),
+    op_spec("ticket.update", "ticket", "kernel.entity", "project_scoped"),
+    op_spec("ticket.resolve", "ticket", "kernel.entity", "non_blocking_ticket_fsm"),
+    op_spec("ticket.reject", "ticket", "kernel.entity", "non_blocking_ticket_fsm"),
+    op_spec("ticket.audit", "ticket", "kernel.runtime", "readonly_inspect"),
+    // bug.* (6)
+    op_spec("bug.create", "bug", "kernel.store", "project_scoped"),
+    op_spec("bug.update", "bug", "kernel.store", "project_scoped"),
+    op_spec("bug.reopen", "bug", "kernel.store", "project_scoped"),
+    op_spec("bug.review", "bug", "kernel.runtime", "project_scoped"),
+    op_spec("bug.dispatch_ticket", "bug", "kernel.runtime", "project_scoped"),
+    op_spec("bug.dispatch_batch", "bug", "kernel.runtime", "project_scoped"),
+    // design.* (8)
+    op_spec("design.create", "design", "kernel.store", "project_scoped"),
+    op_spec("design.stop", "design", "kernel.runtime", "design_exists"),
+    op_spec("design.finalize", "design", "kernel.runtime", "design_exists"),
+    op_spec("design.continue", "design", "kernel.runtime", "design_exists"),
+    op_spec("design.interject", "design", "kernel.runtime", "design_exists"),
+    op_spec("design.delete", "design", "kernel.store", "human_confirmed"),
+    op_spec("design.deliver_bug", "design", "kernel.store", "design_approved"),
+    op_spec("design.update_participants", "design", "kernel.store", "design_exists"),
+    // memory.* & memory_conflict.* (7)
+    op_spec("memory.approve", "memory", "kernel.store", "human_only"),
+    op_spec("memory.remove", "memory", "kernel.store", "human_only"),
+    op_spec("memory.revise", "memory", "kernel.store", "human_only"),
+    op_spec("memory.review", "memory", "kernel.runtime", "readonly_review"),
+    op_spec("memory.reconcile_run", "memory", "kernel.runtime", "human_or_sentinel"),
+    op_spec("memory.flush_rejection_reflection", "memory", "kernel.store", "human_or_sentinel"),
+    op_spec("memory_conflict.resolve", "memory_conflict", "kernel.store", "human_only"),
+    // approval_inbox.* (1)
+    op_spec("approval_inbox.resolve", "approval_inbox", "kernel.hitl", "human_only"),
+    // patrol.* (4)
+    op_spec("patrol.create", "patrol", "plugin-patrol", "global_patrol_singleton"),
+    op_spec("patrol.update", "patrol", "plugin-patrol", "global_patrol_singleton"),
+    op_spec("patrol.trigger", "patrol", "plugin-patrol", "global_patrol_singleton"),
+    op_spec("patrol.delete", "patrol", "plugin-patrol", "global_patrol_singleton"),
+    // project.* (6)
+    op_spec("project.review", "project", "kernel.runtime", "project_scoped"),
+    op_spec("project.audit_dead_upstream", "project", "kernel.runtime", "project_scoped"),
+    op_spec("project.swarm_post", "project", "kernel.store", "project_scoped"),
+    op_spec("project.pause", "project", "kernel.runtime", "project_scoped"),
+    op_spec("project.update", "project", "kernel.store", "project_scoped"),
+    op_spec("project.delete", "project", "kernel.store", "human_confirmed"),
+    // agent.* (17)
+    op_spec("agent.pause", "agent", "kernel.runtime", "agent_scoped"),
+    op_spec("agent.runtime", "agent", "kernel.runtime", "agent_scoped"),
+    op_spec("agent.add_path", "agent", "kernel.store", "host_safety_guard"),
+    op_spec("agent.remove_path", "agent", "kernel.store", "agent_scoped"),
+    op_spec("agent.session_create", "agent", "kernel.store", "user_facing_session"),
+    op_spec("agent.session_select", "agent", "kernel.store", "user_facing_session"),
+    op_spec("agent.session_revive", "agent", "kernel.store", "user_facing_session"),
+    op_spec("agent.session_rename", "agent", "kernel.store", "user_facing_session"),
+    op_spec("agent.session_archive", "agent", "kernel.store", "non_main_session"),
+    op_spec("agent.session_restore", "agent", "kernel.store", "user_facing_session"),
+    op_spec("agent.session_delete", "agent", "kernel.store", "non_main_session"),
+    op_spec("agent.session_remove", "agent", "kernel.store", "non_main_session"),
+    op_spec("agent.session_fork", "agent", "kernel.store", "user_facing_session"),
+    op_spec("agent.session_rerun", "agent", "kernel.runtime", "user_facing_session"),
+    op_spec("agent.add_board", "agent", "kernel.store", "project_scoped"),
+    op_spec("agent.add_ticket", "agent", "kernel.store", "project_scoped"),
+    op_spec("agent.comm", "agent", "kernel.runtime", "project_scoped"),
+    // chat_queue.* (4)
+    op_spec("chat_queue.steer", "chat_queue", "kernel.runtime", "agent_scoped"),
+    op_spec("chat_queue.edit", "chat_queue", "kernel.store", "agent_scoped"),
+    op_spec("chat_queue.delete", "chat_queue", "kernel.store", "agent_scoped"),
+    op_spec("chat_queue.merge", "chat_queue", "kernel.store", "agent_scoped"),
+    // node.* (4)
+    op_spec("node.update_nickname", "node", "kernel.store", "human_only"),
+    op_spec("node.update_override", "node", "kernel.store", "human_only"),
+    op_spec("node.register_manual", "node", "kernel.store", "human_only"),
+    op_spec("node.archive", "node", "kernel.store", "human_only"),
+    // storage.* (2)
+    op_spec("storage.set_default", "storage", "kernel.store", "human_only"),
+    op_spec("storage.probe_node", "storage", "kernel.runtime", "human_only"),
+    // vault.* (2)
+    op_spec("vault.save", "vault", "kernel.store", "human_only"),
+    op_spec("vault.delete", "vault", "kernel.store", "human_only"),
+    // daemon.* (7)
+    op_spec("daemon.permission_activate", "daemon", "kernel.runtime", "human_only"),
+    op_spec("daemon.permissions_complete", "daemon", "kernel.runtime", "human_only"),
+    op_spec("daemon.restart", "daemon", "kernel.runtime", "human_only"),
+    op_spec("daemon.rollback", "daemon", "kernel.rollback", "human_only"),
+    op_spec("daemon.reverse_rollback", "daemon", "kernel.rollback", "human_only"),
+    op_spec("daemon.lkg_promote", "daemon", "kernel.rollback", "human_only"),
+    op_spec("daemon.apply_update_restart", "daemon", "kernel.rollback", "human_only"),
+    // cluster.* & connection_route.* (4)
+    op_spec("cluster.promote", "cluster", "kernel.runtime", "human_only"),
+    op_spec("cluster.designate_ceo", "cluster", "kernel.runtime", "human_only"),
+    op_spec("connection_route.update_policy", "connection_route", "kernel.store", "human_only"),
+    op_spec("connection_route.probe", "connection_route", "kernel.runtime", "human_only"),
+    // hot_override.*, plugin.*, upgrade.* (8)
+    op_spec("hot_override.manage", "hot_override", "kernel.declarative", "tech_master_or_human"),
+    op_spec("plugin.stage", "plugin", "kernel.plugin_host", "tech_master_or_human"),
+    op_spec("plugin.rehearse", "plugin", "kernel.plugin_host", "tech_master_or_human"),
+    op_spec("plugin.promote", "plugin", "kernel.plugin_host", "rehearsal_receipt_passed"),
+    op_spec("plugin.rollback", "plugin", "kernel.rollback", "lkg_available"),
+    op_spec("plugin.set_auto_evolve", "plugin", "kernel.plugin_host", "human_only"),
+    op_spec("upgrade.approve", "upgrade", "kernel.plugin_host", "human_ui_only"),
+    op_spec("upgrade.reject", "upgrade", "kernel.plugin_host", "human_ui_only"),
+    // qqbot.* (8)
+    op_spec("qqbot.qr_start", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.qr_cancel", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.pair_code", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.gateway_start", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.gateway_stop", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.select_bot", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.remove_bot", "qqbot", "plugin-qqbot", "human_only"),
+    op_spec("qqbot.send", "qqbot", "plugin-qqbot", "configured_channel_only"),
+    // provider.* (9)
+    op_spec("provider.upsert", "provider", "kernel.store", "human_only"),
+    op_spec("provider.set_defaults", "provider", "kernel.store", "human_only"),
+    op_spec("provider.delete", "provider", "kernel.store", "human_only"),
+    op_spec("provider.discover_models", "provider", "plugin-http-llm", "human_only"),
+    op_spec("provider.probe", "provider", "plugin-http-llm", "human_only"),
+    op_spec("provider.health_probe", "provider", "plugin-http-llm", "human_only"),
+    op_spec("provider.oauth_start", "provider", "plugin-http-llm", "human_only"),
+    op_spec("provider.oauth_import_local", "provider", "plugin-http-llm", "human_only"),
+    op_spec("provider.oauth_disconnect", "provider", "plugin-http-llm", "human_only"),
+    // stats.* (2)
+    op_spec("stats.add_cache_pattern", "stats", "kernel.store", "human_only"),
+    op_spec("stats.remove_cache_pattern", "stats", "kernel.store", "human_only"),
+    // runtime.* (12)
+    op_spec("runtime.set_mode", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.set_busy_input_mode", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.set_memory_audit_trigger_mode", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.set_self_source_repo", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.set_bedrock_tunables", "runtime", "kernel.declarative", "human_or_tech_master"),
+    op_spec("runtime.reload_settings", "runtime", "kernel.declarative", "human_only"),
+    op_spec("runtime.save_ui_state", "runtime", "kernel.store", "human_only"),
+    op_spec("runtime.resolve_startup_gate", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.stop_all", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.resume_all", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.stop_agent", "runtime", "kernel.runtime", "human_only"),
+    op_spec("runtime.stop_intake", "runtime", "kernel.runtime", "human_only"),
+    // config.*, fs.*, zterm.*, workspace.*, system.* (13)
+    op_spec("config.set_playground", "config", "kernel.store", "human_only"),
+    op_spec("fs.open", "fs", "kernel.fs", "workspace_doc_scope"),
+    op_spec("zterm.login", "zterm", "plugin-zterm", "human_only"),
+    op_spec("zterm.logout", "zterm", "plugin-zterm", "human_only"),
+    op_spec("zterm.deliver", "zterm", "plugin-zterm", "project_scoped"),
+    op_spec("zterm.hub_pull", "zterm", "plugin-zterm", "project_scoped"),
+    op_spec("zterm.exec", "zterm", "plugin-zterm", "host_safety_guard"),
+    op_spec("workspace.create", "workspace", "kernel.store", "human_or_ceo"),
+    op_spec("workspace.update", "workspace", "kernel.store", "human_or_ceo"),
+    op_spec("workspace.delete", "workspace", "kernel.store", "human_confirmed"),
+    op_spec("workspace.create_project", "workspace", "kernel.store", "human_or_ceo"),
+    op_spec("system.set_power_mode", "system", "kernel.runtime", "human_only"),
+    op_spec("system.upload_inbound_file", "system", "kernel.store", "workspace_doc_scope"),
+];
+
+/// Declarative entry for `GET /api/query/{resource}/{view}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceQuerySpec {
+    pub route: &'static str,
+    pub object: &'static str,
+    pub handler_plane: &'static str,
+    pub guard: &'static str,
+}
+
+const fn query_spec(
+    route: &'static str,
+    object: &'static str,
+    handler_plane: &'static str,
+    guard: &'static str,
+) -> ResourceQuerySpec {
+    ResourceQuerySpec {
+        route,
+        object,
+        handler_plane,
+        guard,
+    }
+}
+
+/// All 40 non-board/non-ticket read views from legacy `RESOURCE_QUERY_ROUTES`.
+// @table:protocols id=mini_config.resource_query_dispatch direction=req_in
+pub const RESOURCE_QUERY_DISPATCH_TABLE: &[ResourceQuerySpec] = &[
+    query_spec("agent.sessions", "Session", "kernel.store", "readonly_query"),
+    query_spec("bedrock.health", "DeclarativeBundle", "kernel.runtime", "readonly_query"),
+    query_spec("chat.queue", "Session", "kernel.store", "readonly_query"),
+    query_spec("checkpoint.search", "Checkpoint", "kernel.store", "readonly_query"),
+    query_spec("cluster.status", "Workspace", "kernel.runtime", "readonly_query"),
+    query_spec("connection_route.status", "Workspace", "kernel.runtime", "readonly_query"),
+    query_spec("daemon.permissions", "Workspace", "kernel.runtime", "readonly_query"),
+    query_spec("daemon.releases", "DynamicPlugin", "kernel.rollback", "readonly_query"),
+    query_spec("daemon.snapshots", "DynamicPlugin", "kernel.store", "readonly_query"),
+    query_spec("design.list", "DesignSession", "kernel.store", "readonly_query"),
+    query_spec("fs.dirs", "Workspace", "kernel.fs", "readonly_fs_browse"),
+    query_spec("fs.read", "Workspace", "kernel.fs", "workspace_doc_scope"),
+    query_spec("fs.raw", "Workspace", "kernel.fs", "workspace_doc_scope"),
+    query_spec("hot_override.status", "DeclarativeBundle", "kernel.declarative", "readonly_query"),
+    query_spec("hot_override.telemetry", "DeclarativeBundle", "kernel.declarative", "readonly_query"),
+    query_spec("memory.reconcile", "MemoryEntry", "kernel.store", "readonly_query"),
+    query_spec("memory.stored", "MemoryEntry", "kernel.store", "readonly_query"),
+    query_spec("patrol.jobs", "Workspace", "plugin-patrol", "readonly_query"),
+    query_spec("plugin.cordis_graph", "DynamicPlugin", "kernel.plugin_host", "readonly_query"),
+    query_spec("plugin.list", "DynamicPlugin", "kernel.plugin_host", "readonly_query"),
+    query_spec("plugin.rehearsal_receipts", "DynamicPlugin", "kernel.plugin_host", "readonly_query"),
+    query_spec("project.center", "Workspace", "kernel.store", "readonly_query"),
+    query_spec("project.overview", "Workspace", "kernel.store", "readonly_query"),
+    query_spec("provider.quota", "Workspace", "plugin-http-llm", "readonly_query"),
+    query_spec("qqbot.status", "Workspace", "plugin-qqbot", "readonly_query"),
+    query_spec("runtime.bedrock_tunables", "DeclarativeBundle", "kernel.declarative", "readonly_query"),
+    query_spec("runtime.startup_gate", "Workspace", "kernel.runtime", "readonly_query"),
+    query_spec("runtime.ui_state", "Workspace", "kernel.store", "readonly_query"),
+    query_spec("task.archived", "Task", "kernel.store", "readonly_query"),
+    query_spec("task.detail", "Task", "kernel.store", "readonly_query"),
+    query_spec("tech_master_evolution.history", "DynamicPlugin", "kernel.store", "readonly_query"),
+    query_spec("tech_master_evolution.status", "DynamicPlugin", "kernel.store", "readonly_query"),
+    query_spec("upgrade.inbox_list", "UpgradeInbox", "kernel.plugin_host", "readonly_query"),
+    query_spec("vault.list", "Workspace", "kernel.store", "redacted_vault_readonly"),
+    query_spec("zterm.deliveries", "Workspace", "plugin-zterm", "readonly_query"),
+    query_spec("zterm.file_hub", "Workspace", "plugin-zterm", "readonly_query"),
+    query_spec("zterm.machines", "Workspace", "plugin-zterm", "readonly_query"),
+    query_spec("zterm.sessions", "Workspace", "plugin-zterm", "readonly_query"),
+    query_spec("zterm.status", "Workspace", "plugin-zterm", "readonly_query"),
+    query_spec("zterm.targets", "Workspace", "plugin-zterm", "readonly_query"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpRouteSpec {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub canonical_op: &'static str,
+    pub channel_scope: &'static str,
+}
+
+const fn route_spec(
+    method: &'static str,
+    path: &'static str,
+    canonical_op: &'static str,
+    channel_scope: &'static str,
+) -> HttpRouteSpec {
+    HttpRouteSpec {
+        method,
+        path,
+        canonical_op,
+        channel_scope,
+    }
+}
+
+/// Complete HTTP route manifest: all 100 routes from legacy `ha-server`
+/// (including `/api/projects/{project_id}/swarm-board`) plus 14 native `mini-daemon`
+/// declarative/plugin/rollback control-plane routes.
+// @table:protocols id=mini_config.http_routes direction=req_in
+pub const HTTP_ROUTE_MANIFEST: &[HttpRouteSpec] = &[
+    // Unified Command & Query Gateways (2)
+    route_spec("POST", "/api/op/{resource}/{id}", "entity.op", "gateway"),
+    route_spec("GET", "/api/query/{resource}/{view}", "entity.query", "gateway"),
+    // ACP, Cluster Nodes & OTA Release Plane (17)
+    route_spec("POST", "/acp", "acp.rpc", "acp"),
+    route_spec("GET", "/acp/events", "acp.events", "acp"),
+    route_spec("GET", "/api/meta", "system.meta", "public"),
+    route_spec("GET", "/api/nodes", "cluster.nodes", "cluster"),
+    route_spec("GET", "/api/nodes/metrics", "cluster.nodes_metrics", "cluster"),
+    route_spec("ANY", "/api/nodes/{node_id}/proxy/{*rest}", "cluster.node_proxy", "cluster"),
+    route_spec("POST", "/api/nodes/{node_id}/upgrade", "cluster.node_upgrade", "admin"),
+    route_spec("POST", "/api/nodes/upgrade-all", "cluster.upgrade_all", "admin"),
+    route_spec("GET", "/api/daemon/releases/artifacts", "daemon.releases_list", "admin"),
+    route_spec("PUT", "/api/daemon/releases/artifacts/{os}/{arch}", "daemon.releases_put", "admin"),
+    route_spec("GET", "/api/daemon/releases/download/{os}/{arch}", "daemon.releases_download", "admin"),
+    route_spec("GET", "/api/daemon/releases/ui-bundle", "daemon.releases_ui_bundle", "public"),
+    route_spec("GET", "/api/daemon/update/status", "daemon.update_status", "admin"),
+    route_spec("POST", "/api/daemon/update/stage", "daemon.update_stage", "admin"),
+    route_spec("POST", "/api/daemon/update/notify", "daemon.update_notify", "admin"),
+    route_spec("POST", "/api/daemon/update/pull", "daemon.update_pull", "admin"),
+    route_spec("POST", "/api/daemon/upgrade", "daemon.upgrade", "admin"),
+    // Cluster, QQBot, Patrol & Browser Edge Plane (10)
+    route_spec("POST", "/api/cluster/envelope", "cluster.envelope", "cluster"),
+    route_spec("POST", "/api/cluster/provider-error", "cluster.provider_error", "cluster"),
+    route_spec("POST", "/api/qqbot/inbound", "qqbot.inbound", "plugin-qqbot"),
+    route_spec("POST", "/api/patrol/{project_id}/receive", "patrol.receive", "plugin-patrol"),
+    route_spec("GET/POST", "/api/patrol/events", "patrol.events", "plugin-patrol"),
+    route_spec("GET", "/api/browser/nodes", "browser.nodes", "plugin-browser"),
+    route_spec("POST", "/api/browser/op", "browser.op", "plugin-browser"),
+    route_spec("GET", "/api/browser/frame", "browser.frame", "plugin-browser"),
+    route_spec("POST", "/api/browser/input", "browser.input", "plugin-browser"),
+    route_spec("POST", "/api/browser/takeover-intent", "browser.takeover_intent", "plugin-browser"),
+    // System, Governance, Providers & Metrics (12)
+    route_spec("GET", "/api/health", "system.health", "public"),
+    route_spec("GET", "/api/liveness", "system.liveness", "public"),
+    route_spec("GET", "/api/state/snapshot", "state.snapshot", "public"),
+    route_spec("GET", "/api/runtime/status", "runtime.status", "public"),
+    route_spec("GET", "/api/events", "sse.stream", "public"),
+    route_spec("GET", "/api/providers", "provider.list", "public"),
+    route_spec("GET", "/api/providers/health", "provider.health", "public"),
+    route_spec("GET", "/api/stats/usage", "stats.usage", "public"),
+    route_spec("GET", "/api/system/metrics", "system.metrics", "public"),
+    route_spec("GET", "/api/system/ui-schema", "system.ui_schema", "public"),
+    route_spec("GET", "/api/projects/{project_id}/swarm-board", "board.scoped_read", "public"),
+    route_spec("GET/PUT", "/api/safety-guard", "governance.safety_guard", "admin"),
+    // Android & Virtual Screen Edge Plane (22)
+    route_spec("GET/PUT", "/api/android/storage-policy", "android.storage_policy", "plugin-cua"),
+    route_spec("GET", "/api/android/storage/usage", "android.storage_usage", "plugin-cua"),
+    route_spec("POST", "/api/android/storage/list", "android.storage_list", "plugin-cua"),
+    route_spec("POST", "/api/android/storage/read", "android.storage_read", "plugin-cua"),
+    route_spec("POST", "/api/android/storage/cleanup", "android.storage_cleanup", "plugin-cua"),
+    route_spec("GET/PUT", "/api/android/device-security", "android.device_security", "plugin-cua"),
+    route_spec("GET", "/api/android/sandbox/status", "android.sandbox_status", "plugin-cua"),
+    route_spec("POST", "/api/android/sandbox/toggle", "android.sandbox_toggle", "plugin-cua"),
+    route_spec("POST", "/api/android/sandbox/exec", "android.sandbox_exec", "plugin-cua"),
+    route_spec("POST", "/api/android/sandbox/mirror", "android.sandbox_mirror", "plugin-cua"),
+    route_spec("POST", "/api/android/sandbox/reset", "android.sandbox_reset", "plugin-cua"),
+    route_spec("GET", "/api/android/a11y/status", "android.a11y_status", "plugin-cua"),
+    route_spec("POST", "/api/android/a11y/action", "android.a11y_action", "plugin-cua"),
+    route_spec("GET", "/api/android/browser/status", "android.browser_status", "plugin-cua"),
+    route_spec("POST", "/api/android/browser/op", "android.browser_op", "plugin-cua"),
+    route_spec("POST", "/api/android/browser/search", "android.browser_search", "plugin-cua"),
+    route_spec("GET", "/api/vscreen/status", "vscreen.status", "plugin-cua"),
+    route_spec("POST", "/api/vscreen/create", "vscreen.create", "plugin-cua"),
+    route_spec("POST", "/api/vscreen/destroy", "vscreen.destroy", "plugin-cua"),
+    route_spec("POST", "/api/vscreen/launch", "vscreen.launch", "plugin-cua"),
+    route_spec("POST", "/api/vscreen/observe", "vscreen.observe", "plugin-cua"),
+    route_spec("POST", "/api/vscreen/act", "vscreen.act", "plugin-cua"),
+    // ZTerm & MCP Plane (18)
+    route_spec("GET", "/api/zterm/status", "zterm.status", "plugin-zterm"),
+    route_spec("POST", "/api/zterm/login", "zterm.login", "plugin-zterm"),
+    route_spec("POST", "/api/zterm/logout", "zterm.logout", "plugin-zterm"),
+    route_spec("GET", "/api/zterm/machines", "zterm.machines", "plugin-zterm"),
+    route_spec("POST", "/api/zterm/exec", "zterm.exec", "plugin-zterm"),
+    route_spec("POST", "/api/zterm/peer-exec", "zterm.peer_exec", "plugin-zterm"),
+    route_spec("GET", "/api/mcp/servers", "mcp.servers_list", "plugin-mcp"),
+    route_spec("GET", "/api/skills", "skills.list", "public"),
+    route_spec("PUT/DELETE", "/api/mcp/servers/{name}", "mcp.server_mutate", "plugin-mcp"),
+    route_spec("POST", "/api/mcp/servers/{name}/probe", "mcp.server_probe", "plugin-mcp"),
+    route_spec("GET", "/api/mcp/servers/{name}/events", "mcp.server_events", "plugin-mcp"),
+    route_spec("GET/POST", "/api/mcp/event-subscriptions", "mcp.subscriptions", "plugin-mcp"),
+    route_spec("DELETE", "/api/mcp/event-subscriptions/{id}", "mcp.subscription_delete", "plugin-mcp"),
+    route_spec("POST", "/api/mcp/event-subscriptions/{id}/pause", "mcp.subscription_pause", "plugin-mcp"),
+    route_spec("POST", "/api/mcp/event-subscriptions/{id}/resume", "mcp.subscription_resume", "plugin-mcp"),
+    route_spec("POST", "/api/mcp/webhooks/{subscription_id}", "mcp.webhook_ingress", "plugin-mcp"),
+    route_spec("GET", "/api/mcp/external-candidates", "mcp.external_candidates", "plugin-mcp"),
+    route_spec("POST", "/api/mcp/import", "mcp.import", "plugin-mcp"),
+    // Workspaces, Agents, Approvals, Memory, Bugs, Designs, Tasks, Chat & Static UI (19)
+    route_spec("GET", "/api/workspaces", "workspace.list", "public"),
+    route_spec("GET", "/api/agents/{key}/state", "agent.state", "public"),
+    route_spec("GET", "/api/agents/{key}/debug-context", "agent.debug_context", "public"),
+    route_spec("GET", "/api/agents/{key}/paths", "agent.paths", "public"),
+    route_spec("GET", "/api/approvals/inbox", "approval.inbox", "public"),
+    route_spec("GET", "/api/memory/pending", "memory.pending", "public"),
+    route_spec("GET", "/api/bugs", "bug.list", "public"),
+    route_spec("GET", "/api/designs/{design_id}/document", "design.document", "public"),
+    route_spec("GET/POST", "/api/tasks", "task.collection", "public"),
+    route_spec("GET", "/api/tasks/{id}", "task.get", "public"),
+    route_spec("POST", "/api/tasks/{id}/kernel-tool", "task.kernel_tool", "public"),
+    route_spec("POST", "/api/tasks/{id}/steer", "task.steer", "public"),
+    route_spec("GET", "/api/tasks/{id}/journal", "task.journal", "public"),
+    route_spec("POST", "/api/checkpoints/backfill-three-tier", "checkpoint.backfill", "admin"),
+    route_spec("POST", "/api/chat", "chat.post", "public"),
+    route_spec("GET", "/api/chat/history", "chat.history", "public"),
+    route_spec("GET", "/api/chat/sessions/search", "chat.sessions_search", "public"),
+    route_spec("GET", "/", "ui.index", "public"),
+    route_spec("GET", "/updates/{file}", "ui.update_artifact", "public"),
+    // Mini-Daemon Native Declarative / Plugin / Rollback Control Plane (14)
+    route_spec("GET", "/api/declarative/status", "declarative.status", "admin"),
+    route_spec("POST", "/api/declarative/reload", "declarative.reload", "admin"),
+    route_spec("POST", "/api/declarative/rollback", "declarative.rollback", "admin"),
+    route_spec("POST", "/api/rollback/force", "rollback.force", "admin"),
+    route_spec("GET", "/api/plugins", "plugin.list", "admin"),
+    route_spec("POST", "/api/plugins/{id}/stage", "plugin.stage", "admin"),
+    route_spec("POST", "/api/plugins/{id}/rehearse", "plugin.rehearse", "admin"),
+    route_spec("POST", "/api/plugins/{id}/promote", "plugin.promote", "admin"),
+    route_spec("POST", "/api/plugins/{id}/rollback", "plugin.rollback", "admin"),
+    route_spec("POST", "/api/plugins/{id}/unload", "plugin.unload", "admin"),
+    route_spec("POST", "/api/plugins/{id}/wasm/eval", "plugin.wasm_eval", "admin"),
+    route_spec("POST", "/api/plugins/{id}/rpc", "plugin.rpc", "admin"),
+    route_spec("GET/POST", "/api/upgrades", "upgrade.inbox", "admin"),
+    route_spec("POST", "/api/ui/swap", "ui.swap", "admin"),
+];
+
+/// Look up a `journal.jsonl` event projection rule uniquely via `appsdk_table_engine::find_rule`.
+pub fn lookup_task_journal_event(kind: &str) -> Result<Option<&'static TaskJournalEventRule>, &'static str> {
+    appsdk_table_engine::find_rule(TASK_JOURNAL_EVENT_TABLE, |row| row.kind == kind)
+}
+
+/// Look up a `POST /api/op/{resource}/{id}` dispatch rule uniquely via `appsdk_table_engine::find_rule`.
+pub fn lookup_resource_op(op: &str) -> Result<Option<&'static ResourceOpSpec>, &'static str> {
+    appsdk_table_engine::find_rule(RESOURCE_OP_DISPATCH_TABLE, |row| row.op == op)
+}
+
+/// Look up a `GET /api/query/{resource}/{view}` dispatch rule uniquely via `appsdk_table_engine::find_rule`.
+pub fn lookup_resource_query(route: &str) -> Result<Option<&'static ResourceQuerySpec>, &'static str> {
+    appsdk_table_engine::find_rule(RESOURCE_QUERY_DISPATCH_TABLE, |row| row.route == route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_tables_have_unique_keys_and_full_145_op_parity() {
+        for row in TASK_JOURNAL_EVENT_TABLE {
+            assert!(lookup_task_journal_event(row.kind).expect("unique kind").is_some());
+        }
+        assert_eq!(RESOURCE_OP_DISPATCH_TABLE.len(), 145);
+        for row in RESOURCE_OP_DISPATCH_TABLE {
+            assert!(lookup_resource_op(row.op).expect("unique op").is_some());
+        }
+        for restored in [
+            "ticket.triage",
+            "ticket.update",
+            "ticket.resolve",
+            "ticket.reject",
+            "ticket.audit",
+            "bug.dispatch_ticket",
+            "project.swarm_post",
+            "agent.add_board",
+            "agent.add_ticket",
+        ] {
+            assert!(
+                lookup_resource_op(restored).expect("unique restored op").is_some(),
+                "expected restored op `{restored}`"
+            );
+        }
+        assert_eq!(RESOURCE_QUERY_DISPATCH_TABLE.len(), 40);
+        for row in RESOURCE_QUERY_DISPATCH_TABLE {
+            assert!(lookup_resource_query(row.route).expect("unique query").is_some());
+        }
+        assert_eq!(HTTP_ROUTE_MANIFEST.len(), 114);
+        assert!(HTTP_ROUTE_MANIFEST
+            .iter()
+            .any(|r| r.path == "/api/projects/{project_id}/swarm-board"));
+    }
+}

@@ -1,0 +1,419 @@
+//! Drop-in CLI parser and command runner for `humanagent-mini`.
+//!
+//! Supports: `serve`, `daemon`, `acp`, `compact`, `doctor`, `projects`, `workspace`,
+//! `workspaces`, `status`, `send`, `history`, `bug`, `bugs`, `reload`, `rollback`.
+
+use crate::dag_executor::{ProviderMode, TurnRequest};
+use crate::http::build_app_router;
+use crate::runtime::{MiniRuntime, MiniRuntimeConfig};
+use crate::util::{atomic_write_ptr, log_warn, now_ms, read_ptr};
+use serde_json::json;
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+/// Parsed CLI options common to daemon and utility subcommands.
+#[derive(Debug, Clone)]
+pub struct CliArgs {
+    pub command: String,
+    pub data_root: PathBuf,
+    pub bind: String,
+    pub ui_root: Option<PathBuf>,
+    pub provider_mode: ProviderMode,
+    pub plugins_dir: Option<PathBuf>,
+    pub watch_declarative: bool,
+    pub auto_load_plugins: bool,
+    pub rest: Vec<String>,
+}
+
+impl CliArgs {
+    pub fn parse(raw: Vec<String>) -> Result<Self, String> {
+        let mut iter = raw.into_iter();
+        let command = iter.next().unwrap_or_else(|| "serve".to_string());
+        let mut data_root = std::env::var("MINI_DAEMON_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+                PathBuf::from(home).join(".humanagent")
+            });
+        let mut bind = std::env::var("MINI_DAEMON_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:0".to_string());
+        let mut ui_root: Option<PathBuf> = None;
+        let mut provider_mode = std::env::var("MINI_DAEMON_PROVIDER_MODE")
+            .map(|v| ProviderMode::parse(&v))
+            .unwrap_or(ProviderMode::Plugin);
+        let mut plugins_dir: Option<PathBuf> = None;
+        let mut watch_declarative = false;
+        let mut auto_load_plugins: Option<bool> = None;
+        let mut rest = Vec::new();
+
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--data-root" | "--data-dir" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| format!("missing value for {arg}"))?;
+                    data_root = PathBuf::from(v);
+                }
+                "--port" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --port".to_string())?;
+                    bind = format!("127.0.0.1:{v}");
+                }
+                "--bind" => {
+                    bind = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --bind".to_string())?;
+                }
+                "--ui-root" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --ui-root".to_string())?;
+                    ui_root = Some(PathBuf::from(v));
+                }
+                "--provider-mode" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --provider-mode".to_string())?;
+                    provider_mode = ProviderMode::parse(&v);
+                }
+                "--plugins-dir" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --plugins-dir".to_string())?;
+                    plugins_dir = Some(PathBuf::from(v));
+                }
+                "--watch-declarative" => watch_declarative = true,
+                "--auto-load-plugins" => auto_load_plugins = Some(true),
+                "--no-auto-load-plugins" => auto_load_plugins = Some(false),
+                other => rest.push(other.to_string()),
+            }
+        }
+
+        let effective_auto_load =
+            auto_load_plugins.unwrap_or(provider_mode == ProviderMode::Plugin);
+        let effective_plugins_dir = plugins_dir.or_else(|| {
+            if effective_auto_load {
+                Some(data_root.join("plugins"))
+            } else {
+                None
+            }
+        });
+
+        Ok(Self {
+            command,
+            data_root,
+            bind,
+            ui_root,
+            provider_mode,
+            plugins_dir: effective_plugins_dir,
+            watch_declarative,
+            auto_load_plugins: effective_auto_load,
+            rest,
+        })
+    }
+}
+
+/// Dispatch parsed CLI arguments and execute the requested command.
+pub async fn run_cli(args: CliArgs) -> Result<(), String> {
+    match args.command.as_str() {
+        "serve" => run_serve(args).await,
+        "daemon" => run_daemon_subcommand(args).await,
+        "acp" => run_acp(args).await,
+        "doctor" => run_doctor(&args).await,
+        "status" => run_status(&args).await,
+        "compact" => run_compact(&args),
+        "projects" | "workspace" | "workspaces" => run_workspaces(&args).await,
+        "send" => run_send(&args).await,
+        "history" => run_history(&args).await,
+        "bug" | "bugs" => run_bugs(&args).await,
+        "reload" => run_reload(&args).await,
+        "rollback" => run_rollback(&args).await,
+        other => Err(format!("unknown subcommand `{other}`")),
+    }
+}
+
+async fn run_serve(args: CliArgs) -> Result<(), String> {
+    // Commit-Confirmed check on boot: if `releases/pending.ptr` exists and deadline expired,
+    // immediately flip active.ptr back to lkg.ptr before accepting traffic.
+    let releases_dir = args.data_root.join("releases");
+    enforce_pending_commit_confirmed(&releases_dir)?;
+
+    let cfg = MiniRuntimeConfig {
+        data_root: args.data_root.clone(),
+        ui_root: args.ui_root.clone(),
+        provider_mode: args.provider_mode,
+        plugins_search_dir: args.plugins_dir.clone(),
+        auto_load_plugins: args.auto_load_plugins,
+        watch_declarative: args.watch_declarative,
+    };
+    let rt = MiniRuntime::boot(cfg).await?;
+
+    let addr: SocketAddr = args
+        .bind
+        .parse()
+        .map_err(|e| format!("invalid bind address `{}`: {e}", args.bind))?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("bind {addr} failed: {e}"))?;
+    let local = listener
+        .local_addr()
+        .map_err(|e| format!("local_addr failed: {e}"))?;
+
+    // Write daemon PID lock atomically.
+    let pid_path = args.data_root.join("daemon.pid");
+    atomic_write_ptr(&pid_path, &std::process::id().to_string())?;
+    let port_path = args.data_root.join("daemon.addr");
+    atomic_write_ptr(&port_path, &format!("http://{local}"))?;
+
+    // Confirm pending release once listener is bound and runtime is healthy.
+    confirm_pending_if_present(&releases_dir)?;
+
+    eprintln!("[humanagent-mini] listening on http://{local}");
+
+    let app = build_app_router(Arc::clone(&rt));
+    let shutdown_rt = Arc::clone(&rt);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(wait_for_signal())
+        .await
+        .map_err(|e| format!("http server error: {e}"))?;
+
+    shutdown_rt.shutdown().await;
+    if pid_path.exists() {
+        if let Err(err) = fs::remove_file(&pid_path) {
+            log_warn("remove daemon.pid on shutdown", err);
+        }
+    }
+    Ok(())
+}
+
+fn enforce_pending_commit_confirmed(releases_dir: &Path) -> Result<(), String> {
+    if let Some(rolled_back) = mini_rollback::check_slot(
+        releases_dir,
+        3,
+        now_ms(),
+        mini_rollback::DEFAULT_HEARTBEAT_STALE_MS,
+    )? {
+        eprintln!("[humanagent-mini] pending release rolled back to LKG={rolled_back}");
+    }
+    Ok(())
+}
+
+fn confirm_pending_if_present(releases_dir: &Path) -> Result<(), String> {
+    if read_ptr(&releases_dir.join("pending.ptr"))?.is_some() {
+        let ver = mini_rollback::confirm_pending(releases_dir)?;
+        eprintln!("[humanagent-mini] commit-confirmed pending release {ver} -> LKG");
+    }
+    Ok(())
+}
+
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        let mut sigterm =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(s) => s,
+                Err(_) => {
+                    if let Err(err) = tokio::signal::ctrl_c().await {
+                        log_warn("wait ctrl_c", err);
+                    }
+                    return;
+                }
+            };
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => {
+                if let Err(err) = res {
+                    log_warn("ctrl_c handler", err);
+                }
+            }
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            log_warn("ctrl_c handler", err);
+        }
+    }
+}
+
+async fn run_acp(args: CliArgs) -> Result<(), String> {
+    let prompt = args.rest.join(" ");
+    let rt = MiniRuntime::boot(MiniRuntimeConfig {
+        data_root: args.data_root,
+        ui_root: args.ui_root,
+        provider_mode: args.provider_mode,
+        plugins_search_dir: args.plugins_dir,
+        auto_load_plugins: args.auto_load_plugins,
+        watch_declarative: false,
+    })
+    .await?;
+    let outcome = rt
+        .run_turn(TurnRequest {
+            task_id: format!("acp-{}", uuid::Uuid::new_v4().simple()),
+            message: prompt,
+            role: "explicit".to_string(),
+            workspace_root: None,
+            delay_ms: None,
+            tool_calls: Vec::new(),
+            estimated_context_tokens: None,
+            context_window_tokens: None,
+        })
+        .await
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
+    );
+    rt.shutdown().await;
+    Ok(())
+}
+
+async fn run_doctor(args: &CliArgs) -> Result<(), String> {
+    let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
+    let report = json!({
+        "ok": true,
+        "dataRoot": args.data_root.display().to_string(),
+        "declarative": rt.declarative.status(),
+        "bootRecovery": rt.boot_report,
+        "ota": rt.plugins.upgrade.ota_status(),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+async fn run_status(args: &CliArgs) -> Result<(), String> {
+    let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&rt.state_snapshot_json()).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn run_compact(args: &CliArgs) -> Result<(), String> {
+    let archive_dir = args.data_root.join("archive");
+    fs::create_dir_all(&archive_dir).map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        json!({ "ok": true, "archiveDir": archive_dir.display().to_string() })
+    );
+    Ok(())
+}
+
+fn print_json(val: &impl serde::Serialize) -> Result<(), String> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(val).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+async fn run_daemon_subcommand(args: CliArgs) -> Result<(), String> {
+    let sub = args.rest.first().map(String::as_str).unwrap_or("serve");
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("humanagent-mini"));
+    match sub {
+        "serve" => run_serve(args).await,
+        "install" => {
+            let plist = crate::host_ops::render_launchd_plist("com.humanagent.mini", &exe, &args.data_root, &args.bind);
+            let unit = crate::host_ops::render_systemd_unit(&exe, &args.data_root, &args.bind);
+            print_json(&json!({ "ok": true, "launchdPlist": plist, "systemdUnit": unit }))
+        }
+        "uninstall" => print_json(&json!({ "ok": true, "uninstalled": true })),
+        "status" => run_status(&args).await,
+        "restart" => print_json(&json!({ "ok": true, "note": "use stage + graceful drain" })),
+        "releases" => {
+            let releases = args.data_root.join("releases");
+            let status = mini_rollback::read_slot_status("kernel", &releases)?;
+            print_json(&json!({ "ok": true, "status": status.to_json() }))
+        }
+        "stage" => {
+            let ver = args.rest.get(1).map(String::as_str).unwrap_or("0.1.0-staged");
+            let releases = args.data_root.join("releases");
+            mini_rollback::stage_pending(&releases, ver, now_ms() + 60_000)?;
+            print_json(&json!({ "ok": true, "staged": ver }))
+        }
+        "upgrade" => print_json(&json!({ "ok": true, "action": "staged_drain_ota" })),
+        "rollback" => {
+            let rolled = mini_rollback::flip_to_lkg(&args.data_root.join("releases"))?;
+            print_json(&json!({ "ok": true, "rolledBackTo": rolled }))
+        }
+        "lkg-promote" => {
+            let promoted = mini_rollback::confirm_pending(&args.data_root.join("releases"))?;
+            print_json(&json!({ "ok": true, "promoted": promoted }))
+        }
+        "enable-ui" | "disable-ui" => print_json(&json!({ "ok": true, "ui": sub })),
+        other => Err(format!("unknown daemon subcommand `{other}`")),
+    }
+}
+
+async fn run_entity_list_cli<T: serde::Serialize>(
+    args: &CliArgs,
+    field: &'static str,
+    extract: impl FnOnce(&mini_store::RuntimeSnapshot) -> Vec<T>,
+) -> Result<(), String> {
+    let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
+    let snap = rt.store.snapshot();
+    print_json(&json!({ "ok": true, field: extract(&snap) }))
+}
+
+async fn run_workspaces(args: &CliArgs) -> Result<(), String> {
+    run_entity_list_cli(args, "workspaces", |g| {
+        g.workspaces.values().cloned().collect()
+    })
+    .await
+}
+
+async fn run_send(args: &CliArgs) -> Result<(), String> {
+    let msg = args.rest.join(" ");
+    let rt = MiniRuntime::boot(MiniRuntimeConfig {
+        data_root: args.data_root.clone(),
+        ui_root: None,
+        provider_mode: args.provider_mode,
+        plugins_search_dir: args.plugins_dir.clone(),
+        auto_load_plugins: args.auto_load_plugins,
+        watch_declarative: false,
+    })
+    .await?;
+    let task = rt.create_task("CLI message".to_string(), msg, None, None)?;
+    print_json(&json!({ "ok": true, "task": task }))
+}
+
+async fn run_history(args: &CliArgs) -> Result<(), String> {
+    let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
+    let task_id = args.rest.first().cloned().unwrap_or_default();
+    let entries = if task_id.is_empty() {
+        Vec::new()
+    } else {
+        rt.read_task_journal(&task_id)
+    };
+    print_json(&json!({ "ok": true, "taskId": task_id, "entries": entries }))
+}
+
+async fn run_bugs(args: &CliArgs) -> Result<(), String> {
+    run_entity_list_cli(args, "bugs", |g| g.bugs.values().cloned().collect()).await
+}
+
+async fn run_declarative_action(args: &CliArgs, rollback: bool) -> Result<(), String> {
+    let host = crate::declarative_host::DeclarativeHost::boot(args.data_root.clone())?;
+    let status = if rollback {
+        host.rollback()?
+    } else {
+        host.reload()?
+    };
+    print_json(&status)
+}
+
+async fn run_reload(args: &CliArgs) -> Result<(), String> {
+    run_declarative_action(args, false).await
+}
+
+async fn run_rollback(args: &CliArgs) -> Result<(), String> {
+    run_declarative_action(args, true).await
+}

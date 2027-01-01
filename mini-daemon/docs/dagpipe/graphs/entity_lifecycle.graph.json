@@ -1,0 +1,69 @@
+{
+  "id": "通用实体状态迁移图",
+  "version": "1.0.0",
+  "inputs": [
+    {
+      "id": "实体变更请求",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "解析实体本体与权限边界",
+      "operator": "mini.entity.authorize_scope",
+      "operator_version": "1",
+      "inputs": ["实体变更请求"],
+      "output": { "id": "已鉴权实体操作", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "校验租约纪元与前置守卫",
+      "operator": "mini.entity.verify_lease_epoch",
+      "operator_version": "1",
+      "inputs": ["已鉴权实体操作"],
+      "output": { "id": "已验租约操作上下文", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "查表裁决目标状态迁移",
+      "operator": "mini.entity.evaluate_fsm_transition",
+      "operator_version": "1",
+      "inputs": ["已验租约操作上下文"],
+      "output": { "id": "已裁决状态迁移计划", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "原子追加WAL账本记录",
+      "operator": "mini.entity.append_wal_record",
+      "operator_version": "1",
+      "inputs": ["已裁决状态迁移计划"],
+      "output": { "id": "已落盘WAL提交位点", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "更新内存快照与发布SSE事件",
+      "operator": "mini.entity.project_snapshot_and_sse",
+      "operator_version": "1",
+      "inputs": ["已落盘WAL提交位点"],
+      "output": { "id": "实体迁移回执", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "解析实体本体与权限边界", "to": "校验租约纪元与前置守卫", "arc_id": "已鉴权实体操作" },
+    { "from": "校验租约纪元与前置守卫", "to": "查表裁决目标状态迁移", "arc_id": "已验租约操作上下文" },
+    { "from": "查表裁决目标状态迁移", "to": "原子追加WAL账本记录", "arc_id": "已裁决状态迁移计划" },
+    { "from": "原子追加WAL账本记录", "to": "更新内存快照与发布SSE事件", "arc_id": "已落盘WAL提交位点" }
+  ],
+  "outputs": ["实体迁移回执"]
+}
