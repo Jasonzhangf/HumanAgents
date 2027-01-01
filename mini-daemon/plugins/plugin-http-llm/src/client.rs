@@ -506,6 +506,39 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
             state.push_bytes(&chunk, &mut on_delta);
         }
         let mut parsed = state.finish(&mut on_delta);
+        if let Some(err_msg) = parsed
+            .get("upstreamError")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Err(RpcServiceError::internal(format!(
+                "upstream {} SSE error: {err_msg}",
+                resolved.provider
+            )));
+        }
+        let no_text = parsed
+            .get("text")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        let no_reasoning = parsed
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        let no_tools = parsed
+            .get("toolCalls")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+        let in_tok = parsed
+            .get("usage")
+            .and_then(|u| u.get("inputTokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if no_text && no_reasoning && no_tools && in_tok == 0 {
+            return Err(RpcServiceError::internal(format!(
+                "upstream {} returned empty SSE stream (no text, reasoning, toolCalls, or usage)",
+                resolved.provider
+            )));
+        }
         let duration_ms = started.elapsed().as_millis() as u64;
         parsed["ok"] = json!(true);
         parsed["provider"] = json!(resolved.provider);

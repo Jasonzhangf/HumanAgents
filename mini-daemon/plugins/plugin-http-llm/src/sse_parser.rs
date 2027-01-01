@@ -35,6 +35,8 @@ pub struct SseStreamState {
     tool_map: BTreeMap<usize, ToolCallAcc>,
     usage: Value,
     stop_reason: String,
+    upstream_error: Option<String>,
+    stream_completed: bool,
 }
 
 impl SseStreamState {
@@ -54,6 +56,8 @@ impl SseStreamState {
                 "cacheWriteTokens": 0,
             }),
             stop_reason: "stop".to_string(),
+            upstream_error: None,
+            stream_completed: false,
         }
     }
 
@@ -81,6 +85,8 @@ impl SseStreamState {
             "toolCalls": tool_calls,
             "usage": self.usage,
             "stopReason": self.stop_reason,
+            "streamCompleted": self.stream_completed,
+            "upstreamError": self.upstream_error,
             "chunks": self.chunks,
             "events": self.events,
         })
@@ -122,6 +128,9 @@ impl SseStreamState {
         };
         let payload = data.trim();
         if payload.is_empty() || payload == "[DONE]" {
+            if payload == "[DONE]" {
+                self.stream_completed = true;
+            }
             return;
         }
         let Ok(val) = serde_json::from_str::<Value>(payload) else {
@@ -238,9 +247,24 @@ impl SseStreamState {
         let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
             "response.output_text.delta" => {
+                // Skip sub2api whitespace placeholder frames emitted before real output or errors.
+                if val.get("sub2api_placeholder").and_then(Value::as_bool) == Some(true) {
+                    return;
+                }
                 if let Some(d) = val.get("delta").and_then(Value::as_str) {
                     self.emit_text(d, on_delta);
                 }
+            }
+            "response.failed" | "error" => {
+                let msg = val
+                    .get("response")
+                    .and_then(|r| r.get("error"))
+                    .and_then(|e| e.get("message"))
+                    .or_else(|| val.get("error").and_then(|e| e.get("message")))
+                    .or_else(|| val.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("upstream responses stream failed");
+                self.upstream_error = Some(msg.to_string());
             }
             "response.reasoning_summary_text.delta" | "response.reasoning.delta" => {
                 if let Some(d) = val.get("delta").and_then(Value::as_str) {
@@ -328,6 +352,7 @@ impl SseStreamState {
                 }
             }
             "response.completed" | "response.done" => {
+                self.stream_completed = true;
                 if let Some(resp) = val.get("response") {
                     if let Some(u) = resp.get("usage") {
                         self.usage["inputTokens"] = u
@@ -451,4 +476,23 @@ pub fn parse_sse_stream(raw: &str, protocol: &str) -> Value {
     let mut state = SseStreamState::new(protocol);
     state.push_bytes(raw.as_bytes(), &mut |_| {});
     state.finish(&mut |_| {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responses_skips_sub2api_placeholder_and_captures_failed_error() {
+        let raw = concat!(
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\" \",\"sub2api_placeholder\":true}\n\n",
+            "event: response.failed\n",
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"quota exceeded\"}}}\n\n"
+        );
+        let parsed = parse_sse_stream(raw, "openai-responses");
+        assert_eq!(parsed["text"], "");
+        assert_eq!(parsed["upstreamError"], "quota exceeded");
+        assert_eq!(parsed["streamCompleted"], false);
+    }
 }
