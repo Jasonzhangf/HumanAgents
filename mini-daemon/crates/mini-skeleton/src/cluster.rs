@@ -253,13 +253,21 @@ pub async fn probe_all_peers(rt: &MiniRuntime) -> Value {
             }
         }
         if let Some(obj) = peer.as_object_mut() {
-            let prev = obj.get("healthy").and_then(Value::as_bool);
-            if prev != Some(reachable) {
+            let now_ts = now_ms();
+            let prev_healthy = obj.get("healthy").and_then(Value::as_bool);
+            let prev_online = obj.get("online").and_then(Value::as_bool);
+            let prev_last_seen_ms = obj.get("lastSeenMs").and_then(Value::as_u64).unwrap_or(0);
+            if prev_healthy != Some(reachable)
+                || prev_online != Some(reachable)
+                || (reachable && now_ts.saturating_sub(prev_last_seen_ms) >= 60_000)
+            {
                 changed = true;
             }
             obj.insert("healthy".to_string(), json!(reachable));
+            obj.insert("online".to_string(), json!(reachable));
             if reachable {
                 healthy_count += 1;
+                obj.insert("lastSeenMs".to_string(), json!(now_ts));
                 obj.insert("lastSeenAt".to_string(), json!(now_rfc3339()));
                 if let Some(lat) = latency_ms {
                     obj.insert("lastLatencyMs".to_string(), json!(lat));
@@ -288,6 +296,8 @@ pub fn spawn_cluster_poll(rt: Arc<MiniRuntime>) -> Option<JoinHandle<()>> {
         return None;
     }
     Some(tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _initial = probe_all_peers(&rt).await;
         let mut ticker = interval(Duration::from_secs(CLUSTER_POLL_INTERVAL_SECS));
         ticker.tick().await;
         loop {
@@ -593,6 +603,13 @@ mod tests {
         )
         .await;
         assert_eq!(loop_resp.status(), StatusCode::LOOP_DETECTED);
+
+        let probed = probe_all_peers(&rt).await;
+        assert_eq!(probed["probed"], 1);
+        assert_eq!(probed["healthy"], 1);
+        assert_eq!(probed["peers"][0]["online"], true);
+        assert_eq!(probed["peers"][0]["healthy"], true);
+        assert!(probed["peers"][0]["lastSeenMs"].as_u64().unwrap_or(0) > 0);
 
         srv.abort();
         if let Err(e) = std::fs::remove_dir_all(&dir) {

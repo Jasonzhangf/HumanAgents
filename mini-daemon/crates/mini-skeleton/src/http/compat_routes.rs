@@ -162,6 +162,24 @@ pub async fn qqbot_status(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Js
     forward_plugin(&rt, "plugin-qqbot", "qqbot.status", json!({})).await
 }
 
+fn list_json_array_response(
+    rt: &MiniRuntime,
+    filename: &str,
+    primary_key: &str,
+    alias_key: &str,
+) -> Json<Value> {
+    let items = crate::http::legacy_compat::read_json_array_file(&rt.data_root().join(filename));
+    Json(json!({ "ok": true, primary_key: items.clone(), alias_key: items }))
+}
+
+pub async fn list_timers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
+    list_json_array_response(&rt, "pending-timers.json", "timers", "pendingTimers")
+}
+
+pub async fn list_patrol_jobs(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
+    list_json_array_response(&rt, "patrol-jobs.json", "jobs", "patrolJobs")
+}
+
 pub async fn op_qqbot(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(id): AxumPath<String>,

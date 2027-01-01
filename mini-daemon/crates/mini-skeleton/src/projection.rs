@@ -106,6 +106,14 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
                 task.stage = TaskStage::Closed;
             }
         }
+    } else if entry.kind == "task.accepted" {
+        task.status = TaskStatus::Succeeded;
+        task.stage = TaskStage::Closed;
+        task.pending_ask = None;
+    } else if entry.kind == "task.steered" || entry.kind == "task.steer" {
+        if task.directive.trim().is_empty() && !task.current_owner.trim().is_empty() {
+            copy_str(d, "message", &mut task.directive);
+        }
     } else if entry.kind == "task.handoff" {
         copy_str(d, "toOwner", &mut task.current_owner);
         if let Some(st) = d.get("stage").and_then(Value::as_str) {
@@ -344,7 +352,7 @@ fn canonical_subagent_role_wire(raw: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn is_phantom_uncreated_task(t: &TaskSnapshot) -> bool {
+pub(crate) fn is_phantom_uncreated_task(t: &TaskSnapshot) -> bool {
     t.directive.trim().is_empty()
         && t.current_owner.trim().is_empty()
         && t.turn_count == 0
@@ -895,5 +903,54 @@ mod tests {
         assert_eq!(by_id["t-tm"]["subagentRole"], "tech_master");
         assert_eq!(project_task_for_ui(&t_mem)["subagentRole"], Value::Null);
         assert_eq!(project_task_for_ui(&t_wrk)["subagentRole"], "worker");
+    }
+
+    #[test]
+    fn task_accepted_closes_and_steered_backfills_directive_only_for_owned_tasks() {
+        let mut t = blank_task("t-acc");
+        t.status = TaskStatus::ReadyForReview;
+        t.stage = TaskStage::ReadyForReview;
+        t.pending_ask = Some(mini_config::PendingAsk {
+            question: "ok?".to_string(),
+            options: Vec::new(),
+            asked_by: None,
+            multi_select: false,
+            extra: BTreeMap::new(),
+        });
+        let accepted = JournalEntry {
+            seq: 2,
+            ts: "2027-01-01T00:00:00Z".to_string(),
+            kind: "task.accepted".to_string(),
+            data: BTreeMap::new(),
+            extra: BTreeMap::new(),
+        };
+        fold_legacy_journal_entry(&mut t, &accepted);
+        assert_eq!(t.status, TaskStatus::Succeeded);
+        assert_eq!(t.stage, TaskStage::Closed);
+        assert!(t.pending_ask.is_none());
+
+        let mut owned = blank_task("t-owned");
+        owned.status = TaskStatus::Queued;
+        owned.stage = TaskStage::Dispatching;
+        owned.directive = String::new();
+        owned.current_owner = "proj-x:explicit".to_string();
+        let steered = JournalEntry {
+            seq: 2,
+            ts: "2027-01-01T00:00:00Z".to_string(),
+            kind: "task.steered".to_string(),
+            data: BTreeMap::from([("message".to_string(), json!("please reconcile"))]),
+            extra: BTreeMap::new(),
+        };
+        fold_legacy_journal_entry(&mut owned, &steered);
+        assert_eq!(owned.directive, "please reconcile");
+
+        let mut phantom = blank_task("lead");
+        phantom.status = TaskStatus::Queued;
+        phantom.stage = TaskStage::Dispatching;
+        phantom.directive = String::new();
+        phantom.current_owner = String::new();
+        fold_legacy_journal_entry(&mut phantom, &steered);
+        assert!(phantom.directive.is_empty());
+        assert!(is_phantom_uncreated_task(&phantom));
     }
 }

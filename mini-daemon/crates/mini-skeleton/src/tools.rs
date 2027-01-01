@@ -582,14 +582,26 @@ async fn forward_tool_plugin(
     }
 }
 
+const BUILTIN_PLUGIN_REDIRECTS: &[(&str, &str)] = &[
+    ("swarm", "swarm.spawn, swarm.send, or swarm.op"),
+    ("task", "task.op"),
+    ("checkpoint", "checkpoint.op"),
+    ("ledger", "ledger.op"),
+    ("board", "board.op"),
+    ("ticket", "ticket.op"),
+];
+
 async fn exec_plugin_bridge(plugins: &Arc<PluginHost>, args: &Value) -> ToolDispatchResult {
     let plugin_id = args.get("pluginId").and_then(Value::as_str).unwrap_or("");
     let method = args.get("method").and_then(Value::as_str).unwrap_or("");
     let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
-    if plugin_id.eq_ignore_ascii_case("swarm") {
+    if let Some((name, native_tools)) = BUILTIN_PLUGIN_REDIRECTS
+        .iter()
+        .find(|(k, _)| plugin_id.eq_ignore_ascii_case(k))
+    {
         return ToolDispatchResult::err(json!({
             "error": "INVALID_TOOL_ROUTE",
-            "hint": "Use native swarm.spawn, swarm.send, or swarm.op tools directly instead of tool.call(pluginId=\"swarm\")"
+            "hint": format!("Use native {native_tools} tools directly instead of tool.call(pluginId=\"{name}\")")
         }));
     }
     if plugin_id.is_empty() || method.is_empty() {
@@ -820,6 +832,26 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "PROBE_OK");
         if let Err(e) = fs::remove_dir_all(&fake_home) {
             eprintln!("cleanup warning: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_call_builtin_task_returns_invalid_tool_route() {
+        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("mini-skeleton-tool-route-{}", crate::util::now_ms()));
+        let plugins = PluginHost::new(dir.clone()).expect("plugin host");
+        let res = exec_plugin_bridge(
+            &plugins,
+            &json!({ "pluginId": "task", "method": "get", "params": {} }),
+        )
+        .await;
+        assert!(!res.ok);
+        assert_eq!(res.output["error"], "INVALID_TOOL_ROUTE");
+        assert!(res.output["hint"].as_str().unwrap_or("").contains("task.op"));
+        if dir.exists() {
+            if let Err(e) = fs::remove_dir_all(&dir) {
+                eprintln!("cleanup warning: {e}");
+            }
         }
     }
 }

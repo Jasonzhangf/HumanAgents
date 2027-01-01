@@ -770,17 +770,7 @@ impl MiniRuntime {
     }
 
     pub async fn shutdown(&self) {
-        self.zterm_relay_host_connected.store(false, Ordering::Relaxed);
-        if let Ok(mut guard) = self.relay_handle.lock() {
-            if let Some(handle) = guard.take() {
-                handle.abort();
-            }
-        }
-        if let Ok(mut guard) = self.cluster_handle.lock() {
-            if let Some(handle) = guard.take() {
-                handle.abort();
-            }
-        }
+        self.abort_relay();
         if let Ok(mut guard) = self.lazy_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
