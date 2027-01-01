@@ -292,6 +292,7 @@ def check_gate1_meta(base_url, golden_meta):
 
 def check_gate3_harmony(base_url):
     errs = []
+    snap_data = None
     for path in ["/api/meta", "/api/state/snapshot?activeLimit=40", "/v2/ui-version.json", "/api/workspaces"]:
         try:
             st, hdrs, body = http_req(f"{base_url}{path}")
@@ -302,9 +303,29 @@ def check_gate3_harmony(base_url):
             if "json" not in ct:
                 errs.append(f"{path} non-JSON Content-Type={ct}")
             else:
-                json.loads(body)
+                parsed_json = json.loads(body)
+                if path.startswith("/api/state/snapshot"):
+                    snap_data = parsed_json
         except Exception as e:
             errs.append(f"{path} err={e}")
+    # Strict ha-ui AuthoritativeStatusProjection wire enum contract check
+    if isinstance(snap_data, dict):
+        valid_roles = {None, "worker", "planner", "reviewer", "auditor", "tech_master"}
+        valid_rt = {"busy", "idle", "offline"}
+        proj = snap_data.get("projection") or {}
+        for pid, pinfo in (proj.get("projects") or {}).items():
+            for rt_item in (pinfo.get("reasoningTasks") or []):
+                role = rt_item.get("subagentRole")
+                if role not in valid_roles:
+                    errs.append(f"invalid subagentRole={role!r} in projection.projects[{pid}] task={rt_item.get('taskId')}")
+        for ak, ainfo in (proj.get("agents") or {}).items():
+            rts = ainfo.get("runtimeStatus")
+            if rts not in valid_rt:
+                errs.append(f"invalid runtimeStatus={rts!r} in projection.agents[{ak}]")
+        for t in (snap_data.get("activeTasks") or []):
+            rts = t.get("runtimeStatus")
+            if rts not in valid_rt:
+                errs.append(f"invalid runtimeStatus={rts!r} in activeTasks task={t.get('taskId')}")
     try:
         st, hdrs, _ = http_req(
             f"{base_url}/api/runtime/status",

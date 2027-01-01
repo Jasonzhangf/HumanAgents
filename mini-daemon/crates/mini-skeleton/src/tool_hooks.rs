@@ -341,7 +341,9 @@ impl ToolRuntimeHooks for MiniRuntime {
         message: &str,
         steer: bool,
     ) -> Result<Value, String> {
-        let existing_opt = self.ensure_task_loaded(target_task_id)?;
+        let existing = self
+            .ensure_task_loaded(target_task_id)?
+            .ok_or_else(|| format!("task not found: {target_task_id}"))?;
         let signaled = if steer {
             self.scheduler.steer(target_task_id, message)
         } else {
@@ -353,42 +355,40 @@ impl ToolRuntimeHooks for MiniRuntime {
             BTreeMap::from([("message".to_string(), json!(message))]),
         )?;
         let mut woke = false;
-        if let Some(existing) = existing_opt {
-            let is_active = self.scheduler.is_active(target_task_id);
-            let is_archived = crate::projection::is_task_archived(&existing);
-            let can_wake = !is_active
-                && !is_archived
-                && ((existing.status == TaskStatus::Waiting
-                    && existing.pending_ask.is_none()
-                    && existing.pending_approval.is_none())
-                    || matches!(
-                        existing.status,
-                        TaskStatus::Created | TaskStatus::ReadyForReview
-                    ));
-            if can_wake {
-                let updated = self.cas_update_task_with_retry(
-                    target_task_id,
-                    existing.owner_epoch,
-                    |t| {
-                        t.status = TaskStatus::Queued;
-                        t.stage = TaskStage::Dispatching;
-                    },
-                )?;
-                if let Err(err) = self.store.append_journal_entry(
-                    target_task_id,
-                    "task.queued",
-                    BTreeMap::from([("reason".to_string(), json!("swarm.send_wake"))]),
-                ) {
-                    log_warn("append swarm.send task.queued", err);
-                }
-                self.sync_active_tasks_index();
-                self.publish_task_updated_inline(&updated);
-                self.queue_notify.notify_one();
-                woke = true;
-            } else if existing.status == TaskStatus::Queued && !is_archived {
-                self.queue_notify.notify_one();
-                woke = true;
+        let is_active = self.scheduler.is_active(target_task_id);
+        let is_archived = crate::projection::is_task_archived(&existing);
+        let can_wake = !is_active
+            && !is_archived
+            && ((existing.status == TaskStatus::Waiting
+                && existing.pending_ask.is_none()
+                && existing.pending_approval.is_none())
+                || matches!(
+                    existing.status,
+                    TaskStatus::Created | TaskStatus::ReadyForReview
+                ));
+        if can_wake {
+            let updated = self.cas_update_task_with_retry(
+                target_task_id,
+                existing.owner_epoch,
+                |t| {
+                    t.status = TaskStatus::Queued;
+                    t.stage = TaskStage::Dispatching;
+                },
+            )?;
+            if let Err(err) = self.store.append_journal_entry(
+                target_task_id,
+                "task.queued",
+                BTreeMap::from([("reason".to_string(), json!("swarm.send_wake"))]),
+            ) {
+                log_warn("append swarm.send task.queued", err);
             }
+            self.sync_active_tasks_index();
+            self.publish_task_updated_inline(&updated);
+            self.queue_notify.notify_one();
+            woke = true;
+        } else if existing.status == TaskStatus::Queued && !is_archived {
+            self.queue_notify.notify_one();
+            woke = true;
         }
         Ok(json!({
             "taskId": target_task_id,
