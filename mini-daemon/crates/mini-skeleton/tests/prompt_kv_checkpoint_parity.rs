@@ -388,3 +388,112 @@ async fn warm_resume_never_duplicates_original_directive_and_guards_assistant_ta
         eprintln!("cleanup warning: {e}");
     }
 }
+
+#[tokio::test]
+async fn checkpoint_op_save_appends_journal_entry_and_updates_active_checkpoint_id() {
+    let root = tmp_dir("cp-save-journal");
+    let mut cfg = MiniRuntimeConfig::for_data_root(root.clone());
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt: Arc<MiniRuntime> = MiniRuntime::boot(cfg).await.expect("boot");
+    let task = rt.create_task("cp".into(), "save cp test".into(), Some("proj-cp".into()), None).expect("task");
+
+    let ctx = mini_skeleton::ToolExecContext {
+        task_id: task.task_id.clone(),
+        agent_key: "proj-cp:worker".into(),
+        project_id: Some("proj-cp".into()),
+        workspace_root: root.clone(),
+        data_root: root.clone(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn mini_skeleton::ToolRuntimeHooks>,
+    };
+    let res = mini_skeleton::execute_tool_v2(
+        "checkpoint.op",
+        &json!({ "op": "save", "summary": "stage done", "purpose": "goal A", "process": "step 1", "result": "ok", "turnCount": 3 }),
+        &ctx,
+    )
+    .await;
+    assert!(res.ok, "checkpoint.op save failed: {:?}", res.output);
+    let cp_id = res.output["checkpoint"]["checkpointId"].as_str().expect("cp id").to_string();
+
+    let cps = rt.store.list_checkpoints(&task.task_id).expect("list cps");
+    assert_eq!(cps.len(), 1);
+    let journal = rt.store.read_journal(&task.task_id).expect("journal");
+    assert!(journal.records.iter().any(|e| e.kind == "checkpoint" && e.data.get("checkpointId").and_then(|v| v.as_str()) == Some(&cp_id)));
+    let snap_task = rt.store.snapshot().tasks.get(&task.task_id).cloned().expect("snap task");
+    assert_eq!(snap_task.extra.get("activeCheckpointId").and_then(|v| v.as_str()), Some(cp_id.as_str()));
+
+    rt.shutdown().await;
+    if let Err(e) = fs::remove_dir_all(&root) {
+        eprintln!("cleanup warning: {e}");
+    }
+}
+
+#[tokio::test]
+async fn empty_directive_queued_task_resolves_steered_directive_for_dispatch() {
+    let root = tmp_dir("empty-dir");
+    let mut cfg = MiniRuntimeConfig::for_data_root(root.clone());
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt: Arc<MiniRuntime> = MiniRuntime::boot(cfg).await.expect("boot");
+    let task_steer = rt.create_task("fallback title".into(), String::new(), Some("proj-ed".into()), None).expect("task1");
+    rt.store
+        .append_journal_entry(
+            &task_steer.task_id,
+            "task.steered",
+            BTreeMap::from([("message".to_string(), json!("STEERED_DIRECTIVE_BODY"))]),
+        )
+        .expect("append steer");
+    let resolved_steer = mini_skeleton::context_assembly::resolve_effective_task_directive(&rt, &task_steer);
+    assert_eq!(resolved_steer.as_deref(), Some("STEERED_DIRECTIVE_BODY"));
+
+    let task_title = rt.create_task("TITLE_FALLBACK_ONLY".into(), String::new(), Some("proj-ed".into()), None).expect("task2");
+    let resolved_title = mini_skeleton::context_assembly::resolve_effective_task_directive(&rt, &task_title);
+    assert_eq!(resolved_title.as_deref(), Some("TITLE_FALLBACK_ONLY"));
+
+    rt.shutdown().await;
+    if let Err(e) = fs::remove_dir_all(&root) {
+        eprintln!("cleanup warning: {e}");
+    }
+}
+
+#[tokio::test]
+async fn local_kv_prefix_telemetry_reports_stable_and_detects_unexpected_bp_shift() {
+    let root = tmp_dir("kv-telemetry");
+    let mut cfg = MiniRuntimeConfig::for_data_root(root.clone());
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt: Arc<MiniRuntime> = MiniRuntime::boot(cfg).await.expect("boot");
+    let task = rt.create_task("kvtel".into(), "check prefix".into(), Some("proj-kt".into()), None).expect("task");
+
+    let mk_digest = |bp1: &str, bp3: &str| mini_skeleton::context_assembly::LocalKvPrefixDigest {
+        bp1_hash: bp1.to_string(),
+        bp2_hash: "tools-v1".to_string(),
+        bp3_hash: bp3.to_string(),
+        prompt_cache_key: "ha-task-1-worker".to_string(),
+        resumed_warm: true,
+        directive_present: true,
+    };
+
+    mini_skeleton::context_assembly::record_local_kv_prefix_check(&rt, &task.task_id, &mk_digest("sys-v1", "cp-v1"), false);
+    mini_skeleton::context_assembly::record_local_kv_prefix_check(&rt, &task.task_id, &mk_digest("sys-v1", "cp-v1"), false);
+    let t1 = rt.store.snapshot().tasks.get(&task.task_id).cloned().expect("t1");
+    assert_eq!(t1.extra["localKvPrefix"]["localPrefixStable"], json!(true));
+    assert_eq!(t1.extra["localKvPrefix"]["localPrefixShifts"], json!(0));
+    assert_eq!(t1.extra["localKvPrefix"]["checks"], json!(2));
+
+    // Unexpected BP1 change without compaction -> shift!
+    mini_skeleton::context_assembly::record_local_kv_prefix_check(&rt, &task.task_id, &mk_digest("sys-v2", "cp-v1"), false);
+    let t2 = rt.store.snapshot().tasks.get(&task.task_id).cloned().expect("t2");
+    assert_eq!(t2.extra["localKvPrefix"]["localPrefixStable"], json!(false));
+    assert_eq!(t2.extra["localKvPrefix"]["localPrefixShifts"], json!(1));
+
+    // Intentional compaction changing BP3 -> compactions increments, shifts does NOT increase!
+    mini_skeleton::context_assembly::record_local_kv_prefix_check(&rt, &task.task_id, &mk_digest("sys-v2", "cp-v2"), true);
+    let t3 = rt.store.snapshot().tasks.get(&task.task_id).cloned().expect("t3");
+    assert_eq!(t3.extra["localKvPrefix"]["compactions"], json!(1));
+    assert_eq!(t3.extra["localKvPrefix"]["localPrefixShifts"], json!(1));
+
+    rt.shutdown().await;
+    if let Err(e) = fs::remove_dir_all(&root) {
+        eprintln!("cleanup warning: {e}");
+    }
+}

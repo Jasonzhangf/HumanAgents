@@ -114,7 +114,7 @@ fn is_dispatch_eligible(task: &TaskSnapshot, now: u64, cooldowns: &BTreeMap<Stri
     if task.status != TaskStatus::Queued || task.quarantined || is_task_archived(task) {
         return false;
     }
-    if task.directive.trim().is_empty() {
+    if task.directive.trim().is_empty() && task.title.trim().is_empty() {
         return false;
     }
     if let Some(until) = cooldowns.get(&task.task_id) {
@@ -201,13 +201,17 @@ async fn run_one_dispatched_task(
         .unwrap_or("main")
         .to_string();
 
+    let Some(effective_msg) = crate::context_assembly::resolve_effective_task_directive(&rt, &task)
+    else {
+        return;
+    };
     let req = MultiTurnRequest {
         task_id: task_id.clone(),
         agent_key,
         session_id,
         role,
         project_id: task.project_id.clone(),
-        message: task.directive.clone(),
+        message: effective_msg,
         workspace_root,
         max_steps: 0,
         delay_ms: None,
@@ -290,10 +294,29 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             && !parents_with_live_children.contains(&task.task_id)
             && !pending_timer_tids.contains(&task.task_id)
             && !running_exec_tids.contains(&task.task_id)
-            && !task.directive.trim().is_empty()
+            && (!task.directive.trim().is_empty() || !task.title.trim().is_empty())
             && age_secs > IDLE_WAITING_STALE_SECS
         {
             Some("reconcile_idle_waiting")
+        } else if task.status == TaskStatus::ReadyForReview
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+            && !parents_with_live_children.contains(&task.task_id)
+            && !pending_timer_tids.contains(&task.task_id)
+            && !running_exec_tids.contains(&task.task_id)
+            && age_secs > IDLE_WAITING_STALE_SECS
+            && task.parent_task_id.as_deref().is_none_or(|pid| {
+                let p = pid.trim();
+                p.is_empty()
+                    || snap.tasks.get(p).is_some_and(|pt| {
+                        matches!(
+                            pt.status,
+                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
+                        )
+                    })
+            })
+        {
+            Some("reconcile_orphan_ready_for_review")
         } else if is_recoverable_blocked_task(task)
             && age_secs > RECOVERABLE_BLOCKED_STALE_SECS
             && waves < MAX_AUTO_RECOVERY_WAVES
