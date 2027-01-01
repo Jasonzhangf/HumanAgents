@@ -391,6 +391,9 @@ impl KernelRuntime {
         }
         let rt = std::sync::Arc::clone(self);
         tokio::spawn(async move {
+            // Give boot recovery and foreground traffic a short settling window before the
+            // startup catch-up sweep; cross-day rollover is then observed every 5 minutes.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             let mut last_maintenance_day = String::new();
             loop {
                 let today = chrono::Local::now().format("%Y-%m-%d").to_string();
