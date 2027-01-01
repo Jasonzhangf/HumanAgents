@@ -177,3 +177,94 @@ async fn child_completion_via_queue_pump_emits_handoff_and_wakes_parent() {
     rt.shutdown().await;
     fs::remove_dir_all(&root).expect("cleanup");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_exits_cleanly_while_sse_client_connected() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let root = temp_root("sigterm-sse");
+    let bin = env!("CARGO_BIN_EXE_humanagent-mini");
+    let mut child = tokio::process::Command::new(bin)
+        .args([
+            "serve",
+            "--data-root",
+            &root.display().to_string(),
+            "--bind",
+            "127.0.0.1:0",
+            "--provider-mode",
+            "fake",
+        ])
+        .spawn()
+        .expect("spawn humanagent-mini");
+
+    let addr_file = root.join("daemon.addr");
+    let mut addr_url = None;
+    for _ in 0..80 {
+        if let Ok(raw) = fs::read_to_string(&addr_file) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                addr_url = Some(trimmed.to_string());
+                break;
+            }
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    let base = addr_url.expect("daemon.addr written");
+    let host_port = base.strip_prefix("http://").unwrap_or(&base).to_string();
+
+    // Wait for HTTP health ready, then open a persistent SSE stream to /api/events.
+    let client = reqwest::Client::new();
+    let health = client
+        .get(format!("{base}/api/health"))
+        .send()
+        .await
+        .expect("GET /api/health");
+    assert_eq!(health.status(), 200);
+
+    let mut sse_sock = TcpStream::connect(&host_port).await.expect("connect SSE");
+    sse_sock
+        .write_all(
+            format!(
+                "GET /api/events HTTP/1.1\r\nHost: {host_port}\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("write SSE request");
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(2), sse_sock.read(&mut buf))
+        .await
+        .expect("SSE snapshot timeout")
+        .expect("SSE read");
+    let initial = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        initial.contains("event: snapshot"),
+        "expected initial SSE snapshot, got: {initial}"
+    );
+
+    // Send SIGTERM while SSE socket stays open; daemon must close SSE and exit cleanly within 4s.
+    let pid = child.id().expect("child pid");
+    let kill_status = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .expect("invoke kill -TERM");
+    assert!(kill_status.success(), "kill -TERM failed");
+
+    let exit_status = tokio::time::timeout(Duration::from_secs(4), child.wait())
+        .await
+        .expect("daemon must exit promptly on SIGTERM even with open SSE stream")
+        .expect("wait child");
+    assert!(
+        exit_status.success(),
+        "expected exit code 0 on SIGTERM, got {exit_status:?}"
+    );
+    assert!(
+        !root.join("daemon.pid").exists(),
+        "daemon.pid must be removed on clean shutdown"
+    );
+
+    drop(sse_sock);
+    fs::remove_dir_all(&root).expect("cleanup");
+}

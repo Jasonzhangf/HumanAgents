@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::time::{interval, Duration};
 use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
 use tokio_stream::StreamExt;
@@ -23,6 +23,7 @@ use tokio_stream::StreamExt;
 pub struct SseBroadcaster {
     ring: Arc<Mutex<SseReplayRing>>,
     tx: broadcast::Sender<SseFrame>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl Default for SseBroadcaster {
@@ -38,10 +39,22 @@ impl SseBroadcaster {
 
     pub fn with_limits(capacity: usize, max_bytes: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(64));
+        let (shutdown_tx, _) = watch::channel(false);
         Self {
             ring: Arc::new(Mutex::new(SseReplayRing::with_limits(capacity, max_bytes))),
             tx,
+            shutdown_tx,
         }
+    }
+
+    /// Signal every active SSE stream to close immediately (used during graceful shutdown).
+    pub fn close_all(&self) {
+        self.shutdown_tx.send_replace(true);
+    }
+
+    /// Subscribe to the shutdown signal so SSE streams terminate promptly.
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
     }
 
     pub fn latest_seq(&self) -> u64 {
@@ -223,5 +236,43 @@ pub fn build_legacy_sse_stream(
         ))
     });
 
-    stream::iter(initial_events).chain(futures_util::stream::select(live, heartbeat))
+    let combined = Box::pin(futures_util::stream::select(live, heartbeat));
+    let shutdown_rx = sse.subscribe_shutdown();
+    let bounded = stream::unfold((combined, shutdown_rx), |(mut inner, mut rx)| async move {
+        if *rx.borrow() {
+            return None;
+        }
+        tokio::select! {
+            item = inner.next() => item.map(|ev| (ev, (inner, rx))),
+            changed = rx.changed() => match changed {
+                Ok(()) if !*rx.borrow() => inner.next().await.map(|ev| (ev, (inner, rx))),
+                _ => None,
+            }
+        }
+    });
+
+    stream::iter(initial_events).chain(bounded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_all_terminates_open_sse_stream_immediately() {
+        let sse = SseBroadcaster::new(64);
+        let params = BTreeMap::new();
+        let headers = axum::http::HeaderMap::new();
+        let stream = build_legacy_sse_stream(&sse, || 1, "boot-test".into(), &params, &headers);
+        tokio::pin!(stream);
+        let first = stream.next().await;
+        assert!(first.is_some(), "initial snapshot must arrive");
+
+        sse.close_all();
+        let after = tokio::time::timeout(Duration::from_millis(500), stream.next()).await;
+        assert!(
+            matches!(after, Ok(None)),
+            "expected stream to terminate promptly after close_all, got {after:?}"
+        );
+    }
 }
