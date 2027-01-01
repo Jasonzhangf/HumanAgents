@@ -427,6 +427,98 @@ pub fn evaluate_swarm_board_wake(
     ha_types::table_match::unique(SWARM_BOARD_WAKE_TABLE, &facts, "SWARM_BOARD_WAKE_TABLE", |r| r.action)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmCompletionRouteFacts {
+    pub completing_is_verifier: bool,
+    pub has_assigned_live_verifier: bool,
+    pub has_worker_target: bool,
+    pub verdict_ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmCompletionRouteAction {
+    NotifyVerifierAndParkWorker,
+    NotifyLeadVerified,
+    NotifyWorkerRework,
+    NotifyLeadDirect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmCompletionRouteRule {
+    pub completing_is_verifier: Option<bool>,
+    pub has_assigned_live_verifier: Option<bool>,
+    pub has_worker_target: Option<bool>,
+    pub verdict_ok: Option<bool>,
+    pub action: SwarmCompletionRouteAction,
+}
+
+// @table:decisions object=SwarmBoard kind=completion_route module=project-center
+pub const SWARM_COMPLETION_AUTO_MENTION_TABLE: &[SwarmCompletionRouteRule] = &[
+    // 1. Worker completed ok with assigned live verifier (2 combinations).
+    SwarmCompletionRouteRule {
+        completing_is_verifier: Some(false),
+        has_assigned_live_verifier: Some(true),
+        has_worker_target: None,
+        verdict_ok: Some(true),
+        action: SwarmCompletionRouteAction::NotifyVerifierAndParkWorker,
+    },
+    // 2. Worker completed ok without assigned live verifier (2 combinations).
+    SwarmCompletionRouteRule {
+        completing_is_verifier: Some(false),
+        has_assigned_live_verifier: Some(false),
+        has_worker_target: None,
+        verdict_ok: Some(true),
+        action: SwarmCompletionRouteAction::NotifyLeadDirect,
+    },
+    // 3. Worker failed/non-ok routes directly to Lead (4 combinations).
+    SwarmCompletionRouteRule {
+        completing_is_verifier: Some(false),
+        has_assigned_live_verifier: None,
+        has_worker_target: None,
+        verdict_ok: Some(false),
+        action: SwarmCompletionRouteAction::NotifyLeadDirect,
+    },
+    // 4. Verifier passed routes verified receipt to Lead (4 combinations).
+    SwarmCompletionRouteRule {
+        completing_is_verifier: Some(true),
+        has_assigned_live_verifier: None,
+        has_worker_target: None,
+        verdict_ok: Some(true),
+        action: SwarmCompletionRouteAction::NotifyLeadVerified,
+    },
+    // 5. Verifier rejected with worker target routes rework directly to Worker (2 combinations).
+    SwarmCompletionRouteRule {
+        completing_is_verifier: Some(true),
+        has_assigned_live_verifier: None,
+        has_worker_target: Some(true),
+        verdict_ok: Some(false),
+        action: SwarmCompletionRouteAction::NotifyWorkerRework,
+    },
+    // 6. Verifier rejected without worker target escalates directly to Lead (2 combinations).
+    SwarmCompletionRouteRule {
+        completing_is_verifier: Some(true),
+        has_assigned_live_verifier: None,
+        has_worker_target: Some(false),
+        verdict_ok: Some(false),
+        action: SwarmCompletionRouteAction::NotifyLeadDirect,
+    },
+];
+
+ha_types::impl_rule_match! {
+    SwarmCompletionRouteRule as SwarmCompletionRouteFacts { opt: [completing_is_verifier, has_assigned_live_verifier, has_worker_target, verdict_ok]; }
+}
+
+pub fn evaluate_swarm_completion_route(
+    facts: SwarmCompletionRouteFacts,
+) -> Result<SwarmCompletionRouteAction, String> {
+    ha_types::table_match::unique(
+        SWARM_COMPLETION_AUTO_MENTION_TABLE,
+        &facts,
+        "SWARM_COMPLETION_AUTO_MENTION_TABLE",
+        |r| r.action,
+    )
+}
+
 /// Pure helper extracting whether a task snapshot is currently awaiting review.
 /// `executed_pending_review` alone is NOT an awaiting-review state: it must be backed by a
 /// live reviewer child or an explicit ReadyForReview stage/status, otherwise waiting on a
@@ -472,5 +564,49 @@ mod tests {
         assert_eq!(normalize_swarm_board_filter(Some("assign_done")), (SwarmBoardFilter::AssignDone, "assign_done"));
         assert_eq!(normalize_swarm_board_filter(Some("mentions_me")), (SwarmBoardFilter::MentionsMe, "mentions_me"));
         assert_eq!(normalize_swarm_board_filter(Some("unknown")), (SwarmBoardFilter::All, "all"));
+    }
+
+    #[test]
+    fn completion_route_table_exhaustively_covers_all_16_combinations() {
+        let mut count = 0usize;
+        for completing_is_verifier in [false, true] {
+            for has_assigned_live_verifier in [false, true] {
+                for has_worker_target in [false, true] {
+                    for verdict_ok in [false, true] {
+                        let facts = SwarmCompletionRouteFacts {
+                            completing_is_verifier,
+                            has_assigned_live_verifier,
+                            has_worker_target,
+                            verdict_ok,
+                        };
+                        let expected = match (
+                            completing_is_verifier,
+                            has_assigned_live_verifier,
+                            has_worker_target,
+                            verdict_ok,
+                        ) {
+                            (false, true, _, true) => {
+                                SwarmCompletionRouteAction::NotifyVerifierAndParkWorker
+                            }
+                            (false, false, _, true) => SwarmCompletionRouteAction::NotifyLeadDirect,
+                            (false, _, _, false) => SwarmCompletionRouteAction::NotifyLeadDirect,
+                            (true, _, _, true) => SwarmCompletionRouteAction::NotifyLeadVerified,
+                            (true, _, true, false) => {
+                                SwarmCompletionRouteAction::NotifyWorkerRework
+                            }
+                            (true, _, false, false) => SwarmCompletionRouteAction::NotifyLeadDirect,
+                        };
+                        assert_eq!(
+                            evaluate_swarm_completion_route(facts),
+                            Ok(expected),
+                            "mismatch for {facts:?}"
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 16);
+        assert_eq!(SWARM_COMPLETION_AUTO_MENTION_TABLE.len(), 6);
     }
 }
