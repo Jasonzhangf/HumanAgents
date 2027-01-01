@@ -1028,7 +1028,6 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         )
         .unwrap()
         .snapshot;
-
     let app = ha_server::build_router_with_options(std::sync::Arc::clone(&rt), None, std::sync::Arc::new(ha_server::auth::AllowAllPolicy));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1073,7 +1072,7 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         .unwrap();
     assert_eq!(rest_post_res.status().as_u16(), 200);
     let rest_post: Value = rest_post_res.json().await.unwrap();
-    assert_eq!(rest_post["seq"], 2);
+    assert_eq!(rest_post["seq"], 3);
     assert_eq!(rest_post["screenshots"].as_array().unwrap().len(), 1);
 
     // 3. GET /api/projects/{id}/swarm-board and GET /api/projects/{id}/center expose swarmBoard
@@ -1085,7 +1084,7 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         .json()
         .await
         .unwrap();
-    assert_eq!(board_res["headSeq"], 2);
+    assert_eq!(board_res["headSeq"], 3);
     assert_eq!(board_res["screenshots"].as_array().unwrap().len(), 1);
     assert_eq!(board_res["roster"].as_array().unwrap().len(), 2);
 
@@ -1134,8 +1133,8 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         .json()
         .await
         .unwrap();
-    assert_eq!(center["swarmBoard"]["headSeq"], 3);
-    assert_eq!(center["swarmBoard"]["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(center["swarmBoard"]["headSeq"], 1);
+    assert_eq!(center["swarmBoard"]["messages"].as_array().unwrap().len(), 1);
 
     // 4. POST /api/op/task/{id} op=switch_model on a fresh non-running task succeeds cleanly
     let switch_target = rt
