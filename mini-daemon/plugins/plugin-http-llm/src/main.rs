@@ -509,4 +509,60 @@ mod tests {
         assert_eq!(res["toolCalls"][0]["name"].as_str(), Some("fs.op"));
         std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
     }
+
+    #[tokio::test]
+    async fn sse_unexpected_eof_tolerated_only_after_response_completed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            // Request 1: chunked transfer with response.completed, closed WITHOUT terminating 0\r\n\r\n chunk.
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            let mut buf = [0u8; 4096];
+            s1.read(&mut buf).await.expect("read 1");
+            let sse_done = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done-ok\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let frame = format!("{:x}\r\n{sse_done}\r\n", sse_done.len());
+            s1.write_all(head.as_bytes()).await.expect("write head 1");
+            s1.write_all(frame.as_bytes()).await.expect("write frame 1");
+            s1.flush().await.expect("flush 1");
+            drop(s1);
+
+            // Request 2: chunked transfer truncated mid-stream WITHOUT response.completed / [DONE].
+            let (mut s2, _) = listener.accept().await.expect("accept 2");
+            s2.read(&mut buf).await.expect("read 2");
+            let sse_partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"half\"}\n\n";
+            let frame2 = format!("{:x}\r\n{sse_partial}\r\n", sse_partial.len());
+            s2.write_all(head.as_bytes()).await.expect("write head 2");
+            s2.write_all(frame2.as_bytes()).await.expect("write frame 2");
+            s2.flush().await.expect("flush 2");
+            drop(s2);
+        });
+
+        let params = json!({
+            "provider": "local-eof",
+            "protocol": "openai-responses",
+            "baseUrl": format!("http://{addr}"),
+            "model": "gpt-eof",
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let ok_res = invoke_remote_llm(&params, true, "0.2.0")
+            .await
+            .expect("unexpected EOF after response.completed must succeed");
+        assert_eq!(ok_res["text"].as_str(), Some("done-ok"));
+        assert_eq!(ok_res["streamCompleted"].as_bool(), Some(true));
+
+        let err = invoke_remote_llm(&params, true, "0.2.0")
+            .await
+            .expect_err("mid-stream EOF without response.completed must error");
+        assert!(
+            err.message.to_ascii_lowercase().contains("unexpected eof")
+                || err.message.to_ascii_lowercase().contains("sse read failed"),
+            "unexpected error: {err}"
+        );
+        server.await.expect("server join");
+    }
 }

@@ -541,20 +541,26 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
             emit_stream_delta(ev);
         };
         loop {
-            let next_chunk = tokio::time::timeout(idle_timeout, resp.chunk())
+            let chunk_res = tokio::time::timeout(idle_timeout, resp.chunk())
                 .await
                 .map_err(|_| {
                     RpcServiceError::internal(format!(
                         "SSE stream idle timeout from {endpoint} after {}ms",
                         idle_timeout.as_millis()
                     ))
-                })?
-                .map_err(|e| {
-                    RpcServiceError::internal(format!(
-                        "SSE read failed: {}",
-                        format_error_chain(&e)
-                    ))
                 })?;
+            let next_chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    let chain = format_error_chain(&e);
+                    if state.is_completed() && chain.to_ascii_lowercase().contains("unexpected eof") {
+                        break;
+                    }
+                    return Err(RpcServiceError::internal(format!(
+                        "SSE read failed: {chain}"
+                    )));
+                }
+            };
             let Some(chunk) = next_chunk else {
                 break;
             };

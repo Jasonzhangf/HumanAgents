@@ -61,6 +61,11 @@ impl SseStreamState {
         }
     }
 
+    /// Returns true once a terminal SSE event (`response.completed`, `response.done`, or `[DONE]`) was parsed.
+    pub fn is_completed(&self) -> bool {
+        self.stream_completed
+    }
+
     /// Feed raw HTTP chunk bytes; parses and emits deltas for every completed line immediately.
     pub fn push_bytes(&mut self, bytes: &[u8], on_delta: &mut impl FnMut(Value)) {
         self.line_buf.extend_from_slice(bytes);
