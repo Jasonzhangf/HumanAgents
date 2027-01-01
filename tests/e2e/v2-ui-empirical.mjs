@@ -141,6 +141,13 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'theme toggle must switch back to dark');
   assert.equal((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).replace(/\s+/g, ''), 'rgb(13,15,17)', 'dark theme background must match semantic table');
 
+  // Task conclusion chrome (banner/stamp/footer) is Debug-mode presentation; Normal mode folds it to a compact chip.
+  await page.click('#btn-tr-settings');
+  await page.locator('#ha-active-drawer [data-server-tab="appearance"]').first().click();
+  await page.locator('#ha-debug-toggle').click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.debug), 'on', 'debug toggle must enable full conclusion chrome');
+  await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
+
   // Real user path: submit a chat message through the WASM composer and wait for the fake-provider turn.
   const smokeText = `verify-humanagent v2 smoke check ${Date.now()}`;
   await page.fill('#ha-composer-input', smokeText);
@@ -263,6 +270,11 @@ try {
   }
   await page.screenshot({ path: join(evidenceDir, 'v2_ui_mobile_screenshot.png'), fullPage: false });
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.click('#btn-tr-settings');
+  await page.locator('#ha-active-drawer [data-server-tab="appearance"]').first().click();
+  await page.locator('#ha-debug-toggle').click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.debug), 'off', 'debug toggle must restore Normal mode before HITL checks');
+  await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
 
   // HITL proof through the V2 browser UI: an `[ask]` turn parks the task in Waiting, renders the inline
   // approval card, and a custom reply submitted from the card resumes and concludes the same task.
