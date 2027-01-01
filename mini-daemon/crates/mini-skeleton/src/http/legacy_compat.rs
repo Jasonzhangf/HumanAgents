@@ -78,7 +78,14 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
     let pause_state = rt.load_inference_pause_state();
     let startup_gate = rt.load_startup_gate_state();
     let active_count = all_tasks.iter().filter(|t| t.status == TaskStatus::Running && !crate::projection::is_task_archived(t)).count();
-    let queued_count = all_tasks.iter().filter(|t| t.status == TaskStatus::Queued && !crate::projection::is_task_archived(t)).count();
+    let queued_count = all_tasks
+        .iter()
+        .filter(|t| {
+            t.status == TaskStatus::Queued
+                && !crate::projection::is_task_archived(t)
+                && !t.directive.trim().is_empty()
+        })
+        .count();
 
     let mut payload = json!({
         "ok": true,

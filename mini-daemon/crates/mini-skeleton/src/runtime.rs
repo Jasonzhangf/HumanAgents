@@ -689,6 +689,18 @@ fn recover_task_map(
         ..mini_operators::DEFAULT_BOOT_RECONCILE_POLICY
     };
 
+    let parents_with_live_children: BTreeSet<String> = tasks
+        .values()
+        .filter(|child| {
+            !crate::projection::is_task_archived(child)
+                && !matches!(
+                    child.status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                )
+        })
+        .filter_map(|child| child.parent_task_id.clone())
+        .collect();
+
     for task in tasks.values_mut() {
         report.scanned_tasks += 1;
         let archived = crate::projection::is_task_archived(task);
@@ -722,8 +734,16 @@ fn recover_task_map(
             )
             .map_err(|e| format!("boot_reconcile_chip failed for {}: {e}", task.task_id))?;
 
+        let is_orphan_waiting = task.status == TaskStatus::Waiting
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+            && !parents_with_live_children.contains(&task.task_id)
+            && !task.directive.trim().is_empty();
+        let is_rec_blocked = crate::queue_pump::is_recoverable_blocked_task(task)
+            && task.crash_count < tunables.poison_pill_crash_threshold;
+
         // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
-        if outcome.quarantine_poison_pill {
+        if outcome.quarantine_poison_pill && !is_rec_blocked {
             task.quarantined = true;
             task.status = TaskStatus::Blocked;
             task.stage = TaskStage::BlockedEscalated;
@@ -731,8 +751,13 @@ fn recover_task_map(
             report.quarantined_tasks.push(task.task_id.clone());
         } else if !is_terminal
             && (task.status == TaskStatus::Running
-                || (task.status == TaskStatus::Created && !task.directive.trim().is_empty()))
+                || (task.status == TaskStatus::Created && !task.directive.trim().is_empty())
+                || is_orphan_waiting
+                || is_rec_blocked)
         {
+            if is_rec_blocked {
+                task.retry_count = 0;
+            }
             task.status = TaskStatus::Queued;
             task.stage = TaskStage::Dispatching;
             task.owner_epoch = outcome.next_epoch;

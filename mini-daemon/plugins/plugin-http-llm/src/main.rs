@@ -318,4 +318,50 @@ mod tests {
         let dur = result["durationMs"].as_u64().expect("durationMs");
         assert!(ttft < dur, "expected ttftMs ({ttft}) < durationMs ({dur})");
     }
+
+    #[tokio::test]
+    async fn sse_stream_longer_than_idle_timeout_succeeds_when_chunks_keep_arriving() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind slow-healthy mock SSE server");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await.expect("read req");
+            let headers = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Cache-Control: no-cache\r\n",
+                "Connection: close\r\n\r\n"
+            );
+            sock.write_all(headers.as_bytes()).await.expect("headers");
+            for i in 0..5 {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let msg = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"c{i}\"}}}}]}}\n\n"
+                );
+                sock.write_all(msg.as_bytes()).await.expect("write chunk");
+                sock.flush().await.expect("flush chunk");
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            sock.write_all(b"data: [DONE]\n\n").await.expect("done");
+            sock.flush().await.expect("flush done");
+        });
+
+        let params = json!({
+            "provider": "local-slow-healthy",
+            "protocol": "openai-chat-completions",
+            "baseUrl": format!("http://{addr}"),
+            "model": "mock-slow",
+            "timeoutMs": 150,
+            "messages": [{ "role": "user", "content": "stream long" }],
+        });
+        let result = invoke_remote_llm(&params, true, "0.1.10")
+            .await
+            .expect("total >300ms stream must succeed under 150ms idle timeout");
+        server.await.expect("server join");
+        assert_eq!(result["text"].as_str(), Some("c0c1c2c3c4"));
+    }
 }
