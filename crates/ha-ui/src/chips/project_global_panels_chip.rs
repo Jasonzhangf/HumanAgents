@@ -1525,7 +1525,13 @@ fn render_standalone_member_card(
         ],
         "is-waiting",
     );
-    let telemetry_html = render_member_telemetry_strip(store, &task.task_id);
+    let policy = crate::wire_tables::resolve_ui_presentation_policy(store.debug_mode);
+    let telemetry_html = mux::mux2_lazy(
+        policy.show_board_member_telemetry,
+        (),
+        |_| render_member_telemetry_strip(store, &task.task_id),
+        |_| String::new(),
+    );
     format!(
         r#"<article class="ha-member-card{sel_cls}" id="ha-member-card-{tid}"><div class="ha-mc-head"><div class="ha-mc-ident"><span class="ha-role-badge">{role}</span><button type="button" class="ha-mc-name-btn" data-board-node="{tid}">{}</button><span class="ha-node-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span></div><div class="ha-mc-right"><div class="ha-mc-progress"><div class="ha-progress-track"><div class="ha-progress-fill {fill_mod}" style="width:{pct}%"></div></div><span class="ha-progress-label tabular">{eff_done}/{eff_total} · {pct}%</span></div><div class="ha-mc-actions"><button type="button" class="ha-btn-sm" data-drill-task="{tid}">查看轨迹</button>{stop_btn}</div></div></div>{telemetry_html}<div class="ha-mc-context"><div class="ha-mc-meta-row">{scope_html}{wait_html}</div><div class="ha-mc-headline">{headline}</div></div><div class="ha-card-notes"><div class="ha-card-notes-head"><div class="ha-card-notes-title-wrap"><span class="ha-card-notes-title">Board 笔记（{}）</span>{mentioned_pills}</div></div>{notes_rows}{expand_btn}</div></article>"#,
         escape_html(task.title.trim()),
@@ -1696,9 +1702,16 @@ fn render_board_roster_card(
             format!(r#"<div class="{wcls}">{}</div>"#, escape_html(&wait_txt))
         },
     );
+    let policy = crate::wire_tables::resolve_ui_presentation_policy(store.debug_mode);
     let root_tid = escape_html(task_tree_root_id(task, by_id));
+    let dag_link_html = mux::mux2_lazy(
+        policy.show_board_member_telemetry,
+        (),
+        |_| format!(r#"<button type="button" class="ha-sb-dag-link" data-board-root="{root_tid}">拓扑 ›</button>"#),
+        |_| String::new(),
+    );
     format!(
-        r#"<div class="ha-sb-roster-card" data-roster-task="{tid}"><button type="button" class="ha-sb-card-main" data-drill-task="{tid}"><div class="ha-sb-card-head"><span class="ha-sb-alias-wrap"><span class="dot {dot_cls}" aria-hidden="true"></span><span class="ha-sb-alias">{alias_lbl}</span><span class="ha-role-badge">{role_lbl}</span>{proj_chip}</span><span class="ha-sb-status">{status_lbl}</span></div><div class="ha-sb-card-title">{title_lbl}</div>{wait_html}{note_html}</button><div class="ha-sb-card-foot"><span class="ha-sb-foot-left">{issuer_html}{prog_html}</span><button type="button" class="ha-sb-dag-link" data-board-root="{root_tid}">拓扑 ›</button></div></div>"#
+        r#"<div class="ha-sb-roster-card" data-roster-task="{tid}"><button type="button" class="ha-sb-card-main" data-drill-task="{tid}"><div class="ha-sb-card-head"><span class="ha-sb-alias-wrap"><span class="dot {dot_cls}" aria-hidden="true"></span><span class="ha-sb-alias">{alias_lbl}</span><span class="ha-role-badge">{role_lbl}</span>{proj_chip}</span><span class="ha-sb-status">{status_lbl}</span></div><div class="ha-sb-card-title">{title_lbl}</div>{wait_html}{note_html}</button><div class="ha-sb-card-foot"><span class="ha-sb-foot-left">{issuer_html}{prog_html}</span>{dag_link_html}</div></div>"#
     )
 }
 
@@ -2047,8 +2060,48 @@ fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
                 },
             );
 
+            let is_dag_subview =
+                crate::wire_tables::normalize_board_subview(&store.board_subview) == "dag";
+            let list_cls = mux::mux2(!is_dag_subview, "ha-board-subtab is-active", "ha-board-subtab");
+            let dag_cls = mux::mux2(is_dag_subview, "ha-board-subtab is-active", "ha-board-subtab");
+            let list_aria = mux::mux2(!is_dag_subview, "true", "false");
+            let dag_aria = mux::mux2(is_dag_subview, "true", "false");
+            let subtabs_html = format!(
+                r#"<div class="ha-board-subtabs" role="tablist" aria-label="Board 视图"><button type="button" class="{list_cls}" data-board-subview="list" role="tab" aria-selected="{list_aria}">进度列表</button><button type="button" class="{dag_cls}" data-board-subview="dag" role="tab" aria-selected="{dag_aria}">DAG 编排图</button></div>"#,
+            );
+            let board_body_html = mux::mux2_lazy(
+                is_dag_subview,
+                (),
+                |_| {
+                    mux::mux2_lazy(
+                        groups.is_empty(),
+                        (),
+                        |_| render_empty_lane_notice("当前项目暂无编排任务图"),
+                        |_| {
+                            groups
+                                .iter()
+                                .map(|(root, members)| {
+                                    let dag_svg = render_shared_dag_html(
+                                        store,
+                                        &root.task_id,
+                                        members,
+                                        store.board_selected_node_id.as_deref(),
+                                        "data-drill-task",
+                                    );
+                                    format!(
+                                        r#"<section class="ha-dag-panel"><header class="ha-dag-panel-head"><div class="ha-dag-panel-title-wrap"><span class="ha-dag-panel-title">{}</span><span class="ha-dag-panel-sub">点击节点查看详情</span></div></header>{dag_svg}</section>"#,
+                                        escape_html(root.title.trim()),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("")
+                        },
+                    )
+                },
+                |_| format!(r#"{roster_section}{stream_section}{post_bar}"#),
+            );
             format!(
-                r#"<div class="ha-board-page ha-scoped-board" data-scoped-board="1"><header class="ha-board-head"><div><div class="ha-board-title">Board</div><div class="ha-board-sub">{}</div></div><div class="ha-board-stats"><span class="ha-board-stat"><span class="dot live" aria-hidden="true"></span>运行中 <b>{running_count}</b></span><span class="ha-board-stat"><span class="dot wait" aria-hidden="true"></span>等待 <b>{waiting_count}</b></span><span class="ha-board-stat"><span class="dot done" aria-hidden="true"></span>已完成 <b>{done_count}</b></span><span class="ha-board-stat">消息 <b>{msg_count}</b></span></div></header>{proj_filter_bar}{roster_section}{stream_section}{post_bar}</div>"#,
+                r#"<div class="ha-board-page ha-scoped-board" data-scoped-board="1"><header class="ha-board-head"><div><div class="ha-board-title">Board</div><div class="ha-board-sub">{}</div></div><div class="ha-board-stats"><span class="ha-board-stat"><span class="dot live" aria-hidden="true"></span>运行中 <b>{running_count}</b></span><span class="ha-board-stat"><span class="dot wait" aria-hidden="true"></span>等待 <b>{waiting_count}</b></span><span class="ha-board-stat"><span class="dot done" aria-hidden="true"></span>已完成 <b>{done_count}</b></span><span class="ha-board-stat">消息 <b>{msg_count}</b></span></div></header>{subtabs_html}{proj_filter_bar}{board_body_html}</div>"#,
                 escape_html(&scope_label),
             )
         },

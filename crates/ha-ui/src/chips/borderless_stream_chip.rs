@@ -43,6 +43,7 @@ pub struct RoleTabView {
 pub struct StreamCanvasViewModel<'a> {
     pub scene: PrimaryScene,
     pub now_ms: i64,
+    pub debug_mode: bool,
     pub daemon_base_url: &'a str,
     pub active_agent_key: &'a str,
     pub active_session_id: &'a str,
@@ -411,6 +412,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     Ok(StreamCanvasViewModel {
         scene: store.scene,
         now_ms: store.boot_now_ms,
+        debug_mode: store.debug_mode,
         daemon_base_url: &store.conn.active_url,
         active_agent_key: &store.active_agent_key,
         active_session_id: &store.active_session_id,
@@ -746,7 +748,10 @@ fn render_live_ask_step_html(step: &crate::store::LiveJournalStep) -> String {
     )
 }
 
-fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
+fn render_live_turn_step_html(
+    step: &crate::store::LiveJournalStep,
+    show_speed_telemetry: bool,
+) -> String {
     let ask_html = mux::mux2_lazy(
         step.kind == "ask_user",
         step,
@@ -772,13 +777,13 @@ fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
         mux::mux2(is_running, " is-running", ""),
     );
     let speed_html = mux::mux2_lazy(
-        step.token_speed_label.is_empty(),
+        !show_speed_telemetry || step.token_speed_label.is_empty(),
         &step.token_speed_label,
         |_| String::new(),
         |spd| format!(r#"<span class="v2-live-step-speed tabular">{}</span>"#, escape_html(spd)),
     );
     let ts_html = mux::mux2_lazy(
-        step.ts.is_empty(),
+        !show_speed_telemetry || step.ts.is_empty(),
         &step.ts,
         |_| String::new(),
         |ts| format!(r#"<span class="v2-live-step-ts">{}</span>"#, escape_html(ts)),
@@ -832,7 +837,7 @@ fn render_live_detail_body(d: &TaskDetailView, is_open: bool) -> String {
                 |steps| {
                     let mut block = String::from(r#"<div class="v2-live-step-list">"#);
                     for step in steps.as_slice() {
-                        block.push_str(&render_live_turn_step_html(step));
+                        block.push_str(&render_live_turn_step_html(step, true));
                     }
                     block.push_str("</div>");
                     block
@@ -1770,12 +1775,49 @@ fn render_live_inline_turn_html(
         |_| "执行中".to_string(),
         |_| escape_html(task.title.trim()),
     );
+    let policy = crate::wire_tables::resolve_ui_presentation_policy(vm.debug_mode);
     let tele = vm.task_live_telemetry.get(&task.task_id);
-    let telemetry_html = render_live_inline_telemetry_html(
-        task,
-        tele,
-        detail,
-        is_disconnected,
+    let telemetry_html = mux::mux2_lazy(
+        policy.show_inline_telemetry,
+        (),
+        |_| render_live_inline_telemetry_html(task, tele, detail, is_disconnected),
+        |_| String::new(),
+    );
+    let live_started_at = tele
+        .map(|t| t.started_at.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task.created_at.as_str());
+    let live_last_activity_at = tele
+        .map(|t| t.last_activity_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            detail
+                .map(|d| d.last_activity_at.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(task.updated_at.as_str());
+    let disc_attr = mux::mux2(is_disconnected, "true", "false");
+    let liveness_alert_cls = mux::mux2(is_disconnected || is_abnormal, " is-stalled", "");
+    let initial_liveness_text = mux::priority_mux(
+        [
+            (is_disconnected, "连接中断"),
+            (is_waiting && pending_ask.is_some(), "待确认"),
+            (is_failed, "已失败"),
+            (is_terminal, task_status_short_label(task)),
+        ],
+        "进行中",
+    );
+    let liveness_html = mux::mux2_lazy(
+        task.status.is_live() || is_disconnected,
+        (),
+        |_| {
+            format!(
+                r#"<span class="v2-live-liveness{liveness_alert_cls} tabular" data-live-liveness="1" data-live-started-at="{}" data-live-last-activity-at="{}" data-live-stall-secs="120" data-live-disconnected="{disc_attr}">{initial_liveness_text}</span>"#,
+                escape_html(live_started_at),
+                escape_html(live_last_activity_at),
+            )
+        },
+        |_| String::new(),
     );
     let formatted_wait_text = tele
         .map(|t| format_wait_countdown_and_detail(&t.wait_detail, &t.wait_fire_at, vm.now_ms))
@@ -1882,7 +1924,7 @@ fn render_live_inline_turn_html(
     // Collapsed: only the single header line (latest command or latest thinking).
     // Expanded: full thinking stream, step history, and prose.
     let thinking_html = mux::mux2_lazy(
-        thinking.is_empty() || !is_open,
+        !policy.show_inline_thinking || thinking.is_empty() || !is_open,
         (),
         |_| String::new(),
         |_| render_live_thinking_block(task, thinking, thinking_active, thinking_live, is_open),
@@ -1898,7 +1940,7 @@ fn render_live_inline_turn_html(
                     r#"<div class="v2-live-stream-body v2-live-stream-tools-live"><div class="v2-live-stream-steps" data-live-autoscroll="1">"#,
                 );
                 for step in &visible_steps {
-                    block.push_str(&render_live_turn_step_html(step));
+                    block.push_str(&render_live_turn_step_html(step, policy.show_step_speed_telemetry));
                 }
                 block.push_str("</div></div>");
                 block
@@ -1958,19 +2000,19 @@ fn render_live_inline_turn_html(
     let has_kids_attr = mux::mux2(has_children, "true", "false");
     let tree_state = mux::mux2(is_abnormal, "alert", mux::mux2(is_running, "live", "wait"));
     let join_node_html = mux::mux2_lazy(
-        tree_depth > 0,
+        policy.show_inline_tree_chrome && tree_depth > 0,
         tree_state,
         |st| format!(r#"<span class="tree-join-node is-{st}" aria-hidden="true"></span>"#),
         |_| String::new(),
     );
     let origin_node_html = mux::mux2_lazy(
-        has_children && tree_depth == 0,
+        policy.show_inline_tree_chrome && has_children && tree_depth == 0,
         tree_state,
         |st| format!(r#"<span class="tree-origin-node is-{st}" aria-hidden="true"></span>"#),
         |_| String::new(),
     );
     let parent_crumb = mux::mux_opt_lazy(
-        parent_title.filter(|_| tree_depth > 0),
+        parent_title.filter(|_| policy.show_inline_tree_chrome && tree_depth > 0),
         |pt| {
             format!(
                 r#"<div class="v2-live-inline-parent-crumb">└ 隶属：{}</div>"#,
@@ -1995,8 +2037,20 @@ fn render_live_inline_turn_html(
         },
         |_| String::new(),
     );
+    let trace_link_html = mux::mux2_lazy(
+        policy.show_inline_trace_link,
+        (),
+        |_| format!(r#"<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button>"#),
+        |_| String::new(),
+    );
+    let step_count_lbl = mux::mux2_lazy(
+        !visible_steps.is_empty() && !is_open,
+        visible_steps.len(),
+        |n| format!("{n} 步 · {toggle_lbl}"),
+        |_| toggle_lbl.to_string(),
+    );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{status_pill}{role_pill}{stop_btn_html}{tile_collapse_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{wait_banner_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{status_pill}{liveness_html}{role_pill}{stop_btn_html}{tile_collapse_html}{trace_link_html}</div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{wait_banner_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{step_count_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -2568,6 +2622,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                     )
                 },
             );
+            let policy = crate::wire_tables::resolve_ui_presentation_policy(vm.debug_mode);
             let mut html = format!("{section_head_html}{}", foreground_cards.join(""));
             let tile_total = tile_items.len();
             let has_dock = tile_total > 0 || !expanded_from_tiles.is_empty();
@@ -2575,28 +2630,51 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                 has_dock,
                 (),
                 |_| {
+                    let bg_open = !policy.collapse_background_tasks_bar
+                        || vm.folds.is_open("bg_tasks_strip");
+                    let bg_chev = mux::mux2(bg_open, "▾", "▸");
                     let tiles_html = mux::mux2_lazy(
                         tile_total > 0,
                         (),
                         |_| {
-                            let summary_text = mux::priority_mux_lazy(
-                                (tile_working, tile_total),
-                                [
-                                    (
-                                        tile_total > 1,
-                                        |(_, tot)| format!("正在并行执行 {tot} 个任务 · 点击胶囊查看详情"),
-                                    ),
-                                ],
-                                |_| "后台任务进行中 · 点击胶囊查看详情".to_string(),
-                            );
-                            let grid_items = tile_items.into_iter().take(max_tiles).collect::<Vec<_>>().join("");
-                            let overflow = mux::mux2_lazy(
-                                tile_total > max_tiles,
+                            let grid_html = mux::mux2_lazy(
+                                bg_open,
                                 (),
-                                |_| format!(r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="board">在 Board 查看全部 {tile_total} 个进行中任务 ›</button>"#),
+                                |_| {
+                                    let grid_items = tile_items.into_iter().take(max_tiles).collect::<Vec<_>>().join("");
+                                    let overflow = mux::mux2_lazy(
+                                        tile_total > max_tiles,
+                                        (),
+                                        |_| format!(r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="board">在 Board 查看全部 {tile_total} 个进行中任务 ›</button>"#),
+                                        |_| String::new(),
+                                    );
+                                    format!(r#"<div class="v2-live-tile-grid v2-live-capsule-list">{grid_items}</div>{overflow}"#)
+                                },
                                 |_| String::new(),
                             );
-                            format!(r#"<div class="v2-live-capsule-summary">{summary_text}</div><div class="v2-live-tile-grid v2-live-capsule-list">{grid_items}</div>{overflow}"#)
+                            let header_html = mux::mux2_lazy(
+                                policy.collapse_background_tasks_bar,
+                                (),
+                                |_| {
+                                    format!(
+                                        r#"<button type="button" class="v2-bg-tasks-bar" data-toggle-fold="bg_tasks_strip" aria-expanded="{bg_open}"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span>{tile_total} 个后台执行中</span><span class="v2-bg-tasks-chevron" aria-hidden="true">{bg_chev}</span></button>"#,
+                                    )
+                                },
+                                |_| {
+                                    let summary_text = mux::priority_mux_lazy(
+                                        (tile_working, tile_total),
+                                        [
+                                            (
+                                                tile_total > 1,
+                                                |(_, tot)| format!("正在并行执行 {tot} 个任务 · 点击胶囊查看详情"),
+                                            ),
+                                        ],
+                                        |_| "后台任务进行中 · 点击胶囊查看详情".to_string(),
+                                    );
+                                    format!(r#"<div class="v2-live-capsule-summary">{summary_text}</div>"#)
+                                },
+                            );
+                            format!("{header_html}{grid_html}")
                         },
                         |_| String::new(),
                     );
@@ -3895,8 +3973,14 @@ fn render_turn_block(
             buf.push_str(&format!(
                 r#"<article class="{article_cls}" data-turn-id="{tid}">"#
             ));
+            let policy = crate::wire_tables::resolve_ui_presentation_policy(vm.debug_mode);
             let fold_key = format!("trace:{}", turn.turn_id);
-            buf.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
+            buf.push_str(&mux::mux2_lazy(
+                policy.show_historical_tool_traces,
+                (),
+                |_| render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces),
+                |_| String::new(),
+            ));
             buf.push_str(&mux::mux2_lazy(
                 !has_assistant && !has_conclusion,
                 (),
@@ -3957,10 +4041,23 @@ fn render_turn_block(
                         |_| {
                             let meta = conclusion_meta
                                 .unwrap_or(&CONCLUSION_OUTCOME_VISUAL_TABLE[0]);
-                            format!(
-                                r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div>{title_html}<div class="md-body" data-select-turn="{tid}">{md}</div>{summary_html}<div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
-                                stamp = meta.stamp,
-                                footer = meta.footer,
+                            mux::mux2_lazy(
+                                policy.show_full_conclusion_chrome,
+                                (),
+                                |_| {
+                                    format!(
+                                        r#"<div class="msg-channel-bar is-left"><span class="msg-channel-pill is-self">{agent_lbl}</span><span class="msg-channel-sub">任务结论</span><span class="msg-channel-time">响应 {ts_lbl}</span></div><div class="task-conclusion-banner"><div class="task-conclusion-banner-left"><span class="task-conclusion-stamp">{stamp}</span></div></div>{title_html}<div class="md-body" data-select-turn="{tid}">{md}</div>{summary_html}<div class="task-conclusion-footer">{footer}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
+                                        stamp = meta.stamp,
+                                        footer = meta.footer,
+                                    )
+                                },
+                                |_| {
+                                    format!(
+                                        r#"<div class="v2-conclusion-chip{}"><span class="v2-conclusion-chip-stamp">{stamp}</span></div>{title_html}<div class="md-body" data-select-turn="{tid}">{md}</div>{summary_html}<div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_icon}</button>{fork_icon_btn}</div>"#,
+                                        meta.cls_suffix,
+                                        stamp = meta.stamp,
+                                    )
+                                },
                             )
                         },
                         |_| {
@@ -4133,25 +4230,6 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
             r#"<button type="button" class="{cls}" data-session-subview="{key}" role="tab" aria-selected="{aria}">{dot}<span>{label}</span>{num}</button>"#
         ));
     }
-    let can_toggle_mode = vm.active_agent_key == "global:ceo"
-        || vm.active_agent_key.ends_with(":explicit")
-        || vm.active_agent_key.ends_with(":tech_master");
-    out.push_str(&mux::mux2_lazy(
-        can_toggle_mode,
-        (),
-        |_| {
-            let normal_active = !vm.active_tech_master_mode;
-            let normal_cls = mux::mux2(normal_active, " is-active", "");
-            let tm_cls = mux::mux2(vm.active_tech_master_mode, " is-active", "");
-            let normal_aria = mux::mux2(normal_active, "true", "false");
-            let tm_aria = mux::mux2(vm.active_tech_master_mode, "true", "false");
-            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
-            format!(
-                r#"<div class="v2-mode-switch" role="tablist" aria-label="对话角色模式" style="margin-left:auto;"><button type="button" class="v2-mode-pill{normal_cls}" data-set-agent-mode="normal" role="tab" aria-selected="{normal_aria}">交互</button><button type="button" class="v2-mode-pill{tm_cls}" data-set-agent-mode="tech_master" role="tab" aria-selected="{tm_aria}">{tm_ic}<span>技术大师</span></button></div>"#
-            )
-        },
-        |_| String::new(),
-    ));
     out.push_str("</div>");
     out
 }
@@ -4727,12 +4805,15 @@ mod tests {
                 subview: "interactive".into(),
             })
             .unwrap();
-        assert!(proj_html.contains("task-worker-chips"));
-        assert!(!proj_html.contains("v2-task-dock"));
-        assert!(!proj_html.contains("[Worker]"));
-        assert!(!proj_html.contains("(explicit)"));
-        assert!(proj_html.contains(r#"data-live-tile-task="task-worker-chips""#), "stabilized worker renders as compact tile in steady state: {proj_html}");
-        assert!(proj_html.contains("v2-live-breathe-dot"), "{proj_html}");
+        assert!(proj_html.contains("v2-bg-tasks-bar"), "normal mode collapses background worker into summary bar: {proj_html}");
+        store.debug_mode = true;
+        let proj_debug_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(proj_debug_html.contains("task-worker-chips"));
+        assert!(!proj_debug_html.contains("v2-task-dock"));
+        assert!(!proj_debug_html.contains("[Worker]"));
+        assert!(!proj_debug_html.contains("(explicit)"));
+        assert!(proj_debug_html.contains(r#"data-live-tile-task="task-worker-chips""#), "stabilized worker renders as compact tile in debug steady state: {proj_debug_html}");
+        assert!(proj_debug_html.contains("v2-live-breathe-dot"), "{proj_debug_html}");
         store
             .apply_action(UiV2Action::ToggleFold {
                 fold_key: "live_tile:task-worker-chips".into(),
@@ -4853,6 +4934,7 @@ mod tests {
     #[test]
     fn live_turn_defaults_collapsed_with_pure_thinking_and_parsed_running_tool_step() {
         let mut store = UiV2AppStore::new(1360);
+        store.debug_mode = true;
         store.scene = PrimaryScene::CeoOriginHome;
         store.active_agent_key = "global:ceo".into();
         let task = test_live_task("task-thinking", "思考流式渲染", ha_types::TaskStatus::Running);
@@ -4990,6 +5072,7 @@ mod tests {
     #[test]
     fn live_turn_streams_sse_reasoning_as_thinking_only() {
         let mut store = UiV2AppStore::new(1360);
+        store.debug_mode = true;
         store.scene = PrimaryScene::CeoOriginHome;
         store.active_agent_key = "global:ceo".into();
         let task = test_live_task("task-stream", "流式思考", ha_types::TaskStatus::Running);
@@ -5164,6 +5247,7 @@ mod tests {
     #[test]
     fn registry_tree_groups_orchestrator_children_external_anchors_and_depends_on() {
         let mut store = UiV2AppStore::new(1360);
+        store.debug_mode = true;
         store.scene = PrimaryScene::ProjectExplicitSession;
         store.active_project_id = "proj-nm".into();
         store.active_agent_key = "proj-nm:implicit".into();

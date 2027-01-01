@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="171a543acc9d865e" />
+  <meta name="ha-ui-build-id" content="c8a0123e4189cfde" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -126,6 +126,17 @@
     };
     const applyDebugMode = (on) => {
       document.documentElement.dataset.debug = on ? 'on' : 'off';
+      const topBtn = document.getElementById('btn-debug-toggle');
+      if (topBtn) {
+        topBtn.setAttribute('aria-pressed', String(Boolean(on)));
+        topBtn.classList.toggle('is-active', Boolean(on));
+      }
+      const settingsBtn = document.getElementById('ha-debug-toggle');
+      if (settingsBtn) {
+        settingsBtn.setAttribute('aria-pressed', String(Boolean(on)));
+        const lbl = settingsBtn.querySelector('[data-debug-state-lbl]');
+        if (lbl) lbl.textContent = on ? 'ON' : 'OFF';
+      }
     };
     let initialTheme = 'dark';
     let initialDebug = false;
@@ -2468,7 +2479,33 @@
     function tickLiveTimers() {
       if (document.visibilityState === 'hidden') return;
       const now = Date.now();
-      for (const el of document.querySelectorAll('[data-live-started-at]')) {
+      for (const el of document.querySelectorAll('[data-live-liveness="1"]')) {
+        const disc = el.getAttribute('data-live-disconnected') === 'true' || liveConnectionReported === false;
+        if (disc) {
+          if (el.textContent !== '连接中断') el.textContent = '连接中断';
+          el.classList.add('is-stalled');
+          continue;
+        }
+        const startedRaw = el.getAttribute('data-live-started-at') || '';
+        const startedMs = Date.parse(startedRaw);
+        const lastRaw = el.getAttribute('data-live-last-activity-at') || '';
+        const lastMs = Date.parse(lastRaw);
+        const stallSecs = Math.max(15, Number(el.getAttribute('data-live-stall-secs') || 120));
+        const hasStarted = Number.isFinite(startedMs);
+        const hasLast = Number.isFinite(lastMs);
+        if (!hasStarted && !hasLast) continue;
+        const elapsedSecs = hasStarted ? Math.max(0, (now - startedMs) / 1000) : 0;
+        const idleSecs = hasLast ? Math.max(0, (now - lastMs) / 1000) : elapsedSecs;
+        const stalled = idleSecs >= stallSecs;
+        const elapsedPart = hasStarted ? `运行 ${formatElapsedCompact(elapsedSecs)}` : '运行中';
+        const idlePart = stalled
+          ? `${formatElapsedCompact(idleSecs)} 未有新进展`
+          : (idleSecs < 3 ? '刚刚更新' : `${formatElapsedCompact(idleSecs)} 前更新`);
+        const next = `${elapsedPart} · ${idlePart}`;
+        if (el.textContent !== next) el.textContent = next;
+        el.classList.toggle('is-stalled', stalled);
+      }
+      for (const el of document.querySelectorAll('[data-live-started-at]:not([data-live-liveness="1"])')) {
         if (liveConnectionReported === false) {
           if (el.textContent !== '连接断开，暂停计时') el.textContent = '连接断开，暂停计时';
           continue;
@@ -2498,7 +2535,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-model-row', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-board-stream-filter', 'data-swarm-board-post', 'data-dag-node-id'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-model-row', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-board-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-board-stream-filter', 'data-swarm-board-post', 'data-dag-node-id'];
     let globalSearchDebounceTimer = 0;
     function inferShellTier(widthPx) {
       const w = Number(widthPx) || window.innerWidth || 1280;
@@ -4637,6 +4674,10 @@
       if (ds.boardProj) {
         ev.preventDefault();
         return void dispatchAction({ act: 'board_ui_control', op: 'set_project', value: ds.boardProj }, true);
+      }
+      if (ds.boardSubview) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'set_board_subview', subview: ds.boardSubview }, true);
       }
       if (ds.boardCommFilter) {
         ev.preventDefault();

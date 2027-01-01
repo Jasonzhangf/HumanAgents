@@ -971,9 +971,15 @@ test('shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instea
 
   const c3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   const interactiveC3 = c3.split('data-session-pane="board"')[0];
-  assert.ok(interactiveC3.includes('rc-live-1') || c3.includes('rc-live-1'), 'c3 must display active task rc-live-1');
+  assert.ok(interactiveC3.includes('v2-bg-tasks-bar') && interactiveC3.includes('1 个后台执行中'), 'Normal-mode c3 must collapse active background task behind counter bar');
   assert.ok(!interactiveC3.includes('rc-old-fail-1'), 'c3 default interactive pane must NOT display closed failed task rc-old-fail-1');
   assert.ok(!c3.includes('data-session-pane="workers"') && !c3.includes('data-session-pane="orchestrator"'), 'retired workers/orchestrator panes are removed in favor of Board + History');
+
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'toggle_fold', fold_key: 'bg_tasks_strip' } });
+  const c3Expanded = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  const interactiveC3Expanded = c3Expanded.split('data-session-pane="board"')[0];
+  assert.ok(interactiveC3Expanded.includes('rc-live-1') || c3Expanded.includes('rc-live-1'), 'Expanded c3 background strip must display active task rc-live-1');
+  assert.ok(!interactiveC3Expanded.includes('rc-old-fail-1'), 'Expanded c3 background strip must NOT display closed failed task rc-old-fail-1');
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   assert.ok(c2.includes('routecodex') && c2.includes('1 worker') && !c2.includes('1 workers'), `c2 Sessions sidebar shows 1 worker once on its session row without duplicating on expanded header: ${c2}`);
