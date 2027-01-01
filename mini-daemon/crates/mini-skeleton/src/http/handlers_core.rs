@@ -233,7 +233,21 @@ pub async fn get_task(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(id): AxumPath<String>,
 ) -> (StatusCode, Json<Value>) {
-    get_snapshot_response(&rt, "task", "task", &id, |s| s.tasks.get(&id).cloned())
+    if let Some(task) = rt.store.snapshot().tasks.get(&id).cloned() {
+        return (StatusCode::OK, Json(json!({ "ok": true, "task": task })));
+    }
+    // Lazy on-demand read from `journal.jsonl` when cold hydration has not reached this task yet.
+    if let Ok(Some(task)) = rt
+        .store
+        .rebuild_task_snapshot_from_journal(&id, crate::projection::fold_legacy_journal_entry)
+    {
+        rt.store.merge_cold_tasks_in_memory(vec![task.clone()]);
+        return (StatusCode::OK, Json(json!({ "ok": true, "task": task })));
+    }
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "ok": false, "error": format!("task `{id}` not found") })),
+    )
 }
 
 pub async fn task_steer(
@@ -270,8 +284,24 @@ pub async fn task_steer(
 pub async fn task_journal(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
-    Json(json!({ "ok": true, "taskId": id, "entries": rt.read_task_journal(&id) }))
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
+    let (entries, total_bytes, truncated) = rt
+        .store
+        .read_journal_tail(&id, limit, 512 * 1024)
+        .unwrap_or_default();
+    Json(json!({
+        "ok": true,
+        "taskId": id,
+        "entries": entries,
+        "totalBytes": total_bytes,
+        "truncated": truncated,
+    }))
 }
 
 pub async fn task_kernel_tool(

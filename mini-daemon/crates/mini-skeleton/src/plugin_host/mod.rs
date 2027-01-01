@@ -366,17 +366,13 @@ impl PluginHost {
         }))
     }
 
-    /// Discover and load plugin manifests under `plugins_dir`.
-    /// Supports both flat `<dir>/<id>/plugin.manifest.json` and versioned
-    /// `<dir>/<id>/versions/<active_ver>/plugin.manifest.json` layouts.
-    pub async fn auto_discover_and_load(
-        self: &Arc<Self>,
+    fn discover_sidecar_candidates(
         plugins_search_dir: &Path,
         bin_dir: &Path,
-    ) -> Vec<String> {
+    ) -> Vec<(PluginManifest, PathBuf)> {
         let mut candidates = Vec::new();
         let Ok(rd) = fs::read_dir(plugins_search_dir) else {
-            return Vec::new();
+            return candidates;
         };
         for entry in rd.flatten() {
             let dir = entry.path();
@@ -417,15 +413,67 @@ impl PluginHost {
             ]
             .into_iter()
             .find(|p| p.is_file());
-            let Some(bin_candidate) = bin_candidate else {
-                continue;
-            };
-            candidates.push((manifest, bin_candidate));
+            if let Some(bin) = bin_candidate {
+                candidates.push((manifest, bin));
+            }
         }
+        candidates
+    }
 
-        // Spawn and handshake all discovered sidecars concurrently.
+    /// Ensure one critical sidecar plugin (e.g. `plugin-http-llm`) is active, retrying once
+    /// after a short backoff if cold AMFI startup briefly delays readiness.
+    pub async fn ensure_plugin_loaded(
+        self: &Arc<Self>,
+        plugins_search_dir: &Path,
+        bin_dir: &Path,
+        target_id: &str,
+    ) -> bool {
+        if self.has_active_sidecar(target_id).await {
+            return true;
+        }
+        let Some((manifest, bin_candidate)) =
+            Self::discover_sidecar_candidates(plugins_search_dir, bin_dir)
+                .into_iter()
+                .find(|(m, _)| m.plugin_id == target_id)
+        else {
+            return false;
+        };
+        for attempt in 0..2 {
+            match self
+                .stage_and_activate_sidecar(manifest.clone(), &bin_candidate, &BTreeMap::new(), &[])
+                .await
+            {
+                Ok(_) => return true,
+                Err(err) => {
+                    log_warn(
+                        &format!("ensure_plugin_loaded {target_id} attempt {}", attempt + 1),
+                        err,
+                    );
+                    if attempt == 0 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+            }
+        }
+        self.has_active_sidecar(target_id).await
+    }
+
+    /// Discover and load plugin manifests under `plugins_dir`.
+    /// Supports both flat `<dir>/<id>/plugin.manifest.json` and versioned
+    /// `<dir>/<id>/versions/<active_ver>/plugin.manifest.json` layouts.
+    pub async fn auto_discover_and_load(
+        self: &Arc<Self>,
+        plugins_search_dir: &Path,
+        bin_dir: &Path,
+    ) -> Vec<String> {
+        let candidates = Self::discover_sidecar_candidates(plugins_search_dir, bin_dir);
+
+        // Spawn and handshake all discovered non-active sidecars concurrently.
         let mut join_set = tokio::task::JoinSet::new();
         for (manifest, bin_candidate) in candidates {
+            if self.has_active_sidecar(&manifest.plugin_id).await {
+                continue;
+            }
             let host = Arc::clone(self);
             join_set.spawn(async move {
                 match host

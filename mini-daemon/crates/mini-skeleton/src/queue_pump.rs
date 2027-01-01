@@ -21,13 +21,63 @@ const BACKOFF_MS: &[u64] = &[5_000, 15_000, 45_000];
 const DEFAULT_MAX_STEPS: usize = 24;
 const RECONCILE_TICK_SECS: u64 = 2;
 
-fn is_inference_paused(data_root: &std::path::Path) -> bool {
-    let p = data_root.join("inference-pause.json");
-    std::fs::read_to_string(p)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("paused").and_then(Value::as_bool))
-        .unwrap_or(false)
+#[derive(Default)]
+struct PauseState {
+    global_paused: bool,
+    paused_projects: std::collections::BTreeSet<String>,
+    paused_agents: std::collections::BTreeSet<String>,
+}
+
+impl PauseState {
+    fn load(data_root: &std::path::Path) -> Self {
+        let p = data_root.join("inference-pause.json");
+        let Ok(raw) = std::fs::read_to_string(p) else {
+            return Self::default();
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+            return Self::default();
+        };
+        let global_paused = v.get("paused").and_then(Value::as_bool).unwrap_or(false)
+            || v.get("globalPaused").and_then(Value::as_bool).unwrap_or(false);
+        let paused_projects = v
+            .get("pausedProjects")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, val)| val.as_bool().unwrap_or(true))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let paused_agents = v
+            .get("pausedAgents")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, val)| val.as_bool().unwrap_or(true))
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            global_paused,
+            paused_projects,
+            paused_agents,
+        }
+    }
+
+    fn is_task_paused(&self, task: &TaskSnapshot) -> bool {
+        if self.global_paused {
+            return true;
+        }
+        if let Some(pid) = task.project_id.as_deref() {
+            if self.paused_projects.contains(pid) {
+                return true;
+            }
+        }
+        let (agent_key, _) = infer_agent_and_role(task);
+        self.paused_agents.contains(&agent_key)
+    }
 }
 
 fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
@@ -181,6 +231,7 @@ async fn run_one_dispatched_task(
                     );
                 }
                 rt.store.update_task_in_memory(latest.clone());
+                rt.sync_active_tasks_index();
                 publish_task_state(&rt, &latest);
             }
         }
@@ -238,11 +289,19 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                 _ = rt.queue_notify.notified() => {}
                 _ = ticker.tick() => {}
             }
-            if !rt.boot_ready.load(Ordering::SeqCst)
-                || rt.restarting_freeze.load(Ordering::SeqCst)
-                || is_inference_paused(rt.data_root())
-            {
+            if !rt.boot_ready.load(Ordering::SeqCst) || rt.restarting_freeze.load(Ordering::SeqCst) {
                 continue;
+            }
+            let pause = PauseState::load(rt.data_root());
+            if pause.global_paused {
+                continue;
+            }
+            if rt.config.provider_mode == crate::dag_executor::ProviderMode::Plugin
+                && !rt.plugins.has_active_sidecar("plugin-http-llm").await
+            {
+                if !rt.ensure_http_llm_loaded().await {
+                    continue;
+                }
             }
             let active_now = rt.scheduler.active_count();
             if active_now >= rt.scheduler.global_limit {
@@ -251,15 +310,31 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
             let slots = rt.scheduler.global_limit.saturating_sub(active_now);
             let now = now_ms();
             let cd = cooldowns.lock().await.clone();
+            let resumed_set = rt
+                .resumed_task_ids
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
             let snap = rt.store.snapshot();
             let mut eligible: Vec<TaskSnapshot> = snap
                 .tasks
                 .values()
-                .filter(|t| !rt.scheduler.is_active(&t.task_id) && is_dispatch_eligible(t, now, &cd))
+                .filter(|t| {
+                    !rt.scheduler.is_active(&t.task_id)
+                        && !pause.is_task_paused(t)
+                        && is_dispatch_eligible(t, now, &cd)
+                })
                 .cloned()
                 .collect();
-            eligible.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            eligible.sort_by(|a, b| {
+                let ar = resumed_set.contains(&a.task_id);
+                let br = resumed_set.contains(&b.task_id);
+                br.cmp(&ar).then_with(|| b.updated_at.cmp(&a.updated_at))
+            });
             for task in eligible.into_iter().take(slots) {
+                if let Ok(mut guard) = rt.resumed_task_ids.lock() {
+                    guard.remove(&task.task_id);
+                }
                 let rt_c = Arc::clone(&rt);
                 let cd_c = Arc::clone(&cooldowns);
                 tokio::spawn(run_one_dispatched_task(rt_c, task, cd_c));
@@ -328,5 +403,99 @@ mod tests {
         assert!(is_task_archived(&arch_after));
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup qp test dir");
+    }
+
+    #[test]
+    fn pause_state_honors_global_project_and_agent_flags() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "qp-pause-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(
+            root.join("inference-pause.json"),
+            serde_json::to_vec(&json!({
+                "globalPaused": true,
+                "pausedProjects": { "proj-p": true },
+                "pausedAgents": { "proj-a:explicit": true }
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+        let ps = PauseState::load(&root);
+        assert!(ps.global_paused);
+        assert!(ps.paused_projects.contains("proj-p"));
+        assert!(ps.paused_agents.contains("proj-a:explicit"));
+
+        std::fs::write(
+            root.join("inference-pause.json"),
+            serde_json::to_vec(&json!({
+                "globalPaused": false,
+                "pausedProjects": { "proj-p": true },
+                "pausedAgents": { "proj-a:explicit": true }
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+        let ps2 = PauseState::load(&root);
+        let mk = |proj: &str, owner: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": "t",
+                "title": "t",
+                "directive": "run",
+                "projectId": proj,
+                "currentOwner": owner,
+                "status": "queued",
+                "stage": "dispatching"
+            }))
+            .expect("task")
+        };
+        assert!(!ps2.global_paused);
+        assert!(ps2.is_task_paused(&mk("proj-p", "proj-p:worker")));
+        assert!(ps2.is_task_paused(&mk("proj-a", "proj-a:explicit")));
+        assert!(!ps2.is_task_paused(&mk("proj-ok", "proj-ok:explicit")));
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn resumed_task_ids_prioritize_ahead_of_newer_queued_tasks() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "qp-prio-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let cfg = MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        };
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+        // Seed an older resumed task and a newer ordinary task; verify sort order directly.
+        let mut older = rt
+            .create_task("older-resumed".into(), "resume".into(), None, None)
+            .expect("older");
+        older.updated_at = "2026-01-01T00:00:00Z".to_string();
+        let mut newer = rt
+            .create_task("newer-normal".into(), "normal".into(), None, None)
+            .expect("newer");
+        newer.updated_at = "2026-12-31T00:00:00Z".to_string();
+
+        let mut resumed = std::collections::BTreeSet::new();
+        resumed.insert(older.task_id.clone());
+        let mut list = vec![newer.clone(), older.clone()];
+        list.sort_by(|a, b| {
+            let ar = resumed.contains(&a.task_id);
+            let br = resumed.contains(&b.task_id);
+            br.cmp(&ar).then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        assert_eq!(list[0].task_id, older.task_id);
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

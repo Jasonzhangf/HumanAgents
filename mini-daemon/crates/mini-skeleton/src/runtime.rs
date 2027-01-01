@@ -21,7 +21,7 @@ use mini_store::{load_rcc_config, JsonlStore, RuntimeSnapshot};
 use pipeline_runtime::ontology::CompositeChip;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,11 +81,13 @@ pub struct MiniRuntime {
     pub restarting_freeze: AtomicBool,
     pub tasks_version: AtomicU64,
     pub queue_notify: Arc<Notify>,
+    pub resumed_task_ids: Arc<Mutex<BTreeSet<String>>>,
     pub node_id: String,
     pub role: String,
     pub started_at_ms: u64,
     watcher_handle: Mutex<Option<JoinHandle<()>>>,
     pump_handle: Mutex<Option<JoinHandle<()>>>,
+    lazy_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MiniRuntime {
@@ -152,33 +154,177 @@ impl MiniRuntime {
             restarting_freeze: AtomicBool::new(false),
             tasks_version: AtomicU64::new(1),
             queue_notify: Arc::new(Notify::new()),
+            resumed_task_ids: Arc::new(Mutex::new(BTreeSet::new())),
             node_id,
             role,
             started_at_ms: now_ms(),
             watcher_handle: Mutex::new(watcher),
             pump_handle: Mutex::new(None),
+            lazy_handle: Mutex::new(None),
         }))
     }
 
-    /// Complete parallel line-filtered WAL fold, in-memory `boot_recovery` (never writes
-    /// dirty `snapshot.json` files), parallel sidecar discovery, and optional `queue_pump`.
-    pub async fn complete_deferred_boot(self: &Arc<Self>) -> Result<(), String> {
+    /// Ensure `plugin-http-llm` is loaded and active (with retry for cold AMFI startup).
+    pub async fn ensure_http_llm_loaded(&self) -> bool {
+        if self.plugins.has_active_sidecar("plugin-http-llm").await {
+            return true;
+        }
+        let Some(dir) = &self.config.plugins_search_dir else {
+            return false;
+        };
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.plugins
+            .ensure_plugin_loaded(dir, &exe_dir, "plugin-http-llm")
+            .await
+    }
+
+    /// Complete deferred boot. When `lazy_background` is true (live `serve`), loads only the
+    /// newest 200 hot tasks + `plugin-http-llm` first so `bootReady` and `queue_pump` start
+    /// sub-second, then hydrates remaining optional plugins, aux ledgers, and cold tasks lazily.
+    pub async fn complete_deferred_boot(
+        self: &Arc<Self>,
+        lazy_background: bool,
+    ) -> Result<(), String> {
+        const HOT_TASK_LIMIT: usize = 100;
+
         let boot_t0 = now_ms();
         let store_c = Arc::clone(&self.store);
         let decl_c = Arc::clone(&self.declarative);
 
-        let (snap, report, jobs_map) = tokio::task::spawn_blocking(move || {
+        if lazy_background {
+            let (hot_snap, report, resumed_ids) = tokio::task::spawn_blocking(move || {
+                let mut snap = store_c
+                    .build_hot_snapshot_from_disk(
+                        HOT_TASK_LIMIT,
+                        crate::projection::fold_legacy_journal_entry,
+                    )
+                    .map_err(|e| format!("build_hot_snapshot failed: {e}"))?;
+                let (report, resumed_ids) = run_boot_recovery(&mut snap, &decl_c)?;
+                Ok::<_, String>((snap, report, resumed_ids))
+            })
+            .await
+            .map_err(|e| format!("hot boot task join failed: {e}"))??;
+
+            let hot_count = hot_snap.tasks.len();
+            let requeued = report.requeued_tasks;
+            let quarantined = report.quarantined_tasks.len();
+            self.store.replace_snapshot(hot_snap);
+            self.sync_active_tasks_index();
+            if let Ok(mut guard) = self.boot_report.lock() {
+                *guard = report;
+            }
+            if let Ok(mut guard) = self.resumed_task_ids.lock() {
+                guard.extend(resumed_ids);
+            }
+
+            if self.config.auto_load_plugins {
+                if self.ensure_http_llm_loaded().await {
+                    eprintln!("[mini-daemon] priority-loaded plugin-http-llm");
+                }
+            }
+
+            self.boot_ready.store(true, Ordering::SeqCst);
+            let ver = self.bump_tasks_version();
+            if let Err(err) = self.sse.publish(
+                "boot.ready",
+                EventScope::default(),
+                &json!({
+                    "tasksVersion": ver,
+                    "scannedTasks": hot_count,
+                    "requeuedTasks": requeued,
+                    "quarantinedTasks": quarantined,
+                    "elapsedMs": now_ms().saturating_sub(boot_t0),
+                }),
+            ) {
+                log_warn("publish boot.ready sse", err);
+            }
+            eprintln!(
+                "[mini-daemon] hot boot ready in {}ms (active_loaded={hot_count}, requeued={requeued}, quarantined={quarantined})",
+                now_ms().saturating_sub(boot_t0)
+            );
+
+            if self.config.enable_queue_pump {
+                let handle = crate::queue_pump::spawn_queue_pump(Arc::clone(self));
+                if let Ok(mut guard) = self.pump_handle.lock() {
+                    *guard = Some(handle);
+                }
+                self.queue_notify.notify_one();
+            }
+
+            // Background hydration: optional plugins + aux ledgers ONLY (never scan dead history!).
+            let rt_bg = Arc::clone(self);
+            let lazy = tokio::spawn(async move {
+                let lazy_t0 = now_ms();
+                if rt_bg.config.auto_load_plugins {
+                    if let Some(dir) = &rt_bg.config.plugins_search_dir {
+                        let exe_dir = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(Path::to_path_buf))
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        let loaded = rt_bg.plugins.auto_discover_and_load(dir, &exe_dir).await;
+                        if !loaded.is_empty() {
+                            eprintln!("[mini-daemon] lazy-loaded plugins: {}", loaded.join(", "));
+                        }
+                    }
+                }
+                let store_aux = Arc::clone(&rt_bg.store);
+                match tokio::task::spawn_blocking(move || {
+                    let mut aux = RuntimeSnapshot::empty();
+                    store_aux
+                        .load_aux_ledgers_into(&mut aux)
+                        .map_err(|e| e.to_string())?;
+                    let mut jobs_map = BTreeMap::new();
+                    if let Ok(jobs) = store_aux.load_managed_exec_jobs() {
+                        for j in jobs {
+                            jobs_map.insert(j.job_id.clone(), j);
+                        }
+                    }
+                    Ok::<_, String>((aux, jobs_map))
+                })
+                .await
+                {
+                    Ok(Ok((aux, jobs_map))) => {
+                        let aux_skipped = aux.skipped_truncated_tails + aux.corrupt_lines_count;
+                        rt_bg.store.merge_aux_ledgers_in_memory(aux);
+                        if let Ok(mut guard) = rt_bg.boot_report.lock() {
+                            guard.skipped_corrupt_lines += aux_skipped;
+                        }
+                        if let Ok(mut guard) = rt_bg.exec_jobs.lock() {
+                            for (k, v) in jobs_map {
+                                guard.entry(k).or_insert(v);
+                            }
+                        }
+                        rt_bg.bump_tasks_version();
+                    }
+                    Ok(Err(err)) => log_warn("lazy aux ledger hydration failed", err),
+                    Err(err) => log_warn("lazy aux ledger task join failed", err),
+                }
+                eprintln!(
+                    "[mini-daemon] lazy aux hydration complete in {}ms",
+                    now_ms().saturating_sub(lazy_t0)
+                );
+            });
+            if let Ok(mut guard) = self.lazy_handle.lock() {
+                *guard = Some(lazy);
+            }
+            return Ok(());
+        }
+
+        let (snap, report, resumed_ids, jobs_map) = tokio::task::spawn_blocking(move || {
             let mut snap = store_c
                 .build_snapshot_from_disk(crate::projection::fold_legacy_journal_entry)
                 .map_err(|e| format!("rebuild_snapshot failed: {e}"))?;
-            let report = run_boot_recovery(&mut snap, &decl_c)?;
+            let (report, resumed_ids) = run_boot_recovery(&mut snap, &decl_c)?;
             let mut jobs_map = BTreeMap::new();
             if let Ok(jobs) = store_c.load_managed_exec_jobs() {
                 for j in jobs {
                     jobs_map.insert(j.job_id.clone(), j);
                 }
             }
-            Ok::<_, String>((snap, report, jobs_map))
+            Ok::<_, String>((snap, report, resumed_ids, jobs_map))
         })
         .await
         .map_err(|e| format!("deferred boot task join failed: {e}"))??;
@@ -190,20 +336,11 @@ impl MiniRuntime {
         if let Ok(mut guard) = self.boot_report.lock() {
             *guard = report;
         }
+        if let Ok(mut guard) = self.resumed_task_ids.lock() {
+            guard.extend(resumed_ids);
+        }
         if let Ok(mut guard) = self.exec_jobs.lock() {
             *guard = jobs_map;
-        }
-
-        // Seed workspaces from `workspaces.json` if missing in `workspaces.jsonl`.
-        if let Ok(ws_list) = self.store.load_workspaces_json() {
-            let cur = self.store.snapshot();
-            for ws in ws_list {
-                if !cur.workspaces.contains_key(&ws.project_id) {
-                    if let Err(err) = self.store.upsert_workspace(&ws) {
-                        log_warn("seed workspace from workspaces.json", err);
-                    }
-                }
-            }
         }
 
         if self.config.auto_load_plugins {
@@ -252,7 +389,7 @@ impl MiniRuntime {
     /// Boot the runtime synchronously (used by tests and one-shot CLI commands).
     pub async fn boot(config: MiniRuntimeConfig) -> Result<Arc<Self>, String> {
         let rt = Self::boot_deferred(config)?;
-        rt.complete_deferred_boot().await?;
+        rt.complete_deferred_boot(false).await?;
         Ok(rt)
     }
 
@@ -261,6 +398,27 @@ impl MiniRuntime {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    /// Persist currently live non-archived task IDs into `active-tasks-index.json`.
+    pub fn sync_active_tasks_index(&self) {
+        let ids: Vec<String> = self
+            .store
+            .snapshot()
+            .tasks
+            .values()
+            .filter(|t| {
+                !crate::projection::is_task_archived(t)
+                    && !matches!(
+                        t.status,
+                        TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                    )
+            })
+            .map(|t| t.task_id.clone())
+            .collect();
+        if let Err(err) = self.store.save_active_task_ids(&ids) {
+            log_warn("save active-tasks-index.json", err);
+        }
     }
 
     pub fn data_root(&self) -> &Path {
@@ -342,6 +500,7 @@ impl MiniRuntime {
         if task.status == TaskStatus::Queued {
             self.queue_notify.notify_one();
         }
+        self.sync_active_tasks_index();
         Ok(task)
     }
 
@@ -480,6 +639,11 @@ impl MiniRuntime {
     }
 
     pub async fn shutdown(&self) {
+        if let Ok(mut guard) = self.lazy_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
         if let Ok(mut guard) = self.pump_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
@@ -718,14 +882,12 @@ impl ToolRuntimeHooks for MiniRuntime {
     }
 }
 
-fn run_boot_recovery(
-    snap: &mut RuntimeSnapshot,
+fn recover_task_map(
+    tasks: &mut BTreeMap<String, TaskSnapshot>,
     declarative: &DeclarativeHost,
-) -> Result<BootRecoveryReport, String> {
-    let mut report = BootRecoveryReport {
-        skipped_corrupt_lines: snap.skipped_truncated_tails + snap.corrupt_lines_count,
-        ..BootRecoveryReport::default()
-    };
+) -> Result<(BootRecoveryReport, Vec<String>), String> {
+    let mut report = BootRecoveryReport::default();
+    let mut resumed_ids = Vec::new();
     let tunables = declarative.snapshot().bundle.tunables.storage_and_boot.clone();
 
     let chip = mini_operators::boot_reconcile_chip();
@@ -738,7 +900,7 @@ fn run_boot_recovery(
         ..mini_operators::DEFAULT_BOOT_RECONCILE_POLICY
     };
 
-    for task in snap.tasks.values_mut() {
+    for task in tasks.values_mut() {
         report.scanned_tasks += 1;
         let archived = crate::projection::is_task_archived(task);
         let is_terminal = archived
@@ -779,7 +941,17 @@ fn run_boot_recovery(
             task.stage = TaskStage::Dispatching;
             task.owner_epoch = outcome.next_epoch;
             report.requeued_tasks += 1;
+            resumed_ids.push(task.task_id.clone());
         }
     }
-    Ok(report)
+    Ok((report, resumed_ids))
+}
+
+fn run_boot_recovery(
+    snap: &mut RuntimeSnapshot,
+    declarative: &DeclarativeHost,
+) -> Result<(BootRecoveryReport, Vec<String>), String> {
+    let (mut report, resumed_ids) = recover_task_map(&mut snap.tasks, declarative)?;
+    report.skipped_corrupt_lines = snap.skipped_truncated_tails + snap.corrupt_lines_count;
+    Ok((report, resumed_ids))
 }

@@ -518,14 +518,36 @@ async fn invoke_backend_step(
             failure_streak: 0,
         });
     }
-    let routed_pid = mini_operators::select_provider_route(
-        &mini_operators::DEFAULT_PROVIDER_ROUTE_POLICY,
-        &candidates,
-        0,
-        1,
-    )
-    .ok()
-    .map(|o| o.provider_id.to_string());
+    let use_echo = rt.config.provider_mode == ProviderMode::FakeEcho
+        || !req.scripted_steps.is_empty();
+    let configured_http = if !use_echo {
+        resolve_http_provider_from_config(rt, req.project_id.as_deref(), &req.role)
+    } else {
+        None
+    };
+
+    // Never fall back to `plugin-pi`/`plugin-agy` when the role/project resolves to an HTTP provider.
+    let routed_pid = if configured_http.is_some() {
+        if !rt.plugins.has_active_sidecar("plugin-http-llm").await {
+            if !rt.ensure_http_llm_loaded().await {
+                return Err(TurnExecError {
+                    code: "PLUGIN_HTTP_LLM_UNAVAILABLE",
+                    plugin_id: Some("plugin-http-llm".to_string()),
+                    message: "plugin-http-llm is not active for configured HTTP provider".to_string(),
+                });
+            }
+        }
+        Some("plugin-http-llm".to_string())
+    } else {
+        mini_operators::select_provider_route(
+            &mini_operators::DEFAULT_PROVIDER_ROUTE_POLICY,
+            &candidates,
+            0,
+            1,
+        )
+        .ok()
+        .map(|o| o.provider_id.to_string())
+    };
 
     if let Some(pid) = routed_pid {
         let method = if pid == "plugin-http-llm" {
@@ -533,10 +555,8 @@ async fn invoke_backend_step(
         } else {
             "backend.complete"
         };
-        let use_echo = rt.config.provider_mode == ProviderMode::FakeEcho
-            || !req.scripted_steps.is_empty();
         let resolved_http = if pid == "plugin-http-llm" && !use_echo {
-            resolve_http_provider_from_config(rt, req.project_id.as_deref(), &req.role)
+            configured_http
         } else {
             None
         };

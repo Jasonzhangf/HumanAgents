@@ -2,7 +2,7 @@
   "dimension": 4,
   "ok": true,
   "health": {
-    "activeCeoNodeId": "local-9487",
+    "activeCeoNodeId": "local-68790",
     "bootReady": true,
     "booting": false,
     "declarativeRevision": 1,
@@ -11,7 +11,7 @@
     "kernel": "mini-daemon",
     "latestSeq": 1,
     "leaseEpoch": 1,
-    "nodeId": "local-9487",
+    "nodeId": "local-68790",
     "ok": true,
     "ota": {
       "activeVersion": null,
@@ -29,7 +29,7 @@
     "uptimeMs": 50,
     "version": "0.1.0"
   },
-  "taskId": "task-998a3ff8a7794f6e9fbf7011be510291",
+  "taskId": "task-f647310dd5144264b438385a468e5374",
   "walExists": true,
   "sseReplayCount": 2,
   "sseGapEvent": {
