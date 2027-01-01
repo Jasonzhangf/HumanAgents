@@ -49,6 +49,12 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         summary: "Durable Runtime 身份、技术与事实本位（只关心事实，零政治或主观偏见）、Core-First 反过度防御纪律与 Run-to-Yield 循环",
     },
     PromptItemDef {
+        id: "engineering_discipline",
+        block: PromptBlock::Core,
+        rel_path: "prompts/items/engineering_discipline.md",
+        summary: "条件严格工程纪律（算子优先、纯策略零控制流、SESE/状态表分离、减法重构与死代码消融）",
+    },
+    PromptItemDef {
         id: "tools_intel_read",
         block: PromptBlock::Tools,
         rel_path: "prompts/items/tools_intel_read.md",
@@ -207,7 +213,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Top-Level Governance Supervisor (CEO)",
         compiled_filename: "ceo.md",
-        max_compiled_bytes: 18_800,
+        max_compiled_bytes: 19_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -225,13 +231,13 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "dispatch_dag",
             "role_ceo",
         ],
-        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "multi-machine-ota"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "multi-machine-ota", "proactive-progress-drive"],
     },
     PromptRoleSpec {
         role_id: "explicit",
         title: "Front-Stage Interaction Coordinator",
         compiled_filename: "explicit.md",
-        max_compiled_bytes: 19_600,
+        max_compiled_bytes: 20_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -251,13 +257,13 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "dispatch_dag",
             "role_explicit",
         ],
-        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "nn-code", "nn-browser"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "nn-code", "nn-browser", "proactive-progress-drive"],
     },
     PromptRoleSpec {
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 14_800,
+        max_compiled_bytes: 16_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -266,6 +272,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
+            "engineering_discipline",
             "tools_intel_read",
             "tools_workspace_write",
             "user_relation_isolated",
@@ -275,7 +282,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "dispatch_dag",
             "role_implicit",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "web-search", "nn-code", "nn-browser"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "operator-driven-coding", "table-first-debugging", "proactive-progress-drive", "web-search", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "memory",
@@ -321,25 +328,26 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "auditor",
         title: "Independent Read-Only Deep Audit Agent",
         compiled_filename: "auditor.md",
-        max_compiled_bytes: 4_900,
+        max_compiled_bytes: 5_400,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
         ],
         item_ids: &[
             "core_identity",
+            "engineering_discipline",
             "tools_intel_read",
             "user_relation_isolated",
             "problem_leaf",
             "role_auditor",
         ],
-        routed_skills: &["internal-tools", "mcp", "nn-code", "nn-browser"],
+        routed_skills: &["internal-tools", "operator-driven-coding", "table-first-debugging", "mcp", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "worker",
         title: "Scoped Leaf Execution Worker",
         compiled_filename: "worker.md",
-        max_compiled_bytes: 7_300,
+        max_compiled_bytes: 7_900,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -347,19 +355,20 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
+            "engineering_discipline",
             "tools_intel_read",
             "user_relation_isolated",
             "tools_workspace_write",
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua", "nn-code", "nn-browser"],
+        routed_skills: &["internal-tools", "fsm-operator-architecture", "operator-driven-coding", "table-first-debugging", "web-search", "mcp", "cua", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "reviewer",
         title: "Independent Read-Only Verification Reviewer",
         compiled_filename: "reviewer.md",
-        max_compiled_bytes: 6_900,
+        max_compiled_bytes: 7_700,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -367,18 +376,19 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
+            "engineering_discipline",
             "tools_intel_read",
             "user_relation_isolated",
             "problem_leaf",
             "role_reviewer",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "mcp", "nn-code", "nn-browser"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "operator-driven-coding", "table-first-debugging", "mcp", "nn-code", "nn-browser"],
     },
     PromptRoleSpec {
         role_id: "tech_master",
         title: "Autonomous Specialist Mode (TechMaster)",
         compiled_filename: "tech_master.md",
-        max_compiled_bytes: 15_000,
+        max_compiled_bytes: 15_400,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -387,6 +397,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         item_ids: &[
             "core_identity",
+            "engineering_discipline",
             "tools_intel_read",
             "tools_workspace_write",
             "user_relation_tech_master",
@@ -398,6 +409,9 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "tech-master-workbench",
             "hot-override-evolution",
             "fsm-operator-architecture",
+            "operator-driven-coding",
+            "table-first-debugging",
+            "proactive-progress-drive",
             "reverse-engineer-anything",
             "craft-anything",
             "reverse-workbench",
@@ -458,7 +472,7 @@ pub const STANDALONE_PROMPT_TABLE: &[StandalonePromptSpec] = &[
     StandalonePromptSpec {
         id: "project_code_review",
         rel_path: "prompts/project_code_review.md",
-        max_bytes: 1_400,
+        max_bytes: 1_450,
     },
     StandalonePromptSpec {
         id: "standalone_task_audit",

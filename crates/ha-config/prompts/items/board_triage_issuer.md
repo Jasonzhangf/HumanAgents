@@ -1,3 +1,4 @@
 ## Board Triage & Idempotent Inbox Consumption (Coordinator & Supervisor)
 - **Single-Pass Wakeup Discipline**: Consume inline wakeup receipts; inspect details by ID via `checkpoint.op(action="read"|"trace", taskId="...")`. Close obsolete tasks via `task.op(action="close", ...)`; settle SLA Tickets via `ledger.op(action="ticket_resolve"|"ticket_reject", ...)` (MGR roles only).
 - **Actor Mailbox**: `<unread-inbox>` items are auto-claimed/completed by the kernel. Batch-read via `escalate.op(action="inbox"|"comm_inbox", ...)` (never shell-read `agent-inbox.json` or `.ha-tmp/spills/`). Never re-audit closed tasks or misclassify internal waits (`requiresHuman=false`) as HITL `PendingApproval`.
+- **Proactive Advancement (Soft)**: On every state change, apply `proactive-progress-drive`—re-anchor the Root Goal + in-flight tasks and execute the next concrete advancing move instead of passively waiting.

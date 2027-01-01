@@ -27,9 +27,12 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
         ("mcp", BUILTIN_SKILL_MCP),
         ("memory-curation", BUILTIN_SKILL_MEMORY_CURATION),
         ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
+        ("operator-driven-coding", BUILTIN_SKILL_OPERATOR_DRIVEN_CODING),
         ("patrol-sentinel-scripts", BUILTIN_SKILL_PATROL_SENTINEL_SCRIPTS),
+        ("proactive-progress-drive", BUILTIN_SKILL_PROACTIVE_PROGRESS_DRIVE),
         ("qqbot-channel", BUILTIN_SKILL_QQBOT_CHANNEL),
         ("skill-creator", BUILTIN_SKILL_SKILL_CREATOR),
+        ("table-first-debugging", BUILTIN_SKILL_TABLE_FIRST_DEBUGGING),
         ("tech-master-workbench", BUILTIN_SKILL_TECH_MASTER_WORKBENCH),
         ("user-presentation", BUILTIN_SKILL_USER_PRESENTATION),
         ("web-search", BUILTIN_SKILL_WEB_SEARCH),
@@ -243,10 +246,16 @@ const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tool
 const BUILTIN_SKILL_MCP: &str = include_str!("../skills/mcp/SKILL.md");
 const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curation/SKILL.md");
 const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
+const BUILTIN_SKILL_OPERATOR_DRIVEN_CODING: &str =
+    include_str!("../skills/operator-driven-coding/SKILL.md");
 const BUILTIN_SKILL_PATROL_SENTINEL_SCRIPTS: &str =
     include_str!("../skills/patrol-sentinel-scripts/SKILL.md");
+const BUILTIN_SKILL_PROACTIVE_PROGRESS_DRIVE: &str =
+    include_str!("../skills/proactive-progress-drive/SKILL.md");
 const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");
 const BUILTIN_SKILL_SKILL_CREATOR: &str = include_str!("../skills/skill-creator/SKILL.md");
+const BUILTIN_SKILL_TABLE_FIRST_DEBUGGING: &str =
+    include_str!("../skills/table-first-debugging/SKILL.md");
 const BUILTIN_SKILL_TECH_MASTER_WORKBENCH: &str =
     include_str!("../skills/tech-master-workbench/SKILL.md");
 const BUILTIN_SKILL_USER_PRESENTATION: &str = include_str!("../skills/user-presentation/SKILL.md");

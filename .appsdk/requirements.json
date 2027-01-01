@@ -1349,9 +1349,36 @@
         "version": 1
       },
       "version": 50
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "把整个我们进行refactor、debug和写代码的逻辑改造到coding和debugging的系统提示词和skills里面，不要硬编码appsdk，同时给交互agent和lead加状态变化主动推进的软性要求，合并到main",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-coding-debug-progress-prompts-20261231",
+        "requirement_id": "humanagent-coding-debug-progress-prompts",
+        "text": "Embed vendor-neutral coding/refactor/debug discipline (engineering_discipline, operator-driven-coding, table-first-debugging), soft proactive progress-drive guidance (proactive-progress-drive), and generalize legacy appsdk prose in ha-config prompts and skills.\nappsdk-feature: {\"feature_id\":\"FEAT-coding-debug-progress-prompts\",\"files\":[\"crates/ha-config/src/skills.rs\",\"crates/ha-config/src/prompt_table.rs\"],\"acceptance_cmd\":\"cargo test -p ha-config --lib --tests\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "把整个我们进行refactor、debug和写代码的逻辑改造到coding和debugging的系统提示词和skills里面，不要硬编码appsdk，同时给交互agent和lead加状态变化主动推进的软性要求，合并到main",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-coding-debug-progress-prompts",
+        "status": "active",
+        "text": "Embed vendor-neutral coding/refactor/debug discipline (engineering_discipline, operator-driven-coding, table-first-debugging), soft proactive progress-drive guidance (proactive-progress-drive), and generalize legacy appsdk prose in ha-config prompts and skills.\nappsdk-feature: {\"feature_id\":\"FEAT-coding-debug-progress-prompts\",\"files\":[\"crates/ha-config/src/skills.rs\",\"crates/ha-config/src/prompt_table.rs\"],\"acceptance_cmd\":\"cargo test -p ha-config --lib --tests\"}",
+        "version": 1
+      },
+      "version": 51
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 50
+  "version": 51
 }
