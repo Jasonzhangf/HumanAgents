@@ -3,7 +3,8 @@
 
 use crate::atomic::{atomic_write_json, read_json_optional, validate_safe_segment};
 use crate::error::{StoreError, StoreResult};
-use crate::wal::{JsonlReplay, JsonlStore};
+use crate::wal::{read_last_seq_from_tail, read_tail_string, JsonlReplay, JsonlStore};
+use chrono::Utc;
 use mini_config::entities::{BoardEntry, DesignSession, WorkspaceRecord};
 use mini_config::provider_config::{
     AgentInboxMessage, ChatSessionLedger, ClusterStatusRecord, LearnedPermissionEntry,
@@ -12,11 +13,58 @@ use mini_config::provider_config::{
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+
+/// Bounded O(1) tail page returned by `JsonlStore::read_chat_history_tail`.
+#[derive(Debug, Clone, Default)]
+pub struct ChatHistoryTailPage {
+    pub messages: Vec<Value>,
+    pub oldest_seq: u64,
+    pub latest_seq: u64,
+    pub has_more_before: bool,
+    pub incremental: bool,
+}
+
+fn normalize_chat_line_to_envelope(val: Value, fallback_seq: u64) -> Option<Value> {
+    let Value::Object(mut map) = val else {
+        return None;
+    };
+    if map.get("data").is_some_and(Value::is_object) && map.get("kind").is_some() {
+        let seq = map
+            .get("seq")
+            .and_then(Value::as_u64)
+            .unwrap_or(fallback_seq);
+        map.insert("seq".to_string(), json!(seq));
+        return Some(Value::Object(map));
+    }
+    let role = map.get("role")?.as_str()?.to_string();
+    let content = map
+        .get("content")
+        .or_else(|| map.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let ts = map
+        .remove("ts")
+        .or_else(|| map.remove("timestamp"))
+        .unwrap_or_else(|| json!(""));
+    let seq = map
+        .remove("seq")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(fallback_seq);
+    map.insert("role".to_string(), json!(role));
+    map.insert("content".to_string(), json!(content));
+    Some(json!({
+        "seq": seq,
+        "ts": ts,
+        "kind": "chat.message",
+        "data": Value::Object(map),
+    }))
+}
 
 fn sanitize_board_scope(scope_key: &str) -> String {
     let clean: String = scope_key
@@ -120,9 +168,23 @@ impl JsonlStore {
     pub fn learned_permissions_path(&self) -> PathBuf { self.root_dir.join("learned-permissions.json") }
     pub fn tool_idempotency_path(&self) -> PathBuf { self.root_dir.join("tool-idempotency.jsonl") }
 
+    /// Legacy-compatible flat chat WAL path:
+    /// - Main session: `chat/<agent_sanitized>.jsonl` (e.g. `chat/proj-4c3a9f85_tech_master.jsonl`)
+    /// - Non-main session: `chat/<agent_sanitized>__<session_sanitized>.jsonl`
     pub fn chat_history_path(&self, agent_key: &str, session_id: &str) -> StoreResult<PathBuf> {
         let agent = sanitize_path_key(agent_key)?;
-        let session = sanitize_path_key(session_id)?;
+        let sid = session_id.trim();
+        if sid.is_empty() || sid == "main" {
+            return Ok(self.chat_dir().join(format!("{agent}.jsonl")));
+        }
+        let session = sanitize_path_key(sid)?;
+        Ok(self.chat_dir().join(format!("{agent}__{session}.jsonl")))
+    }
+
+    fn legacy_nested_chat_history_path(&self, agent_key: &str, session_id: &str) -> StoreResult<PathBuf> {
+        let agent = sanitize_path_key(agent_key)?;
+        let sid = if session_id.trim().is_empty() { "main" } else { session_id.trim() };
+        let session = sanitize_path_key(sid)?;
         Ok(self.chat_dir().join(agent).join(format!("{session}.jsonl")))
     }
 
@@ -223,6 +285,167 @@ impl JsonlStore {
     pub fn append_chat_message(&self, agent_key: &str, session_id: &str, msg: &ModelMessage) -> StoreResult<()> {
         self.append_jsonl_record(&self.chat_history_path(agent_key, session_id)?, msg)
     }
+
+    /// Append a legacy-compatible `chat.message` WAL envelope using O(1) tail `seq` lookup.
+    pub fn append_chat_message_envelope(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        task_id: Option<&str>,
+    ) -> StoreResult<Value> {
+        let path = self.chat_history_path(agent_key, session_id)?;
+        self.with_path_lock(&path, || {
+            let next_seq = read_last_seq_from_tail(&path)?.saturating_add(1);
+            let mut data = serde_json::Map::new();
+            data.insert("role".to_string(), json!(role));
+            data.insert("content".to_string(), json!(content));
+            if let Some(tid) = task_id.filter(|s| !s.is_empty()) {
+                data.insert("taskId".to_string(), json!(tid));
+            }
+            let env = json!({
+                "seq": next_seq,
+                "ts": Utc::now().to_rfc3339(),
+                "kind": "chat.message",
+                "data": Value::Object(data),
+            });
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
+            }
+            let mut line = serde_json::to_vec(&env).map_err(|e| StoreError::json(&path, e))?;
+            line.push(b'\n');
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|e| StoreError::io(&path, e))?;
+            file.write_all(&line).map_err(|e| StoreError::io(&path, e))?;
+            file.sync_data().map_err(|e| StoreError::io(&path, e))?;
+            Ok(env)
+        })
+    }
+
+    /// O(1) tail-only reader for legacy `chat/<agent>.jsonl` / `chat/<agent>__<session>.jsonl`
+    /// (falls back to nested `chat/<agent>/<session>.jsonl` only if flat file does not exist).
+    pub fn read_chat_history_tail(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        limit: usize,
+        before_seq: Option<u64>,
+        since_seq: Option<u64>,
+        max_tail_bytes: u64,
+    ) -> StoreResult<ChatHistoryTailPage> {
+        let primary = self.chat_history_path(agent_key, session_id)?;
+        let path = if primary.is_file() {
+            primary
+        } else {
+            let nested = self.legacy_nested_chat_history_path(agent_key, session_id)?;
+            if nested.is_file() { nested } else { primary }
+        };
+        if !path.is_file() {
+            return Ok(ChatHistoryTailPage::default());
+        }
+        let (tail_text, _total_bytes, byte_truncated) = read_tail_string(&path, max_tail_bytes)?;
+        let mut envelopes = Vec::new();
+        for (idx, raw) in tail_text.lines().enumerate() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if let Some(env) = normalize_chat_line_to_envelope(val, (idx + 1) as u64) {
+                    envelopes.push(env);
+                }
+            }
+        }
+        let latest_seq = envelopes
+            .iter()
+            .filter_map(|e| e.get("seq").and_then(Value::as_u64))
+            .max()
+            .unwrap_or(0);
+        let lim = limit.clamp(1, 200);
+        let mut incremental = false;
+        let selected: Vec<Value> = if let Some(before) = before_seq {
+            let mut filtered: Vec<Value> = envelopes
+                .into_iter()
+                .filter(|e| e.get("seq").and_then(Value::as_u64).unwrap_or(0) < before)
+                .collect();
+            let start = filtered.len().saturating_sub(lim);
+            filtered.split_off(start)
+        } else if let Some(since) = since_seq.filter(|s| *s > 0 && *s <= latest_seq) {
+            incremental = true;
+            envelopes
+                .into_iter()
+                .filter(|e| e.get("seq").and_then(Value::as_u64).unwrap_or(0) > since)
+                .collect()
+        } else {
+            let start = envelopes.len().saturating_sub(lim);
+            envelopes.split_off(start)
+        };
+        let oldest_seq = selected
+            .first()
+            .and_then(|e| e.get("seq").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let has_more_before = !incremental && (byte_truncated || oldest_seq > 1);
+        Ok(ChatHistoryTailPage {
+            messages: selected,
+            oldest_seq,
+            latest_seq,
+            has_more_before,
+            incremental,
+        })
+    }
+
+    /// List chat sessions for `agent_key`, merging `chat-sessions.json` with existing
+    /// `chat/<agent>.jsonl` and `chat/<agent>__*.jsonl` files on disk.
+    pub fn list_chat_sessions_for_agent(&self, agent_key: &str) -> Vec<Value> {
+        let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
+        if let Ok(ledger) = self.load_chat_sessions() {
+            for (sid, rec) in ledger.sessions {
+                if rec.agent_key == agent_key {
+                    if let Ok(v) = serde_json::to_value(rec) {
+                        by_id.insert(sid, v);
+                    }
+                }
+            }
+        }
+        if let Ok(agent_clean) = sanitize_path_key(agent_key) {
+            let main_name = format!("{agent_clean}.jsonl");
+            let prefix = format!("{agent_clean}__");
+            if let Ok(entries) = fs::read_dir(self.chat_dir()) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if fname == main_name {
+                        by_id.entry("main".to_string()).or_insert_with(|| {
+                            json!({
+                                "sessionId": "main",
+                                "agentKey": agent_key,
+                                "title": "主会话",
+                                "isMain": true,
+                                "archived": false,
+                            })
+                        });
+                    } else if let Some(rest) = fname.strip_prefix(&prefix) {
+                        if let Some(sid) = rest.strip_suffix(".jsonl").filter(|s| !s.is_empty()) {
+                            by_id.entry(sid.to_string()).or_insert_with(|| {
+                                json!({
+                                    "sessionId": sid,
+                                    "agentKey": agent_key,
+                                    "title": sid,
+                                    "isMain": false,
+                                    "archived": false,
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        by_id.into_values().collect()
+    }
+
     pub fn read_chat_history(&self, agent_key: &str, session_id: &str) -> StoreResult<JsonlReplay<ModelMessage>> {
         self.read_jsonl_records(&self.chat_history_path(agent_key, session_id)?)
     }
@@ -446,6 +669,69 @@ mod tests {
         // Verify JSONL roundtrip succeeds cleanly.
         let parsed: WorkspaceRecord = serde_json::from_str(&encoded).expect("roundtrip");
         assert_eq!(parsed.name, "Alpha Workspace");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn legacy_flat_chat_tail_read_and_session_discovery_handle_large_files() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "chat-tail-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(root.join("chat")).expect("mkdir chat");
+        let store = JsonlStore::new(&root);
+        let main_path = store.chat_history_path("proj-4c3a9f85:tech_master", "main").expect("main path");
+        assert_eq!(main_path, root.join("chat").join("proj-4c3a9f85_tech_master.jsonl"));
+        let sub_path = store.chat_history_path("proj-4c3a9f85:tech_master", "sess-abc").expect("sub path");
+        assert_eq!(sub_path, root.join("chat").join("proj-4c3a9f85_tech_master__sess-abc.jsonl"));
+
+        // Write > 2 MB synthetic legacy chat.message WAL log.
+        let pad = "x".repeat(4096);
+        let mut buf = String::new();
+        for seq in 1..=600u64 {
+            buf.push_str(&format!(
+                "{{\"seq\":{seq},\"ts\":\"2027-01-01T00:00:00Z\",\"kind\":\"chat.message\",\"data\":{{\"role\":\"assistant\",\"content\":\"msg-{seq}-{pad}\"}}}}\n"
+            ));
+        }
+        fs::write(&main_path, &buf).expect("write >2MB chat");
+        assert!(fs::metadata(&main_path).expect("meta").len() > 2 * 1024 * 1024);
+
+        let page = store
+            .read_chat_history_tail("proj-4c3a9f85:tech_master", "main", 5, None, None, 512 * 1024)
+            .expect("tail read");
+        assert_eq!(page.messages.len(), 5);
+        assert_eq!(page.latest_seq, 600);
+        assert!(page.has_more_before);
+        assert!(!page.incremental);
+        assert_eq!(page.messages[4]["seq"], 600);
+
+        let inc = store
+            .read_chat_history_tail("proj-4c3a9f85:tech_master", "main", 20, None, Some(598), 512 * 1024)
+            .expect("incremental read");
+        assert!(inc.incremental);
+        assert_eq!(inc.messages.len(), 2);
+        assert_eq!(inc.messages[0]["seq"], 599);
+
+        // Append via envelope helper assigns seq 601 cleanly.
+        let appended = store
+            .append_chat_message_envelope("proj-4c3a9f85:tech_master", "main", "user", "hi vivo", Some("task-1"))
+            .expect("append envelope");
+        assert_eq!(appended["seq"], 601);
+
+        // Session discovery includes both main and __sess-abc.
+        fs::write(
+            &sub_path,
+            "{\"seq\":1,\"ts\":\"2027-01-01T00:00:00Z\",\"kind\":\"chat.message\",\"data\":{\"role\":\"user\",\"content\":\"sub\"}}\n",
+        )
+        .expect("write sub session");
+        let sessions = store.list_chat_sessions_for_agent("proj-4c3a9f85:tech_master");
+        let sids: Vec<&str> = sessions
+            .iter()
+            .filter_map(|s| s.get("sessionId").and_then(Value::as_str))
+            .collect();
+        assert!(sids.contains(&"main"), "missing main in {sids:?}");
+        assert!(sids.contains(&"sess-abc"), "missing sess-abc in {sids:?}");
         fs::remove_dir_all(&root).expect("cleanup");
     }
 }

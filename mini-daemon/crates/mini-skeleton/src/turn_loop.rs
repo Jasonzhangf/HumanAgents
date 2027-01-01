@@ -7,7 +7,7 @@
 
 use crate::dag_executor::{ProviderMode, TurnExecError};
 use crate::runtime::MiniRuntime;
-use crate::scheduler::TaskSignal;
+use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use mini_config::{
@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
 
 /// Input payload for executing a full multi-turn reasoning run.
@@ -34,6 +35,8 @@ pub struct MultiTurnRequest {
     pub task_id: String,
     #[serde(default = "default_agent")]
     pub agent_key: String,
+    #[serde(default = "default_session")]
+    pub session_id: String,
     #[serde(default = "default_role")]
     pub role: String,
     #[serde(default)]
@@ -51,16 +54,119 @@ pub struct MultiTurnRequest {
     pub context_window_tokens: Option<usize>,
     #[serde(default)]
     pub scripted_steps: Vec<Value>,
+    #[serde(default)]
+    pub record_user_chat: bool,
 }
 
 fn default_agent() -> String {
     "global:ceo".to_string()
+}
+fn default_session() -> String {
+    "main".to_string()
 }
 fn default_role() -> String {
     "explicit".to_string()
 }
 fn default_max_steps() -> usize {
     12
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let mut chars = raw.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+fn build_resumed_tail_recap(rt: &MiniRuntime, task_id: &str) -> Option<String> {
+    let (entries, _, _) = rt.store.read_journal_tail(task_id, 16, 48 * 1024).ok()?;
+    let mut lines = Vec::new();
+    for e in entries {
+        match e.kind.as_str() {
+            "checkpoint" => {
+                if let Some(s) = e.data.get("summary").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    lines.push(format!("[checkpoint] {}", truncate_chars(s, 800)));
+                }
+            }
+            "model.text" => {
+                if let Some(s) = e.data.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    lines.push(format!("[assistant] {}", truncate_chars(s, 400)));
+                }
+            }
+            "tool.call" => {
+                if let Some(name) = e.data.get("name").and_then(Value::as_str) {
+                    lines.push(format!("[tool.call] {name}"));
+                }
+            }
+            "tool.result" => {
+                let name = e.data.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let ok = e.data.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                let out = e
+                    .data
+                    .get("output")
+                    .and_then(|v| v.as_str().map(str::to_string).or_else(|| Some(v.to_string())))
+                    .unwrap_or_default();
+                lines.push(format!("[tool.result {name} ok={ok}] {}", truncate_chars(&out, 400)));
+            }
+            _ => {}
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join("\n");
+    Some(truncate_chars(&joined, 6000))
+}
+
+fn append_journal_kv(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String, Value>) {
+    if let Err(err) = rt.store.append_journal_entry(task_id, kind, data) {
+        log_warn(&format!("append journal {kind} for {task_id}"), err);
+    }
+}
+
+fn update_task_live_progress(
+    rt: &MiniRuntime,
+    task_id: &str,
+    scope: &EventScope,
+    step: usize,
+    tool_calls: usize,
+    note: Option<&str>,
+) {
+    let mut updated_opt = None;
+    if let Some(mut task) = rt.store.snapshot().tasks.get(task_id).cloned() {
+        task.updated_at = now_rfc3339();
+        task.turn_count = task.turn_count.max((step + 1) as u64);
+        task.extra.insert(
+            "liveStats".to_string(),
+            json!({ "step": step + 1, "toolCalls": tool_calls }),
+        );
+        if let Some(n) = note.filter(|s| !s.is_empty()) {
+            task.extra
+                .insert("progressNote".to_string(), Value::String(truncate_chars(n, 240)));
+        }
+        updated_opt = Some(task.clone());
+        rt.store.update_task_in_memory(task);
+    }
+    if let Some(t) = updated_opt {
+        let ver = rt.bump_tasks_version();
+        if let Err(err) = rt.sse.publish(
+            "task.updated",
+            scope.clone(),
+            &json!({
+                "taskId": t.task_id,
+                "status": t.status,
+                "stage": t.stage,
+                "ownerEpoch": t.owner_epoch,
+                "turnCount": t.turn_count,
+                "tasksVersion": ver,
+            }),
+        ) {
+            log_warn("publish step task.updated", err);
+        }
+    }
 }
 
 /// Completed multi-turn execution receipt.
@@ -87,27 +193,39 @@ pub async fn run_multi_turn_agent(
     rt: Arc<MiniRuntime>,
     req: MultiTurnRequest,
 ) -> Result<MultiTurnOutcome, TurnExecError> {
+    run_multi_turn_agent_with_permits(rt, req, None).await
+}
+
+/// Variant accepting pre-acquired `(project -> global)` permits and active watch receiver
+/// from `queue_pump`, guaranteeing zero zombie-`Running` tasks and RAII cleanup on every exit.
+pub async fn run_multi_turn_agent_with_permits(
+    rt: Arc<MiniRuntime>,
+    req: MultiTurnRequest,
+    pre_acquired: Option<(SlotPermits, watch::Receiver<TaskSignal>)>,
+) -> Result<MultiTurnOutcome, TurnExecError> {
     let pinned = rt.declarative.snapshot();
-    let global_permit = rt
-        .scheduler
-        .global_semaphore()
-        .acquire_owned()
-        .await
-        .map_err(|e| TurnExecError {
-            code: "SCHEDULER_CLOSED",
-            plugin_id: None,
-            message: e.to_string(),
-        })?;
     let project_key = req.project_id.as_deref().unwrap_or("global");
-    let proj_sem = rt.scheduler.project_semaphore(project_key);
-    let _proj_permit = proj_sem.acquire_owned().await.map_err(|e| TurnExecError {
-        code: "SCHEDULER_CLOSED",
-        plugin_id: None,
-        message: e.to_string(),
-    })?;
-    let mut sig_rx =
-        rt.scheduler
-            .register_active(&req.task_id, req.project_id.clone(), req.agent_key.clone());
+    let (permits, mut sig_rx) = match pre_acquired {
+        Some(pair) => pair,
+        None => {
+            let p = rt
+                .scheduler
+                .acquire_slot(project_key)
+                .await
+                .map_err(|e| TurnExecError {
+                    code: "SCHEDULER_CLOSED",
+                    plugin_id: None,
+                    message: e,
+                })?;
+            let rx = rt.scheduler.register_active(
+                &req.task_id,
+                req.project_id.clone(),
+                req.agent_key.clone(),
+            );
+            (p, rx)
+        }
+    };
+    let active_guard = ActiveTaskGuard::new(Arc::clone(&rt.scheduler), req.task_id.clone(), permits);
 
     let ws_root = req
         .workspace_root
@@ -138,6 +256,15 @@ pub async fn run_multi_turn_agent(
         .map(|r| r.allowed_tools.clone())
         .unwrap_or_default();
 
+    let user_prompt = if !req.record_user_chat && req.scripted_steps.is_empty() {
+        match build_resumed_tail_recap(&rt, &req.task_id) {
+            Some(recap) => format!("{}\n\n[Prior Progress Recap]\n{}", req.message, recap),
+            None => req.message.clone(),
+        }
+    } else {
+        req.message.clone()
+    };
+
     let mut messages = vec![
         ModelMessage {
             role: MessageRole::System,
@@ -149,15 +276,23 @@ pub async fn run_multi_turn_agent(
         },
         ModelMessage {
             role: MessageRole::User,
-            content: req.message.clone(),
+            content: user_prompt,
             images: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
             extra: BTreeMap::new(),
         },
     ];
-    if let Err(err) = rt.store.append_chat_message(&req.agent_key, &req.task_id, &messages[1]) {
-        log_warn("append user chat message", err);
+    if req.record_user_chat {
+        if let Err(err) = rt.store.append_chat_message_envelope(
+            &req.agent_key,
+            &req.session_id,
+            "user",
+            &req.message,
+            Some(&req.task_id),
+        ) {
+            log_warn("append user chat message", err);
+        }
     }
 
     let mut final_reply = String::new();
@@ -242,11 +377,46 @@ pub async fn run_multi_turn_agent(
         }
 
         steps_executed += 1;
-        let (reply_text, tool_calls, used_backend) =
+        let (reply_text, reasoning_text, tool_calls, used_backend) =
             invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope).await?;
         backend_used = used_backend;
 
+        if !reasoning_text.is_empty() {
+            append_journal_kv(
+                &rt,
+                &req.task_id,
+                "model.reasoning",
+                BTreeMap::from([("text".to_string(), json!(reasoning_text))]),
+            );
+            if let Err(err) = rt.sse.publish(
+                "model.text",
+                scope.clone(),
+                &json!({
+                    "taskId": req.task_id,
+                    "data": { "taskId": req.task_id, "reasoningDelta": reasoning_text },
+                }),
+            ) {
+                log_warn("publish model.text reasoningDelta", err);
+            }
+        }
+
         if !reply_text.is_empty() {
+            append_journal_kv(
+                &rt,
+                &req.task_id,
+                "model.text",
+                BTreeMap::from([("text".to_string(), json!(reply_text))]),
+            );
+            if let Err(err) = rt.sse.publish(
+                "model.text",
+                scope.clone(),
+                &json!({
+                    "taskId": req.task_id,
+                    "data": { "taskId": req.task_id, "textDelta": reply_text },
+                }),
+            ) {
+                log_warn("publish model.text textDelta", err);
+            }
             if let Err(err) = rt.sse.publish(
                 "assistant.delta",
                 scope.clone(),
@@ -258,21 +428,30 @@ pub async fn run_multi_turn_agent(
         }
 
         if tool_calls.is_empty() {
-            let asst = ModelMessage {
-                role: MessageRole::Assistant,
-                content: final_reply.clone(),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                extra: BTreeMap::new(),
-            };
-            if let Err(err) = rt.store.append_chat_message(&req.agent_key, &req.task_id, &asst) {
-                log_warn("append final assistant chat message", err);
+            if !final_reply.is_empty() {
+                if let Err(err) = rt.store.append_chat_message_envelope(
+                    &req.agent_key,
+                    &req.session_id,
+                    "assistant",
+                    &final_reply,
+                    Some(&req.task_id),
+                ) {
+                    log_warn("append final assistant chat message", err);
+                }
             }
+            update_task_live_progress(
+                &rt,
+                &req.task_id,
+                &scope,
+                step,
+                tool_calls_executed,
+                if final_reply.is_empty() { None } else { Some(&final_reply) },
+            );
             break;
         }
 
         let mut ended_turn = false;
+        let mut last_tool_note: Option<String> = None;
         // Record assistant tool_calls turn so OpenAI/Anthropic history and plugin-http-llm
         // `scriptedSteps` assistant-count indexing stay strictly synchronized.
         messages.push(ModelMessage {
@@ -311,6 +490,23 @@ pub async fn run_multi_turn_agent(
                 continue;
             }
 
+            append_journal_kv(
+                &rt,
+                &req.task_id,
+                "tool.call",
+                BTreeMap::from([
+                    ("callId".to_string(), json!(tc.id)),
+                    ("name".to_string(), json!(tc.name)),
+                    ("arguments".to_string(), tc.arguments.clone()),
+                ]),
+            );
+            if let Err(err) = rt.sse.publish(
+                "tool.call",
+                scope.clone(),
+                &json!({ "taskId": req.task_id, "callId": tc.id, "name": tc.name }),
+            ) {
+                log_warn("publish tool.call", err);
+            }
             if let Err(err) = rt.sse.publish(
                 "tool.started",
                 scope.clone(),
@@ -319,8 +515,25 @@ pub async fn run_multi_turn_agent(
                 log_warn("publish tool.started", err);
             }
 
+            let started = std::time::Instant::now();
             let res = execute_tool_v2(&tc.name, &tc.arguments, &ctx).await;
+            let dur_ms = started.elapsed().as_millis() as u64;
             tool_calls_executed += 1;
+            last_tool_note = Some(format!("{} ({})", tc.name, if res.ok { "ok" } else { "err" }));
+
+            let output_preview = truncate_chars(&res.output.to_string(), 4096);
+            append_journal_kv(
+                &rt,
+                &req.task_id,
+                "tool.result",
+                BTreeMap::from([
+                    ("callId".to_string(), json!(tc.id)),
+                    ("name".to_string(), json!(tc.name)),
+                    ("ok".to_string(), json!(res.ok)),
+                    ("output".to_string(), json!(output_preview)),
+                    ("durationMs".to_string(), json!(dur_ms)),
+                ]),
+            );
 
             let ts = now_rfc3339();
             if let Err(err) = rt.store.record_tool_idempotency(&ToolIdempotencyRecord {
@@ -336,9 +549,16 @@ pub async fn run_multi_turn_agent(
                 log_warn("record tool idempotency", err);
             }
             if let Err(err) = rt.sse.publish(
+                "tool.result",
+                scope.clone(),
+                &json!({ "taskId": req.task_id, "callId": tc.id, "name": tc.name, "ok": res.ok, "durationMs": dur_ms }),
+            ) {
+                log_warn("publish tool.result", err);
+            }
+            if let Err(err) = rt.sse.publish(
                 "tool.completed",
                 scope.clone(),
-                &json!({ "taskId": req.task_id, "toolCallId": tc.id, "tool": tc.name, "ok": res.ok }),
+                &json!({ "taskId": req.task_id, "toolCallId": tc.id, "tool": tc.name, "ok": res.ok, "durationMs": dur_ms }),
             ) {
                 log_warn("publish tool.completed", err);
             }
@@ -358,13 +578,20 @@ pub async fn run_multi_turn_agent(
                 extra: BTreeMap::new(),
             });
         }
+        update_task_live_progress(
+            &rt,
+            &req.task_id,
+            &scope,
+            step,
+            tool_calls_executed,
+            last_tool_note.as_deref().or(if reply_text.is_empty() { None } else { Some(&reply_text) }),
+        );
         if ended_turn {
             break;
         }
     }
 
-    rt.scheduler.unregister_active(&req.task_id);
-    drop(global_permit);
+    drop(active_guard);
 
     // Wire `ScopedBoardRouteChip` completion auto-mention routing when task exists in store.
     if !stopped && !awaiting_human {
@@ -500,7 +727,7 @@ async fn invoke_backend_step(
     system_prefix: &str,
     step: usize,
     scope: &EventScope,
-) -> Result<(String, Vec<ModelToolCall>, String), TurnExecError> {
+) -> Result<(String, String, Vec<ModelToolCall>, String), TurnExecError> {
     let mut preferred = vec![pinned.bundle.reasoning_dag.default_backend_plugin.clone()];
     for fb in &pinned.bundle.reasoning_dag.fallback_backend_plugins {
         if !preferred.contains(fb) {
@@ -623,10 +850,18 @@ async fn invoke_backend_step(
                     .cloned()
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
+                let mut reasoning_acc = val
+                    .get("reasoning")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 if let Some(events) = val.get("events").and_then(Value::as_array) {
                     for ev in events {
                         let ev_type = ev.get("type").and_then(Value::as_str);
                         if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
+                            if let Some(d) = ev.get("delta").and_then(Value::as_str) {
+                                reasoning_acc.push_str(d);
+                            }
                             if let Err(err) = rt.sse.publish(
                                 "reasoning.delta",
                                 scope.clone(),
@@ -637,7 +872,7 @@ async fn invoke_backend_step(
                         }
                     }
                 }
-                return Ok((text, calls, pid));
+                return Ok((text, reasoning_acc, calls, pid));
             }
             Err(err) if rt.config.provider_mode == ProviderMode::FakeEcho => {
                 log_warn("plugin backend error, using fake echo fallback", err);
@@ -660,10 +895,11 @@ async fn invoke_backend_step(
                 .cloned()
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
-            return Ok((text, calls, "kernel-echo".to_string()));
+            return Ok((text, String::new(), calls, "kernel-echo".to_string()));
         }
         return Ok((
             format!("[echo rev={} step={}] {}", pinned.revision, step, req.message),
+            String::new(),
             Vec::new(),
             "kernel-echo".to_string(),
         ));

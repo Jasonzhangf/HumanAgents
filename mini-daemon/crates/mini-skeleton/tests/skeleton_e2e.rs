@@ -704,6 +704,7 @@ async fn wave2_multi_turn_tools_idempotency_and_deferred_domains() {
         .run_multi_turn(mini_skeleton::MultiTurnRequest {
             task_id: "mt-1".to_string(),
             agent_key: "global:ceo".to_string(),
+            session_id: "main".to_string(),
             role: "explicit".to_string(),
             project_id: Some("demo".to_string()),
             message: "create note and finish".to_string(),
@@ -735,6 +736,7 @@ async fn wave2_multi_turn_tools_idempotency_and_deferred_domains() {
                     ]
                 }),
             ],
+            record_user_chat: true,
         })
         .await
         .expect("multi turn ok");
@@ -744,6 +746,19 @@ async fn wave2_multi_turn_tools_idempotency_and_deferred_domains() {
         fs::read_to_string(tmp.path().join("hello.txt")).expect("read hello.txt"),
         "wave2-ok"
     );
+    // Live journal entries must be persisted for ha-ui executing cards.
+    let (mt_entries, _, _) = rt.store.read_journal_tail("mt-1", 40, 256 * 1024).expect("read mt-1 journal");
+    let kinds: Vec<&str> = mt_entries.iter().map(|e| e.kind.as_str()).collect();
+    assert!(kinds.contains(&"model.text"), "missing model.text in {kinds:?}");
+    assert!(kinds.contains(&"tool.call"), "missing tool.call in {kinds:?}");
+    assert!(kinds.contains(&"tool.result"), "missing tool.result in {kinds:?}");
+    // Chat history must be written to flat legacy `chat/global_ceo.jsonl`, not task_id file.
+    let chat_page = rt
+        .store
+        .read_chat_history_tail("global:ceo", "main", 20, None, None, 512 * 1024)
+        .expect("read chat");
+    assert!(!chat_page.messages.is_empty(), "expected user message in chat/global_ceo.jsonl");
+    assert!(!tmp.path().join("chat").join("global_ceo").join("mt-1.jsonl").exists());
 
     // 2. Unified Scoped Board & Non-Blocking Ticket E2E
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");

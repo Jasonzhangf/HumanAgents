@@ -350,11 +350,22 @@ impl JsonlStore {
             next.memory.insert(rec.id.clone(), rec);
         }
 
-        let workspaces = self.read_jsonl_records::<WorkspaceRecord>(&self.workspaces_path())?;
-        next.skipped_truncated_tails += usize::from(workspaces.skipped_truncated_tail);
-        next.corrupt_lines_count += workspaces.corrupt_lines.len();
-        for rec in workspaces.records {
-            next.workspaces.insert(rec.project_id.clone(), rec);
+        let workspaces_has_json = next
+            .workspaces_registry
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if workspaces_has_json {
+            for rec in self.load_workspaces_json()? {
+                next.workspaces.insert(rec.project_id.clone(), rec);
+            }
+        } else {
+            let workspaces = self.read_jsonl_records::<WorkspaceRecord>(&self.workspaces_path())?;
+            next.skipped_truncated_tails += usize::from(workspaces.skipped_truncated_tail);
+            next.corrupt_lines_count += workspaces.corrupt_lines.len();
+            for rec in workspaces.records {
+                next.workspaces.insert(rec.project_id.clone(), rec);
+            }
         }
         Ok(())
     }

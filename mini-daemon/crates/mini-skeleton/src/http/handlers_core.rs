@@ -232,21 +232,62 @@ pub async fn create_task(
 pub async fn get_task(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<BTreeMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
-    if let Some(task) = rt.store.snapshot().tasks.get(&id).cloned() {
-        return (StatusCode::OK, Json(json!({ "ok": true, "task": task })));
-    }
-    // Lazy on-demand read from `journal.jsonl` when cold hydration has not reached this task yet.
-    if let Ok(Some(task)) = rt
+    let task = match rt.store.snapshot().tasks.get(&id).cloned() {
+        Some(t) => Some(t),
+        None => rt
+            .store
+            .rebuild_task_snapshot_from_journal(&id, crate::projection::fold_legacy_journal_entry)
+            .ok()
+            .flatten()
+            .map(|t| {
+                rt.store.merge_cold_tasks_in_memory(vec![t.clone()]);
+                t
+            }),
+    };
+    let Some(task) = task else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("task `{id}` not found") })),
+        );
+    };
+    let journal_limit = q
+        .get("journalLimit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(40)
+        .clamp(1, 200);
+    let journal_since = q
+        .get("journalSinceSeq")
+        .and_then(|s| s.parse::<u64>().ok());
+    let (raw_entries, total_bytes, truncated) = rt
         .store
-        .rebuild_task_snapshot_from_journal(&id, crate::projection::fold_legacy_journal_entry)
-    {
-        rt.store.merge_cold_tasks_in_memory(vec![task.clone()]);
-        return (StatusCode::OK, Json(json!({ "ok": true, "task": task })));
+        .read_journal_tail(&id, journal_limit, 512 * 1024)
+        .unwrap_or_default();
+    let journal_latest_seq = raw_entries.iter().map(|e| e.seq).max().unwrap_or(0);
+    let entries: Vec<_> = match journal_since {
+        Some(since) => raw_entries.into_iter().filter(|e| e.seq > since).collect(),
+        None => raw_entries,
+    };
+    // Merge projected `ha-ui` fields with raw snapshot fields so unknown `extra` fields
+    // (`nestedFuture`, `pendingAsk`, `lastError`, etc.) are never dropped.
+    let mut task_val = crate::projection::project_task_for_ui(&task);
+    if let (Some(dst), Ok(Value::Object(raw_map))) = (task_val.as_object_mut(), serde_json::to_value(&task)) {
+        for (k, v) in raw_map {
+            dst.entry(k).or_insert(v);
+        }
     }
     (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "ok": false, "error": format!("task `{id}` not found") })),
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "task": task_val,
+            "journal": entries,
+            "journalIncremental": journal_since.is_some(),
+            "journalLatestSeq": journal_latest_seq,
+            "journalTotalBytes": total_bytes,
+            "journalTruncated": truncated,
+        })),
     )
 }
 
@@ -353,6 +394,7 @@ pub async fn post_chat(
         let req = MultiTurnRequest {
             task_id,
             agent_key: body.get("agentKey").and_then(Value::as_str).unwrap_or("global:ceo").to_string(),
+            session_id: body.get("sessionId").and_then(Value::as_str).unwrap_or("main").to_string(),
             role,
             project_id: body.get("projectId").and_then(Value::as_str).map(ToOwned::to_owned),
             message,
@@ -362,6 +404,7 @@ pub async fn post_chat(
             estimated_context_tokens: body.get("estimatedContextTokens").and_then(Value::as_u64).map(|n| n as usize),
             context_window_tokens: body.get("contextWindowTokens").and_then(Value::as_u64).map(|n| n as usize),
             scripted_steps,
+            record_user_chat: true,
         };
         return match rt.run_multi_turn(req).await {
             Ok(outcome) => (StatusCode::OK, Json(json!(outcome))),
@@ -395,14 +438,97 @@ pub async fn chat_history(
     State(rt): State<Arc<MiniRuntime>>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
-    let agent_key = q.get("agentKey").map(String::as_str).unwrap_or("global:ceo");
-    let session_id = q.get("sessionId").map(String::as_str).unwrap_or("main");
-    let messages = rt
+    let agent_key = q
+        .get("agentKey")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("global:ceo");
+    let session_id = q
+        .get("sessionId")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("main");
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(60)
+        .clamp(1, 200);
+    let before_seq = q.get("beforeSeq").and_then(|s| s.parse::<u64>().ok());
+    let since_seq = q.get("sinceSeq").and_then(|s| s.parse::<u64>().ok());
+    let active_only = q
+        .get("activeTasksOnly")
+        .map(|s| s == "true" || s == "1")
+        .unwrap_or(false);
+    let include_tasks = q
+        .get("includeTasks")
+        .map(|s| s == "true" || s == "1")
+        .unwrap_or(before_seq.is_none());
+    let task_limit = q
+        .get("taskLimit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(12)
+        .clamp(1, 100);
+
+    let page = rt
         .store
-        .read_chat_history(agent_key, session_id)
-        .map(|r| r.records)
+        .read_chat_history_tail(agent_key, session_id, limit, before_seq, since_seq, 512 * 1024)
         .unwrap_or_default();
-    Json(json!({ "ok": true, "agentKey": agent_key, "sessionId": session_id, "messages": messages }))
+    let sessions = rt.store.list_chat_sessions_for_agent(agent_key);
+    let current_session = sessions
+        .iter()
+        .find(|s| s.get("sessionId").and_then(Value::as_str) == Some(session_id))
+        .cloned();
+    let tasks: Vec<Value> = if include_tasks {
+        let mut list: Vec<_> = rt
+            .store
+            .snapshot()
+            .tasks
+            .values()
+            .filter(|t| {
+                if crate::projection::is_task_archived(t) {
+                    return false;
+                }
+                let owner_match = t.current_owner == agent_key
+                    || t.extra
+                        .get("agentKey")
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| k == agent_key);
+                if !owner_match {
+                    return false;
+                }
+                if active_only {
+                    matches!(
+                        t.status,
+                        TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::ReadyForReview
+                    )
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        list.into_iter()
+            .take(task_limit)
+            .map(|t| crate::projection::project_task_for_ui(&t))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    Json(json!({
+        "ok": true,
+        "agentKey": agent_key,
+        "sessionId": session_id,
+        "messages": page.messages,
+        "sessions": sessions,
+        "currentSession": current_session,
+        "latestSeq": page.latest_seq,
+        "oldestSeq": page.oldest_seq,
+        "hasMoreBefore": page.has_more_before,
+        "incremental": page.incremental,
+        "tasks": tasks,
+    }))
 }
 
 pub async fn chat_sessions_search(
@@ -467,27 +593,38 @@ pub async fn list_providers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     let plugins = rt.plugins.list_plugins_json();
     let cfg = rt.kernel_config.load();
     // Redact raw API keys before returning provider configuration over HTTP.
+    // Emit legacy-compatible `pool` & `providers` arrays alongside `providerPool` map.
     let mut sanitized_pool = serde_json::Map::new();
+    let mut pool_vec = Vec::with_capacity(cfg.provider_pool.len());
     for (id, entry) in &cfg.provider_pool {
-        let has_key = entry.api_key.as_deref().is_some_and(|s| !s.is_empty());
+        let has_key = entry.api_key.as_deref().is_some_and(|s| !s.trim().is_empty());
         let mut safe_entry = entry.clone();
         safe_entry.api_key = None;
         if let Ok(mut val) = serde_json::to_value(&safe_entry) {
             if let Some(obj) = val.as_object_mut() {
+                obj.insert("hasApiKey".to_string(), json!(has_key));
                 obj.insert("apiKeyConfigured".to_string(), json!(has_key));
             }
+            pool_vec.push(val.clone());
             sanitized_pool.insert(id.clone(), val);
         }
     }
     Json(json!({
         "ok": true,
         "providerMode": rt.config.provider_mode,
+        "pool": pool_vec,
+        "providers": pool_vec,
+        "providerPool": sanitized_pool,
+        "defaultProvider": cfg.default_provider_id,
         "defaultProviderId": cfg.default_provider_id,
+        "defaultModel": cfg.default_model_id,
         "defaultModelId": cfg.default_model_id,
+        "defaultFallbackProvider": cfg.default_fallback_provider_id,
         "defaultFallbackProviderId": cfg.default_fallback_provider_id,
+        "defaultFallbackModel": cfg.default_fallback_model_id,
         "defaultFallbackModelId": cfg.default_fallback_model_id,
         "subagentDefaults": cfg.subagent_defaults,
-        "providerPool": sanitized_pool,
+        "projectOverrides": cfg.project_provider_overrides,
         "plugins": plugins.get("sidecars").cloned().unwrap_or_else(|| json!([])),
     }))
 }
@@ -609,5 +746,112 @@ pub async fn acp_handler(
                 (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "ok": false, "error": err.code, "message": err.message })))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dag_executor::ProviderMode;
+    use crate::runtime::MiniRuntimeConfig;
+
+    #[tokio::test]
+    async fn list_providers_emits_legacy_array_contract_without_raw_api_keys() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "prov-wire-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(
+            root.join("config.toml"),
+            r#"
+[provider]
+defaultProvider = "rcc-responses"
+defaultModel = "auto"
+
+[providers.rcc-responses]
+kind = "http"
+protocol = "responses"
+baseUrl = "http://127.0.0.1:4444"
+apiKey = "sk-secret-do-not-leak"
+model = "auto"
+enabled = true
+
+[projects.proj-x.subagents.worker]
+provider = "rcc-responses"
+model = "auto"
+"#,
+        )
+        .expect("write config.toml");
+        let cfg = MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        };
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+        let Json(body) = list_providers(State(Arc::clone(&rt))).await;
+        assert_eq!(body["defaultProvider"], "rcc-responses");
+        assert_eq!(body["defaultModel"], "auto");
+        let pool = body["pool"].as_array().expect("pool must be array");
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool[0]["id"], "rcc-responses");
+        assert_eq!(pool[0]["hasApiKey"], true);
+        assert!(pool[0].get("apiKey").is_none(), "raw apiKey leaked");
+        assert_eq!(body["providers"].as_array().expect("providers array").len(), 1);
+        assert!(body["projectOverrides"]["proj-x"].is_object());
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn get_task_returns_projected_fields_and_journal_tail_incremental() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "get-task-journal-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let cfg = MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        };
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+        let t = rt
+            .create_task("demo".into(), "run".into(), Some("proj-a".into()), Some("proj-a:explicit".into()))
+            .expect("create task");
+        rt.store
+            .append_journal_entry(&t.task_id, "model.text", BTreeMap::from([("text".into(), json!("step 1"))]))
+            .expect("j1");
+        rt.store
+            .append_journal_entry(&t.task_id, "tool.call", BTreeMap::from([("name".into(), json!("read_file"))]))
+            .expect("j2");
+        let (st, Json(full)) = get_task(State(Arc::clone(&rt)), AxumPath(t.task_id.clone()), Query(BTreeMap::new())).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(full["task"]["boardLane"], "waiting");
+        assert_eq!(full["journalIncremental"], false);
+        let full_arr = full["journal"].as_array().expect("journal array");
+        assert!(full_arr.len() >= 2);
+        let latest_seq = full["journalLatestSeq"].as_u64().expect("latest seq");
+        let first_seq = full_arr[0]["seq"].as_u64().unwrap_or(0);
+
+        let mut inc_q = BTreeMap::new();
+        inc_q.insert("journalSinceSeq".to_string(), first_seq.to_string());
+        let (st2, Json(inc)) = get_task(State(Arc::clone(&rt)), AxumPath(t.task_id.clone()), Query(inc_q)).await;
+        assert_eq!(st2, StatusCode::OK);
+        assert_eq!(inc["journalIncremental"], true);
+        assert_eq!(inc["journalLatestSeq"], latest_seq);
+        assert!(inc["journal"].as_array().expect("inc").iter().all(|e| e["seq"].as_u64().unwrap_or(0) > first_seq));
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

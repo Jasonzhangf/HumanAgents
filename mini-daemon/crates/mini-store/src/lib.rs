@@ -15,6 +15,7 @@ pub use atomic::{
     prune_version_dirs, read_json_optional, read_ptr, read_slot_pins, stage_declarative_version,
     stage_plugin_version, stage_version_dir, validate_safe_rel_path, validate_safe_segment,
 };
+pub use aux_ledgers::ChatHistoryTailPage;
 pub use config_loader::{kernel_config_from_toml_map, load_rcc_config, parse_simple_toml};
 pub use error::{StoreError, StoreResult};
 pub use ledger::{EntityRecord, LeaseState, RuntimeSnapshot};
