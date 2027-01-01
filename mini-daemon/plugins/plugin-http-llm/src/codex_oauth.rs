@@ -297,32 +297,18 @@ pub fn import_local_auth(
     Ok(token.status_view(now))
 }
 
-fn percent_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
 pub async fn refresh_token_http(
     client: &reqwest::Client,
     token_url: &str,
     refresh_token: &str,
 ) -> Result<CodexOAuthToken, String> {
-    let body = format!(
-        "grant_type=refresh_token&refresh_token={}&client_id={}",
-        percent_encode(refresh_token),
-        percent_encode(CODEX_OAUTH_CLIENT_ID)
-    );
     let resp = client
         .post(token_url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(body)
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", CODEX_OAUTH_CLIENT_ID),
+        ])
         .send()
         .await
         .map_err(|e| format!("Codex OAuth refresh network error: {e}"))?;
