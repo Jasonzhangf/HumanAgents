@@ -598,6 +598,7 @@ async fn dispatch_rpc_line_with_flag<S: SidecarService>(
             let timeout_ms = req
                 .params
                 .get("drainTimeoutMs")
+                .or_else(|| req.params.get("timeoutMs"))
                 .and_then(Value::as_u64)
                 .unwrap_or(DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS);
             let delay_ms = req
@@ -901,9 +902,9 @@ mod tests {
             Some(2)
         );
 
-        // Drain rejects subsequent business RPCs
+        // Drain accepts timeoutMs alias and rejects subsequent business RPCs
         let dr = dispatch_rpc_line(
-            r#"{"jsonrpc":"2.0","id":4,"method":"plugin.drain","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"plugin.drain","params":{"timeoutMs":500}}"#,
             &svc,
             &ctx,
         )

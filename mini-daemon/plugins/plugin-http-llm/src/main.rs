@@ -62,13 +62,25 @@ async fn handle_method(
             "pluginVersion": version,
             "rehearsalMode": ctx.rehearsal_mode,
         })),
+        "oauth.start" | "provider.oauth_start" => {
+            let pid = oauth_provider_id(&params);
+            let data_root = resolve_data_root(&params);
+            let view = status_view(&data_root, pid, now_epoch_ms());
+            let mut resp = oauth_status_json(pid, &view);
+            resp["nextAction"] = json!("oauth.import_local");
+            resp["localAuthPath"] = json!("~/.codex/auth.json");
+            resp["guidance"] = json!(
+                "Browser PKCE is not started in headless sidecar mode. Run `codex login` locally and call `oauth.import_local` (or `provider.oauth_import_local`) to import `~/.codex/auth.json`."
+            );
+            Ok(resp)
+        }
         "oauth.status" => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let view = status_view(&data_root, pid, now_epoch_ms());
             Ok(oauth_status_json(pid, &view))
         }
-        "oauth.import_local" => {
+        "oauth.import_local" | "provider.oauth_import_local" => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let local_path = opt_str(&params, "localAuthPath").map(Path::new);
@@ -76,7 +88,7 @@ async fn handle_method(
                 .map_err(RpcServiceError::internal)?;
             Ok(oauth_status_json(pid, &view))
         }
-        "oauth.disconnect" => {
+        "oauth.disconnect" | "provider.oauth_disconnect" => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let removed = remove_token(&data_root, pid).map_err(RpcServiceError::internal)?;
@@ -104,7 +116,7 @@ async fn handle_method(
                 discover_models(&params).await
             }
         }
-        "provider.probe" => {
+        "provider.probe" | "provider.health_probe" => {
             if is_hermetic_mode(&params, ctx) {
                 Ok(json!({ "ok": true, "provider": "echo", "httpStatus": 200, "latencyMs": 0, "mode": "echo" }))
             } else {
@@ -142,10 +154,15 @@ async fn main() -> std::io::Result<()> {
             "provider.list",
             "provider.discover_models",
             "provider.probe",
+            "provider.health_probe",
+            "oauth.start",
             "oauth.status",
             "oauth.import_local",
             "oauth.disconnect",
             "oauth.refresh",
+            "provider.oauth_start",
+            "provider.oauth_import_local",
+            "provider.oauth_disconnect",
             "llm.echo",
         ],
         vec![
@@ -154,10 +171,15 @@ async fn main() -> std::io::Result<()> {
             "provider.list",
             "provider.discover_models",
             "provider.probe",
+            "provider.health_probe",
+            "oauth.start",
             "oauth.status",
             "oauth.import_local",
             "oauth.disconnect",
             "oauth.refresh",
+            "provider.oauth_start",
+            "provider.oauth_import_local",
+            "provider.oauth_disconnect",
         ],
     );
     let version = meta.version.clone();
@@ -565,5 +587,154 @@ mod tests {
             "unexpected error: {err}"
         );
         server.await.expect("server join");
+    }
+
+    #[tokio::test]
+    async fn tool_call_only_sse_and_slow_headers_emit_heartbeats() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 4096];
+            sock.read(&mut buf).await.expect("read req");
+            // Delay initial response headers long enough for header heartbeat to fire.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let headers = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Cache-Control: no-cache\r\n",
+                "Connection: close\r\n\r\n"
+            );
+            sock.write_all(headers.as_bytes()).await.expect("write headers");
+            sock.write_all(b"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"tc_hb\",\"name\":\"fs__op\"}}\n\n")
+                .await
+                .expect("write item added");
+            sock.flush().await.expect("flush item added");
+
+            // Emit only tool-call argument deltas (zero text/reasoning deltas).
+            for part in ["{\\\"op\\\":", "\\\"list\\\"", "}"] {
+                tokio::time::sleep(Duration::from_millis(55)).await;
+                let frame = format!(
+                    "data: {{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{part}\"}}\n\n"
+                );
+                sock.write_all(frame.as_bytes()).await.expect("write arg delta");
+                sock.flush().await.expect("flush arg delta");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            sock.write_all(b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":6,\"output_tokens\":4}}}\n\n")
+                .await
+                .expect("write completed");
+            sock.flush().await.expect("flush completed");
+        });
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let collector = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                seen.push(ev);
+            }
+            seen
+        });
+
+        let params = json!({
+            "provider": "local-tool-hb",
+            "protocol": "openai-responses",
+            "baseUrl": format!("http://{addr}"),
+            "model": "gpt-hb",
+            "timeoutMs": 200,
+            "tools": [{ "name": "fs.op" }],
+            "messages": [{ "role": "user", "content": "list" }],
+        });
+        let res = with_stream_notifier(
+            tx,
+            client::invoke_remote_llm_inner(
+                &params,
+                true,
+                "0.2.15",
+                Duration::from_millis(35),
+                Duration::from_millis(35),
+            ),
+        )
+        .await
+        .expect("tool-call-only stream must succeed under short idle timeout");
+        server.await.expect("server join");
+        let seen = collector.await.expect("collector join");
+
+        let hb_count = seen
+            .iter()
+            .filter(|ev| ev.get("kind").and_then(Value::as_str) == Some("heartbeat"))
+            .count();
+        assert!(
+            hb_count >= 2,
+            "expected heartbeats during slow headers and tool-call-only deltas, got {seen:?}"
+        );
+        assert_eq!(res["toolCalls"][0]["name"].as_str(), Some("fs.op"));
+        assert_eq!(res["toolCalls"][0]["arguments"]["op"].as_str(), Some("list"));
+    }
+
+    #[tokio::test]
+    async fn provider_and_oauth_aliases_route_cleanly() {
+        let tmp = std::path::PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/plugin-http-llm-aliases-{}",
+            std::process::id()
+        ));
+        if tmp.exists() {
+            std::fs::remove_dir_all(&tmp).expect("clean stale tmp");
+        }
+        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let auth_file = tmp.join("auth.json");
+        std::fs::write(
+            &auth_file,
+            json!({
+                "tokens": { "access_token": "tok_alias", "refresh_token": "rt_alias", "account_id": "acct_alias" }
+            })
+            .to_string(),
+        )
+        .expect("write auth");
+
+        let ctx = SidecarCallContext {
+            rehearsal_mode: Some("hermetic".to_string()),
+            drain: Arc::new(DrainController::default()),
+        };
+        let dr = tmp.display().to_string();
+
+        for method in ["oauth.start", "provider.oauth_start"] {
+            let started = handle_method(method, json!({ "providerId": "codex-a", "dataRoot": dr }), &ctx, "0.2.15")
+                .await
+                .expect(method);
+            assert_eq!(started["ok"].as_bool(), Some(true));
+            assert_eq!(started["nextAction"].as_str(), Some("oauth.import_local"));
+            assert!(started["guidance"].as_str().unwrap().contains("codex login"));
+        }
+
+        let probe = handle_method("provider.health_probe", json!({ "provider": "echo" }), &ctx, "0.2.15")
+            .await
+            .expect("provider.health_probe");
+        assert_eq!(probe["ok"].as_bool(), Some(true));
+
+        let imported = handle_method(
+            "provider.oauth_import_local",
+            json!({ "providerId": "codex-a", "dataRoot": dr, "localAuthPath": auth_file.display().to_string() }),
+            &ctx,
+            "0.2.15",
+        )
+        .await
+        .expect("provider.oauth_import_local");
+        assert_eq!(imported["authorized"].as_bool(), Some(true));
+        assert_eq!(imported["accountId"].as_str(), Some("acct_alias"));
+
+        let disconnected = handle_method(
+            "provider.oauth_disconnect",
+            json!({ "providerId": "codex-a", "dataRoot": dr }),
+            &ctx,
+            "0.2.15",
+        )
+        .await
+        .expect("provider.oauth_disconnect");
+        assert_eq!(disconnected["removed"].as_bool(), Some(true));
+        assert_eq!(disconnected["authorized"].as_bool(), Some(false));
+
+        std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
     }
 }

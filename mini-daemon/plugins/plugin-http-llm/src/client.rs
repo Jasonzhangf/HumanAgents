@@ -331,7 +331,56 @@ fn extract_non_stream_usage(body: &Value, protocol: &str) -> Value {
     }
 }
 
+const HEADER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const SSE_CHUNK_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+async fn send_with_heartbeat(
+    fut: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    idle_timeout: Duration,
+    heartbeat_every: Duration,
+    endpoint: &str,
+) -> Result<Result<reqwest::Response, reqwest::Error>, RpcServiceError> {
+    tokio::pin!(fut);
+    let deadline = tokio::time::sleep(idle_timeout);
+    tokio::pin!(deadline);
+    let mut hb = tokio::time::interval(heartbeat_every.max(Duration::from_millis(10)));
+    hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // First tick fires immediately; consume it so heartbeats start after one interval.
+    hb.tick().await;
+    loop {
+        tokio::select! {
+            res = &mut fut => return Ok(res),
+            _ = hb.tick() => {
+                emit_stream_delta(json!({ "kind": "heartbeat" }));
+            }
+            _ = &mut deadline => {
+                return Err(RpcServiceError::internal(format!(
+                    "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
+                    idle_timeout.as_millis()
+                )));
+            }
+        }
+    }
+}
+
 pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> Result<Value, RpcServiceError> {
+    invoke_remote_llm_inner(
+        params,
+        stream,
+        version,
+        HEADER_HEARTBEAT_INTERVAL,
+        SSE_CHUNK_HEARTBEAT_INTERVAL,
+    )
+    .await
+}
+
+pub(crate) async fn invoke_remote_llm_inner(
+    params: &Value,
+    stream: bool,
+    version: &str,
+    header_heartbeat_every: Duration,
+    chunk_heartbeat_every: Duration,
+) -> Result<Value, RpcServiceError> {
     let started = Instant::now();
     let resolved = resolve_provider(params, true)?;
     let is_codex = resolved.protocol == "codex-responses";
@@ -482,36 +531,36 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         b
     };
 
-    let mut resp = match tokio::time::timeout(idle_timeout, build_req().send()).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
+    let mut resp = match send_with_heartbeat(
+        build_req().send(),
+        idle_timeout,
+        header_heartbeat_every,
+        &endpoint,
+    )
+    .await?
+    {
+        Ok(r) => r,
+        Err(e) => {
             let chain = format_error_chain(&e);
             if is_stale_keepalive_error(&chain) {
-                tokio::time::timeout(idle_timeout, build_req().send())
-                    .await
-                    .map_err(|_| {
-                        RpcServiceError::internal(format!(
-                            "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
-                            idle_timeout.as_millis()
-                        ))
-                    })?
-                    .map_err(|e2| {
-                        RpcServiceError::internal(format!(
-                            "HTTP request to {endpoint} failed: {}",
-                            format_error_chain(&e2)
-                        ))
-                    })?
+                send_with_heartbeat(
+                    build_req().send(),
+                    idle_timeout,
+                    header_heartbeat_every,
+                    &endpoint,
+                )
+                .await?
+                .map_err(|e2| {
+                    RpcServiceError::internal(format!(
+                        "HTTP request to {endpoint} failed: {}",
+                        format_error_chain(&e2)
+                    ))
+                })?
             } else {
                 return Err(RpcServiceError::internal(format!(
                     "HTTP request to {endpoint} failed: {chain}"
                 )));
             }
-        }
-        Err(_) => {
-            return Err(RpcServiceError::internal(format!(
-                "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
-                idle_timeout.as_millis()
-            )));
         }
     };
     let status = resp.status();
@@ -530,10 +579,13 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
     if stream {
         let mut state = SseStreamState::new(&resolved.protocol);
         let mut ttft_ms: Option<u64> = None;
+        let last_uds_notify_ms = std::sync::atomic::AtomicU64::new(0);
         let mut on_delta = |ev: Value| {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
             if ttft_ms.is_none() {
-                ttft_ms = Some(started.elapsed().as_millis() as u64);
+                ttft_ms = Some(elapsed_ms);
             }
+            last_uds_notify_ms.store(elapsed_ms, std::sync::atomic::Ordering::Relaxed);
             emit_stream_delta(ev);
         };
         loop {
@@ -561,6 +613,14 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
                 break;
             };
             state.push_bytes(&chunk, &mut on_delta);
+            if !chunk.is_empty() {
+                let now_ms = started.elapsed().as_millis() as u64;
+                let last_ms = last_uds_notify_ms.load(std::sync::atomic::Ordering::Relaxed);
+                if Duration::from_millis(now_ms.saturating_sub(last_ms)) >= chunk_heartbeat_every {
+                    emit_stream_delta(json!({ "kind": "heartbeat" }));
+                    last_uds_notify_ms.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
         }
         let mut parsed = state.finish(&mut on_delta);
         if let Some(err_msg) = parsed
