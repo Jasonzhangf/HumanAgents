@@ -6,7 +6,39 @@ use crate::echo::extract_prompt_text;
 use crate::sse_parser::SseStreamState;
 use plugin_common::{emit_stream_delta, opt_bool, opt_str, RpcServiceError};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// Format an error including its full `.source()` chain so transport/TLS/EOF failures
+/// expose the underlying root cause rather than bare `error sending request for url`.
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if !msg.is_empty() && !out.contains(&msg) {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        cur = src.source();
+    }
+    out
+}
+
+/// Shared pooled streaming HTTP client with connect timeout only (no total-request timeout,
+/// so active multi-minute SSE streams are never killed mid-flight).
+fn shared_stream_client() -> Result<&'static reqwest::Client, RpcServiceError> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| format!("failed to build HTTP stream client: {e}"))
+    }) {
+        Ok(c) => Ok(c),
+        Err(msg) => Err(RpcServiceError::internal(msg.clone())),
+    }
+}
 
 pub struct ResolvedProvider {
     pub provider: String,
@@ -284,9 +316,10 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         .unwrap_or_else(|| vec![json!({ "role": "user", "content": extract_prompt_text(params) })]);
     let tools = format_tools_for_protocol(params.get("tools").and_then(Value::as_array), &resolved.protocol);
     let max_tokens = params.get("maxTokens").and_then(Value::as_u64).unwrap_or(1024);
-    let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(30_000);
+    let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(90_000);
+    let idle_timeout = Duration::from_millis(timeout_ms.max(100));
     let cache_key = opt_str(params, "promptCacheKey");
-    let client = build_http_client(timeout_ms)?;
+    let client = shared_stream_client()?;
 
     let (endpoint, mut req) = if resolved.protocol.contains("anthropic") {
         let ep = join_v1_endpoint(&resolved.base_url, "/messages");
@@ -364,13 +397,27 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         }
     }
 
-    let mut resp = req
-        .send()
+    let mut resp = tokio::time::timeout(idle_timeout, req.send())
         .await
-        .map_err(|e| RpcServiceError::internal(format!("HTTP request to {endpoint} failed: {e}")))?;
+        .map_err(|_| {
+            RpcServiceError::internal(format!(
+                "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
+                idle_timeout.as_millis()
+            ))
+        })?
+        .map_err(|e| {
+            RpcServiceError::internal(format!(
+                "HTTP request to {endpoint} failed: {}",
+                format_error_chain(&e)
+            ))
+        })?;
     let status = resp.status();
     if !status.is_success() {
-        let body_text = resp.text().await.unwrap_or_default();
+        let body_text = tokio::time::timeout(idle_timeout, resp.text())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         return Err(RpcServiceError::internal(format!(
             "upstream {} returned HTTP {status}: {body_text}",
             resolved.provider
@@ -386,11 +433,24 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
             }
             emit_stream_delta(ev);
         };
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| RpcServiceError::internal(format!("SSE read failed: {e}")))?
-        {
+        loop {
+            let next_chunk = tokio::time::timeout(idle_timeout, resp.chunk())
+                .await
+                .map_err(|_| {
+                    RpcServiceError::internal(format!(
+                        "SSE stream idle timeout from {endpoint} after {}ms",
+                        idle_timeout.as_millis()
+                    ))
+                })?
+                .map_err(|e| {
+                    RpcServiceError::internal(format!(
+                        "SSE read failed: {}",
+                        format_error_chain(&e)
+                    ))
+                })?;
+            let Some(chunk) = next_chunk else {
+                break;
+            };
             state.push_bytes(&chunk, &mut on_delta);
         }
         let mut parsed = state.finish(&mut on_delta);
@@ -405,10 +465,20 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         return Ok(parsed);
     }
 
-    let body: Value = resp
-        .json()
+    let body: Value = tokio::time::timeout(idle_timeout, resp.json())
         .await
-        .map_err(|e| RpcServiceError::internal(format!("invalid JSON from {endpoint}: {e}")))?;
+        .map_err(|_| {
+            RpcServiceError::internal(format!(
+                "JSON response from {endpoint} timed out after {}ms",
+                idle_timeout.as_millis()
+            ))
+        })?
+        .map_err(|e| {
+            RpcServiceError::internal(format!(
+                "invalid JSON from {endpoint}: {}",
+                format_error_chain(&e)
+            ))
+        })?;
     let mut tool_calls = Vec::new();
     let text = if resolved.protocol.contains("responses") {
         let mut buf = body

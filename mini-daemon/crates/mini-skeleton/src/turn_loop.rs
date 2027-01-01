@@ -11,8 +11,8 @@ use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
 use crate::turn_telemetry::{
     append_journal_kv, build_resumed_tail_recap, commit_fold_checkpoint,
-    resolve_http_provider_from_config, truncate_chars, update_task_live_progress, BackendStepMeta,
-    StepUsageTelemetry,
+    resolve_http_provider_chain_from_config, truncate_chars, update_task_live_progress,
+    BackendStepMeta, StepUsageTelemetry,
 };
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
@@ -289,6 +289,23 @@ pub async fn run_multi_turn_agent_with_permits(
         let call_started = std::time::Instant::now();
         let (reply_text, reasoning_text, tool_calls, used_backend, streamed_live, step_meta) =
             invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope).await?;
+        // Reset transient retry/recovery state once a step succeeds.
+        if let Some(mut cur) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
+            let had_error_state = cur.retry_count > 0
+                || cur.last_error.is_some()
+                || cur
+                    .extra
+                    .get("autoRecoveryWaves")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0;
+            if had_error_state {
+                cur.retry_count = 0;
+                cur.last_error = None;
+                cur.extra.insert("autoRecoveryWaves".to_string(), json!(0));
+                rt.store.update_task_in_memory(cur);
+            }
+        }
         let call_latency = step_meta
             .latency_ms
             .unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
@@ -612,14 +629,14 @@ async fn invoke_backend_step(
     }
     let use_echo = rt.config.provider_mode == ProviderMode::FakeEcho
         || !req.scripted_steps.is_empty();
-    let configured_http = if !use_echo {
-        resolve_http_provider_from_config(rt, req.project_id.as_deref(), &req.role)
+    let provider_chain = if !use_echo {
+        resolve_http_provider_chain_from_config(rt, req.project_id.as_deref(), &req.role)
     } else {
-        None
+        Vec::new()
     };
 
-    // Never fall back to `plugin-pi`/`plugin-agy` when the role/project resolves to an HTTP provider.
-    let routed_pid = if configured_http.is_some() {
+    // Never fall back to `plugin-pi`/`plugin-agy` when the role/project resolves to HTTP providers.
+    let routed_pid = if !provider_chain.is_empty() {
         if !rt.plugins.has_active_sidecar("plugin-http-llm").await {
             if !rt.ensure_http_llm_loaded().await {
                 return Err(TurnExecError {
@@ -647,11 +664,6 @@ async fn invoke_backend_step(
         } else {
             "backend.complete"
         };
-        let resolved_http = if pid == "plugin-http-llm" && !use_echo {
-            configured_http
-        } else {
-            None
-        };
         let role_allowed = pinned
             .bundle
             .role_prompts
@@ -660,7 +672,7 @@ async fn invoke_backend_step(
             .unwrap_or(&[]);
         let tools_json = crate::tool_schemas::build_tool_defs_for_role(role_allowed);
 
-        let mut params = json!({
+        let base_params = json!({
             "taskId": req.task_id,
             "prompt": req.message,
             "messages": messages,
@@ -671,56 +683,112 @@ async fn invoke_backend_step(
             "scriptedSteps": req.scripted_steps,
             "step": step,
         });
-        let mut rpc_timeout = Duration::from_secs(30);
-        let mut step_meta = BackendStepMeta::default();
-        if let Some(hp) = resolved_http {
-            step_meta.model = Some(hp.model.clone());
-            step_meta.provider_id = Some(hp.provider_id.clone());
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert("provider".to_string(), json!(hp.provider_id));
-                obj.insert("protocol".to_string(), json!(hp.protocol));
-                obj.insert("baseUrl".to_string(), json!(hp.base_url));
-                obj.insert("apiKey".to_string(), json!(hp.api_key));
-                obj.insert("model".to_string(), json!(hp.model));
-                obj.insert("timeoutMs".to_string(), json!(hp.timeout_ms));
-                obj.insert("tools".to_string(), json!(tools_json));
-                if !hp.headers.is_empty() {
-                    obj.insert("headers".to_string(), json!(hp.headers));
+        let attempts: Vec<Option<crate::turn_telemetry::ResolvedHttpProvider>> =
+            if pid == "plugin-http-llm" && !use_echo && !provider_chain.is_empty() {
+                provider_chain.into_iter().map(Some).collect()
+            } else {
+                vec![None]
+            };
+        let total_attempts = attempts.len();
+        let mut last_err: Option<String> = None;
+        let mut call_outcome: Option<(Value, bool, BackendStepMeta)> = None;
+
+        for (idx, hp_opt) in attempts.into_iter().enumerate() {
+            let mut params = base_params.clone();
+            let mut rpc_timeout = Duration::from_secs(30);
+            let mut step_meta = BackendStepMeta::default();
+            let current_provider_label = hp_opt
+                .as_ref()
+                .map(|h| h.provider_id.clone())
+                .unwrap_or_else(|| if pid == "plugin-http-llm" && use_echo { "echo".to_string() } else { pid.clone() });
+            if let Some(ref hp) = hp_opt {
+                step_meta.model = Some(hp.model.clone());
+                step_meta.provider_id = Some(hp.provider_id.clone());
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("provider".to_string(), json!(hp.provider_id));
+                    obj.insert("protocol".to_string(), json!(hp.protocol));
+                    obj.insert("baseUrl".to_string(), json!(hp.base_url));
+                    obj.insert("apiKey".to_string(), json!(hp.api_key));
+                    obj.insert("model".to_string(), json!(hp.model));
+                    obj.insert("timeoutMs".to_string(), json!(hp.timeout_ms));
+                    obj.insert("tools".to_string(), json!(tools_json));
+                    if !hp.headers.is_empty() {
+                        obj.insert("headers".to_string(), json!(hp.headers));
+                    }
+                }
+                rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000));
+            } else if pid == "plugin-http-llm" && use_echo {
+                step_meta.provider_id = Some("echo".to_string());
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("provider".to_string(), json!("echo"));
                 }
             }
-            rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000));
-        } else if pid == "plugin-http-llm" && use_echo {
-            step_meta.provider_id = Some("echo".to_string());
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert("provider".to_string(), json!("echo"));
+            let mut streamed_live = false;
+            let sse_clone = rt.sse.clone();
+            let scope_clone = scope.clone();
+            let tid_clone = req.task_id.clone();
+            let call_res = rt
+                .plugins
+                .call_rpc_stream(&pid, method, params, rpc_timeout, |ev| {
+                    let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
+                    let Some(delta) = ev.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                        return;
+                    };
+                    let payload = if kind == "reasoning" {
+                        json!({ "taskId": tid_clone, "reasoningDelta": delta })
+                    } else if kind == "text" {
+                        json!({ "taskId": tid_clone, "textDelta": delta })
+                    } else {
+                        return;
+                    };
+                    streamed_live = true;
+                    if let Err(err) = sse_clone.publish("model.text", scope_clone.clone(), &payload) {
+                        log_warn("publish streamed model.text", err);
+                    }
+                })
+                .await;
+            match call_res {
+                Ok(val) => {
+                    call_outcome = Some((val, streamed_live, step_meta));
+                    break;
+                }
+                Err(err) => {
+                    let has_next = idx + 1 < total_attempts;
+                    if has_next && is_recoverable_provider_error(&err) {
+                        let ev_data = BTreeMap::from([
+                            ("attempt".to_string(), json!(idx + 1)),
+                            ("action".to_string(), json!("failover_backend")),
+                            ("failedProvider".to_string(), json!(current_provider_label)),
+                            ("error".to_string(), json!(err)),
+                        ]);
+                        append_journal_kv(&rt, &req.task_id, "task.retry", ev_data.clone());
+                        if let Err(pub_err) = rt.sse.publish(
+                            "task.retry",
+                            scope.clone(),
+                            &json!({
+                                "taskId": req.task_id,
+                                "attempt": idx + 1,
+                                "action": "failover_backend",
+                                "failedProvider": current_provider_label,
+                                "error": err,
+                            }),
+                        ) {
+                            log_warn("publish failover task.retry sse", pub_err);
+                        }
+                        last_err = Some(format!("{current_provider_label}: {err}"));
+                        continue;
+                    }
+                    last_err = Some(match last_err {
+                        Some(prev) => format!("{prev} | {current_provider_label}: {err}"),
+                        None => err,
+                    });
+                    break;
+                }
             }
         }
-        let mut streamed_live = false;
-        let sse_clone = rt.sse.clone();
-        let scope_clone = scope.clone();
-        let tid_clone = req.task_id.clone();
-        let call_res = rt
-            .plugins
-            .call_rpc_stream(&pid, method, params, rpc_timeout, |ev| {
-                let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
-                let Some(delta) = ev.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                    return;
-                };
-                let payload = if kind == "reasoning" {
-                    json!({ "taskId": tid_clone, "reasoningDelta": delta })
-                } else if kind == "text" {
-                    json!({ "taskId": tid_clone, "textDelta": delta })
-                } else {
-                    return;
-                };
-                streamed_live = true;
-                if let Err(err) = sse_clone.publish("model.text", scope_clone.clone(), &payload) {
-                    log_warn("publish streamed model.text", err);
-                }
-            })
-            .await;
-        match call_res {
-            Ok(val) => {
+
+        match call_outcome {
+            Some((val, streamed_live, mut step_meta)) => {
                 let text = val
                     .get("text")
                     .or_else(|| val.get("reply"))
@@ -760,14 +828,14 @@ async fn invoke_backend_step(
                 }
                 return Ok((text, reasoning_acc, calls, pid, streamed_live, step_meta));
             }
-            Err(err) if rt.config.provider_mode == ProviderMode::FakeEcho => {
-                log_warn("plugin backend error, using fake echo fallback", err);
+            None if rt.config.provider_mode == ProviderMode::FakeEcho => {
+                log_warn("plugin backend error, using fake echo fallback", last_err.unwrap_or_default());
             }
-            Err(err) => {
+            None => {
                 return Err(TurnExecError {
                     code: "BACKEND_RPC_FAILED",
                     plugin_id: Some(pid),
-                    message: err,
+                    message: last_err.unwrap_or_else(|| "all providers failed".to_string()),
                 });
             }
         }
@@ -797,6 +865,24 @@ async fn invoke_backend_step(
         plugin_id: Some(pinned.bundle.reasoning_dag.default_backend_plugin.clone()),
         message: "no ExecutionBackend plugin loaded".to_string(),
     })
+}
+
+fn is_recoverable_provider_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("sse read failed")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("error sending request")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("eof")
+        || lower.contains("http 429")
+        || lower.contains("http 500")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+        || lower.contains("plugin_unavailable")
 }
 
 fn deliver_assistant_chat_message(

@@ -186,6 +186,44 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.stage = TaskStage::Closed;
     } else if entry.kind == "task.unarchived" {
         task.extra.insert("archived".to_string(), Value::Bool(false));
+    } else if entry.kind == "task.blocked" {
+        let msg = d
+            .get("reason")
+            .or_else(|| d.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("blocked")
+            .to_string();
+        let rc_str = d
+            .get("recoveryClass")
+            .and_then(Value::as_str)
+            .unwrap_or("recoverable_infra");
+        let recovery_class = match rc_str {
+            "terminal_logic" => mini_config::ErrorRecoveryClass::TerminalLogic,
+            "requires_user_decision" => mini_config::ErrorRecoveryClass::RequiresUserDecision,
+            "recoverable_with_provider_switch" => {
+                mini_config::ErrorRecoveryClass::RecoverableWithProviderSwitch
+            }
+            _ => mini_config::ErrorRecoveryClass::RecoverableInfra,
+        };
+        let retryable = d
+            .get("retryable")
+            .and_then(Value::as_bool)
+            .unwrap_or(!matches!(
+                recovery_class,
+                mini_config::ErrorRecoveryClass::TerminalLogic
+                    | mini_config::ErrorRecoveryClass::RequiresUserDecision
+            ));
+        task.last_error = Some(mini_config::TaskErrorInfo {
+            code: d
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("task_blocked")
+                .to_string(),
+            message: msg,
+            retryable,
+            recovery_class: Some(recovery_class),
+            extra: BTreeMap::new(),
+        });
     }
 }
 
@@ -374,7 +412,7 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         .unwrap_or_else(|| serde_json::to_value(&t.review_receipts).unwrap_or_else(|_| json!([])));
 
     let mut obj = Map::new();
-    let pairs: [(&str, Value); 60] = [
+    let pairs: [(&str, Value); 61] = [
         ("taskId", json!(t.task_id)),
         ("title", json!(t.title)),
         ("directive", json!(t.directive)),
@@ -435,6 +473,7 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         ("deliveryOutcome", t.extra.get("deliveryOutcome").cloned().unwrap_or(Value::Null)),
         ("lastBoardSeq", t.extra.get("lastBoardSeq").cloned().unwrap_or(Value::Null)),
         ("wakeOnBoard", t.extra.get("wakeOnBoard").cloned().unwrap_or(Value::Null)),
+        ("lastError", json!(t.last_error)),
     ];
     for (k, v) in pairs {
         obj.insert(k.to_string(), v);

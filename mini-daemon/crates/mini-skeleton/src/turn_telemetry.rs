@@ -274,15 +274,24 @@ pub(crate) fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
     }
 }
 
-pub(crate) fn resolve_http_provider_from_config(
+/// Resolve the ordered failover chain of configured HTTP providers for `(project_id, role)`.
+/// Order: project role -> global role -> project defaults -> global defaults -> `safe_backup_provider`.
+/// Honors `failoverStrategy = "disabled"` by returning at most the first healthy entry.
+pub(crate) fn resolve_http_provider_chain_from_config(
     rt: &MiniRuntime,
     project_id: Option<&str>,
     role: &str,
-) -> Option<ResolvedHttpProvider> {
+) -> Vec<ResolvedHttpProvider> {
     let cfg = rt.kernel_config.load();
     let proj_ov = project_id.and_then(|p| cfg.project_provider_overrides.get(p));
     let proj_role = proj_ov.and_then(|p| p.subagent_defaults.get(role));
     let role_def = cfg.subagent_defaults.get(role);
+
+    let failover_disabled = proj_role
+        .and_then(|r| r.failover_strategy.as_deref())
+        .or_else(|| role_def.and_then(|r| r.failover_strategy.as_deref()))
+        .or_else(|| proj_ov.and_then(|p| p.default_failover_strategy.as_deref()))
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("disabled"));
 
     let mut provider_candidates: Vec<(String, Option<String>)> = Vec::new();
     let mut push_cand = |pid: Option<&String>, model: Option<&String>| {
@@ -293,10 +302,16 @@ pub(crate) fn resolve_http_provider_from_config(
     if let Some(pr) = proj_role {
         push_cand(pr.provider.as_ref(), pr.model.as_ref());
         push_cand(pr.fallback_provider.as_ref(), pr.fallback_model.as_ref());
+        for fb in &pr.fallback_providers {
+            push_cand(Some(fb), None);
+        }
     }
     if let Some(rd) = role_def {
         push_cand(rd.provider.as_ref(), rd.model.as_ref());
         push_cand(rd.fallback_provider.as_ref(), rd.fallback_model.as_ref());
+        for fb in &rd.fallback_providers {
+            push_cand(Some(fb), None);
+        }
     }
     if let Some(po) = proj_ov {
         push_cand(po.default_provider.as_ref(), po.default_model.as_ref());
@@ -310,6 +325,19 @@ pub(crate) fn resolve_http_provider_from_config(
         cfg.default_fallback_provider_id.as_ref(),
         cfg.default_fallback_model_id.as_ref(),
     );
+    for fb in &cfg.global_fallback_providers {
+        push_cand(Some(fb), None);
+    }
+
+    let mut out: Vec<ResolvedHttpProvider> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, String, String)> =
+        std::collections::BTreeSet::new();
+    let mut push_resolved = |hp: ResolvedHttpProvider| {
+        let key = (hp.provider_id.clone(), hp.base_url.clone(), hp.model.clone());
+        if seen.insert(key) {
+            out.push(hp);
+        }
+    };
 
     for (pid, model_hint) in provider_candidates {
         let Some(entry) = cfg.provider_pool.get(&pid) else {
@@ -325,7 +353,7 @@ pub(crate) fn resolve_http_provider_from_config(
             .filter(|s| !s.is_empty())
             .or_else(|| entry.model.clone().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "auto".to_string());
-        return Some(ResolvedHttpProvider {
+        push_resolved(ResolvedHttpProvider {
             provider_id: pid,
             protocol: normalize_wire_protocol(entry.protocol.as_deref()),
             base_url: base_url.clone(),
@@ -337,8 +365,61 @@ pub(crate) fn resolve_http_provider_from_config(
                 .unwrap_or(entry.first_response_timeout_ms)
                 .max(30_000),
         });
+        if failover_disabled {
+            return out;
+        }
     }
-    None
+
+    if !failover_disabled {
+        if let Some(sb) = cfg.extra.get("safe_backup_provider").and_then(Value::as_object) {
+            let base_url = sb
+                .get("baseUrl")
+                .or_else(|| sb.get("base_url"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            if let Some(base) = base_url {
+                let provider_id = sb
+                    .get("providerId")
+                    .or_else(|| sb.get("provider_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("safe_backup_provider")
+                    .to_string();
+                let protocol = sb
+                    .get("protocol")
+                    .and_then(Value::as_str);
+                let model = sb
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("auto")
+                    .to_string();
+                let api_key = sb
+                    .get("apiKey")
+                    .or_else(|| sb.get("api_key"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let timeout_ms = sb
+                    .get("timeoutMs")
+                    .or_else(|| sb.get("firstResponseTimeoutMs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(90_000)
+                    .max(30_000);
+                push_resolved(ResolvedHttpProvider {
+                    provider_id,
+                    protocol: normalize_wire_protocol(protocol),
+                    base_url: base.to_string(),
+                    api_key,
+                    model,
+                    headers: BTreeMap::new(),
+                    timeout_ms,
+                });
+            }
+        }
+    }
+
+    out
 }
 
 pub(crate) fn commit_fold_checkpoint(
@@ -381,5 +462,89 @@ pub(crate) fn commit_fold_checkpoint(
             log_warn("save fold checkpoint", err);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dag_executor::ProviderMode;
+    use crate::runtime::MiniRuntimeConfig;
+    use mini_config::{ProjectProviderOverrideConfig, ProviderPoolEntry, SubagentDefaultConfig};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn failover_chain_orders_primary_fallback_global_backup_and_honors_disabled() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "mini-failover-unit-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let rt = MiniRuntime::boot(MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        })
+        .await
+        .expect("boot");
+
+        let mk_entry = |id: &str, url: &str, model: &str| -> ProviderPoolEntry {
+            serde_json::from_value(json!({
+                "id": id,
+                "kind": "http",
+                "protocol": "responses",
+                "baseUrl": url,
+                "model": model,
+                "enabled": true,
+                "firstResponseTimeoutMs": 90_000,
+                "timeoutMs": 90_000
+            }))
+            .expect("provider pool entry")
+        };
+        let mut cfg = (*rt.kernel_config.load_full()).clone();
+        cfg.default_provider_id = Some("primary".into());
+        cfg.default_model_id = Some("m-prim".into());
+        cfg.default_fallback_provider_id = Some("fb1".into());
+        cfg.default_fallback_model_id = Some("m-fb1".into());
+        cfg.global_fallback_providers = vec!["fb2".into()];
+        cfg.provider_pool.insert("primary".into(), mk_entry("primary", "http://127.0.0.1:44449", "m-prim"));
+        cfg.provider_pool.insert("fb1".into(), mk_entry("fb1", "http://127.0.0.1:44450", "m-fb1"));
+        cfg.provider_pool.insert("fb2".into(), mk_entry("fb2", "http://127.0.0.1:44451", "m-fb2"));
+        cfg.extra.insert(
+            "safe_backup_provider".into(),
+            json!({
+                "providerId": "backup",
+                "baseUrl": "http://127.0.0.1:44452",
+                "model": "m-bak",
+                "protocol": "responses"
+            }),
+        );
+        let mut disabled_ov = ProjectProviderOverrideConfig::default();
+        disabled_ov.subagent_defaults.insert(
+            "tech_master".into(),
+            SubagentDefaultConfig {
+                failover_strategy: Some("disabled".into()),
+                ..SubagentDefaultConfig::default()
+            },
+        );
+        cfg.project_provider_overrides.insert("proj-locked".into(), disabled_ov);
+        rt.kernel_config.store(Arc::new(cfg));
+
+        let chain = resolve_http_provider_chain_from_config(&rt, Some("proj-normal"), "explicit");
+        let ids: Vec<&str> = chain.iter().map(|c| c.provider_id.as_str()).collect();
+        assert_eq!(ids, vec!["primary", "fb1", "fb2", "backup"]);
+
+        let disabled = resolve_http_provider_chain_from_config(&rt, Some("proj-locked"), "tech_master");
+        let d_ids: Vec<&str> = disabled.iter().map(|c| c.provider_id.as_str()).collect();
+        assert_eq!(d_ids, vec!["primary"]);
+
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

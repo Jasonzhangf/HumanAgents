@@ -8,7 +8,10 @@ use crate::runtime::MiniRuntime;
 use crate::scheduler::{SlotPermits, TaskSignal};
 use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
-use mini_config::{TaskErrorInfo, TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::{
+    ErrorRecoveryClass, EventScope, RetryDecisionAction, TaskErrorInfo, TaskSnapshot, TaskStage,
+    TaskStatus,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -18,12 +21,29 @@ use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, Duration};
 
-const MAX_AUTO_RETRIES: u32 = 3;
-const BACKOFF_MS: &[u64] = &[5_000, 15_000, 45_000];
 const RECONCILE_TICK_SECS: u64 = 2;
 const STALLED_RECONCILE_EVERY_TICKS: u64 = 5;
 const ZOMBIE_RUNNING_STALE_SECS: i64 = 10;
 const IDLE_WAITING_STALE_SECS: i64 = 60;
+const RECOVERABLE_BLOCKED_STALE_SECS: i64 = 30;
+const MAX_AUTO_RECOVERY_WAVES: u64 = 3;
+
+/// Shared predicate identifying `Blocked` tasks eligible for automatic transient recovery.
+pub(crate) fn is_recoverable_blocked_task(task: &TaskSnapshot) -> bool {
+    task.status == TaskStatus::Blocked
+        && !task.quarantined
+        && !task.directive.trim().is_empty()
+        && task.last_error.as_ref().is_none_or(|err| {
+            err.retryable
+                && !matches!(
+                    err.recovery_class,
+                    Some(
+                        ErrorRecoveryClass::TerminalLogic
+                            | ErrorRecoveryClass::RequiresUserDecision
+                    )
+                )
+        })
+}
 
 fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
     let agent_key = infer_task_agent_key(task);
@@ -263,17 +283,57 @@ async fn run_one_dispatched_task(
                 code: err.code.to_string(),
                 message: err.message.clone(),
                 retryable: true,
-                recovery_class: Some(mini_config::ErrorRecoveryClass::RecoverableInfra),
+                recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
                 extra: BTreeMap::new(),
             });
-            if latest.retry_count < MAX_AUTO_RETRIES {
-                let idx = (latest.retry_count.saturating_sub(1) as usize).min(BACKOFF_MS.len() - 1);
+            let retry_verdict = mini_operators::eval_transient_retry(latest.retry_count);
+            let retry_plan = match retry_verdict {
+                Ok(out) if out.action != RetryDecisionAction::QuarantineTask => Some(out),
+                Ok(_) => None,
+                Err(_) => None,
+            };
+            if let Some(out) = retry_plan {
+                let delay_ms = (out.delay_ms.saturating_mul(2)).clamp(5_000, 30_000);
+                let action_str = match out.action {
+                    RetryDecisionAction::FailoverBackend => "failover_backend",
+                    _ => "retry_same_backend",
+                };
                 cooldowns
                     .lock()
                     .await
-                    .insert(task_id.clone(), now_ms().saturating_add(BACKOFF_MS[idx]));
+                    .insert(task_id.clone(), now_ms().saturating_add(delay_ms));
                 latest.status = TaskStatus::Queued;
                 latest.stage = TaskStage::Dispatching;
+                append_lifecycle_event(
+                    &rt,
+                    &task_id,
+                    "task.retry",
+                    BTreeMap::from([
+                        ("attempt".to_string(), json!(latest.retry_count)),
+                        ("maxRetries".to_string(), json!(10)),
+                        ("delayMs".to_string(), json!(delay_ms)),
+                        ("action".to_string(), json!(action_str)),
+                        ("error".to_string(), json!(err.message)),
+                    ]),
+                );
+                let scope = EventScope::from_project_agent(
+                    latest.project_id.as_deref(),
+                    Some(&latest.current_owner),
+                );
+                if let Err(pub_err) = rt.sse.publish(
+                    "task.retry",
+                    scope,
+                    &json!({
+                        "taskId": task_id,
+                        "attempt": latest.retry_count,
+                        "maxRetries": 10,
+                        "delayMs": delay_ms,
+                        "action": action_str,
+                        "error": err.message,
+                    }),
+                ) {
+                    log_warn("publish queue_pump task.retry sse", pub_err);
+                }
             } else {
                 cooldowns.lock().await.remove(&task_id);
                 latest.status = TaskStatus::Blocked;
@@ -282,10 +342,15 @@ async fn run_one_dispatched_task(
                     &rt,
                     &task_id,
                     "task.blocked",
-                    BTreeMap::from([("reason".to_string(), json!(err.message))]),
+                    BTreeMap::from([
+                        ("reason".to_string(), json!(err.message)),
+                        ("recoveryClass".to_string(), json!("recoverable_infra")),
+                        ("retryable".to_string(), json!(true)),
+                    ]),
                 );
             }
             rt.store.update_task_in_memory(latest.clone());
+            rt.sync_active_tasks_index();
             publish_task_state(&rt, &latest);
         }
     }
@@ -330,6 +395,11 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
         let age_secs = now_utc
             .signed_duration_since(updated.with_timezone(&chrono::Utc))
             .num_seconds();
+        let waves = task
+            .extra
+            .get("autoRecoveryWaves")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let reason = if task.status == TaskStatus::Running
             && !rt.scheduler.is_active(&task.task_id)
             && age_secs > ZOMBIE_RUNNING_STALE_SECS
@@ -339,9 +409,15 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             && task.pending_ask.is_none()
             && task.pending_approval.is_none()
             && !parents_with_live_children.contains(&task.task_id)
+            && !task.directive.trim().is_empty()
             && age_secs > IDLE_WAITING_STALE_SECS
         {
             Some("reconcile_idle_waiting")
+        } else if is_recoverable_blocked_task(task)
+            && age_secs > RECOVERABLE_BLOCKED_STALE_SECS
+            && waves < MAX_AUTO_RECOVERY_WAVES
+        {
+            Some("reconcile_recoverable_blocked")
         } else {
             None
         };
@@ -355,6 +431,17 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     }
     let stamp = now_rfc3339();
     for (mut task, reason) in reconciled {
+        if reason == "reconcile_recoverable_blocked" {
+            let next_wave = task
+                .extra
+                .get("autoRecoveryWaves")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .saturating_add(1);
+            task.extra
+                .insert("autoRecoveryWaves".to_string(), json!(next_wave));
+            task.retry_count = 0;
+        }
         task.status = TaskStatus::Queued;
         task.stage = TaskStage::Dispatching;
         task.updated_at = stamp.clone();
@@ -737,7 +824,7 @@ mod tests {
             .expect("ask_wait");
         ask_wait.status = TaskStatus::Waiting;
         ask_wait.stage = TaskStage::WaitingUser;
-        ask_wait.updated_at = old_90s;
+        ask_wait.updated_at = old_90s.clone();
         ask_wait.pending_ask = Some(mini_config::PendingAsk {
             question: "confirm?".to_string(),
             options: Vec::new(),
@@ -747,6 +834,40 @@ mod tests {
         });
         rt.store.update_task_in_memory(ask_wait.clone());
 
+        // 5. Recoverable Blocked (>30s, wave 0) -> Queued (wave 1, retry_count=0)
+        let mut rec_blk = rt
+            .create_task("rec-blk".into(), "run".into(), Some("p1".into()), None)
+            .expect("rec_blk");
+        rec_blk.status = TaskStatus::Blocked;
+        rec_blk.stage = TaskStage::BlockedEscalated;
+        rec_blk.retry_count = 10;
+        rec_blk.updated_at = old_90s.clone();
+        rec_blk.last_error = Some(TaskErrorInfo {
+            code: "BACKEND_RPC_FAILED".into(),
+            message: "RCC restarting".into(),
+            retryable: true,
+            recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+            extra: BTreeMap::new(),
+        });
+        rt.store.update_task_in_memory(rec_blk.clone());
+
+        // 6. Recoverable Blocked at max waves (3) -> stays Blocked
+        let mut max_wave = rt
+            .create_task("max-wave".into(), "run".into(), Some("p1".into()), None)
+            .expect("max_wave");
+        max_wave.status = TaskStatus::Blocked;
+        max_wave.stage = TaskStage::BlockedEscalated;
+        max_wave.updated_at = old_90s;
+        max_wave.extra.insert("autoRecoveryWaves".into(), json!(3));
+        max_wave.last_error = Some(TaskErrorInfo {
+            code: "BACKEND_RPC_FAILED".into(),
+            message: "still failing".into(),
+            retryable: true,
+            recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+            extra: BTreeMap::new(),
+        });
+        rt.store.update_task_in_memory(max_wave.clone());
+
         reconcile_stalled_tasks(&rt);
 
         let snap = rt.store.snapshot();
@@ -754,6 +875,13 @@ mod tests {
         assert_eq!(snap.tasks[&idle_wait.task_id].status, TaskStatus::Queued);
         assert_eq!(snap.tasks[&parent_wait.task_id].status, TaskStatus::Waiting);
         assert_eq!(snap.tasks[&ask_wait.task_id].status, TaskStatus::Waiting);
+        assert_eq!(snap.tasks[&rec_blk.task_id].status, TaskStatus::Queued);
+        assert_eq!(snap.tasks[&rec_blk.task_id].retry_count, 0);
+        assert_eq!(
+            snap.tasks[&rec_blk.task_id].extra.get("autoRecoveryWaves").and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(snap.tasks[&max_wave.task_id].status, TaskStatus::Blocked);
 
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");
