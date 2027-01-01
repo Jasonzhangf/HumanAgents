@@ -218,11 +218,22 @@ pub fn build_agent_sessions_query(rt: &MiniRuntime, agent_key: Option<&str>) -> 
 /// Top-level `GET /api/query/chat/queue` payload.
 pub fn build_chat_queue_query(rt: &MiniRuntime, agent_key: Option<&str>) -> Value {
     let items = rt.scheduler.list_chat_queue(agent_key);
+    let settings = super::op_kernel_handlers::load_settings_obj(rt);
+    let busy_input_mode = settings
+        .get("busyInputMode")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("steer");
+    let memory_audit_trigger_mode = settings
+        .get("memoryAuditTriggerMode")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("daily");
     json!({
         "ok": true,
         "items": items,
-        "busyInputMode": "steer",
-        "memoryAuditTriggerMode": "daily",
+        "busyInputMode": busy_input_mode,
+        "memoryAuditTriggerMode": memory_audit_trigger_mode,
     })
 }
 
@@ -335,26 +346,46 @@ pub fn build_daemon_update_status_json(rt: &MiniRuntime) -> Value {
 
 /// Exact legacy parity payload for `GET /api/nodes`.
 pub fn build_nodes_json(rt: &MiniRuntime) -> Value {
+    let cluster = rt.store.load_cluster_state().unwrap_or_default();
+    let settings = super::op_kernel_handlers::load_settings_obj(rt);
+    let active_ceo = cluster
+        .active_ceo_node_id
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| rt.node_id.clone());
+    let storage_defaults = settings
+        .get("storageDefaults")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     json!({
         "ok": true,
         "selfNodeId": rt.node_id,
-        "activeCeoNodeId": rt.node_id,
+        "activeCeoNodeId": active_ceo,
         "hasActiveCeo": true,
         "canMutateGlobalRegistry": true,
-        "storagePool": { "mode": "local", "dataRoot": rt.data_root().display().to_string() },
-        "nodes": [],
+        "storagePool": {
+            "mode": if cluster.peers.is_empty() { "local" } else { "cluster" },
+            "dataRoot": rt.data_root().display().to_string(),
+            "defaults": storage_defaults,
+        },
+        "nodes": cluster.peers,
     })
 }
 
 /// Compute legacy parity enrichment fields for `GET /api/agents/{key}/state`.
 pub fn agent_state_extra_fields(rt: &MiniRuntime, key: &str) -> (Value, Vec<String>, usize, usize) {
-    let ws_paths: Vec<String> = rt
+    let mut ws_paths: Vec<String> = rt
         .store
         .snapshot()
         .workspaces
         .values()
         .map(|w| w.path.clone())
         .collect();
+    for p in super::op_kernel_handlers::load_agent_allowed_paths(rt, key) {
+        if !ws_paths.iter().any(|existing| existing == &p) {
+            ws_paths.push(p);
+        }
+    }
     let snap = rt.store.snapshot();
     let tickets = &snap.tickets;
     let total = tickets

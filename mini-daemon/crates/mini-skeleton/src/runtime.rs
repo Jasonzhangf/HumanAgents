@@ -765,9 +765,45 @@ impl MiniRuntime {
         self.store
             .upsert_workspace(&ws)
             .map_err(|e| e.to_string())?;
-        let all: Vec<WorkspaceRecord> = self.store.snapshot().workspaces.values().cloned().collect();
-        if let Err(err) = self.store.save_workspaces_json(&all) {
+        let mut reg = self
+            .store
+            .load_workspaces_registry_json()
+            .unwrap_or_else(|_| json!({ "globalProjects": [], "workspaces": [] }));
+        if !reg.is_object() {
+            reg = json!({ "globalProjects": [], "workspaces": [] });
+        }
+        if let Some(obj) = reg.as_object_mut() {
+            if !obj.get("globalProjects").is_some_and(Value::is_array) {
+                obj.insert("globalProjects".to_string(), json!([]));
+            }
+            let ws_arr = obj
+                .entry("workspaces".to_string())
+                .or_insert_with(|| json!([]));
+            if let Some(arr) = ws_arr.as_array_mut() {
+                let exists = arr.iter().any(|item| {
+                    item.get("id")
+                        .or_else(|| item.get("projectId"))
+                        .and_then(Value::as_str)
+                        == Some(ws.project_id.as_str())
+                });
+                if !exists {
+                    arr.push(json!({
+                        "id": ws.project_id,
+                        "name": ws.name,
+                        "cwd": ws.path,
+                        "createdAt": ws.created_at,
+                        "projects": [],
+                    }));
+                }
+            }
+        }
+        if let Err(err) = self
+            .store
+            .save_json_locked(&self.store.workspaces_json_path(), &reg)
+        {
             log_warn("sync workspaces.json", err);
+        } else {
+            self.store.set_workspaces_registry_in_memory(reg);
         }
         Ok(ws)
     }

@@ -2,7 +2,6 @@
 //! - `POST /api/op/{resource}/{id}` -> all 136 `RESOURCE_OP_DISPATCH_TABLE` entries
 //! - `GET /api/query/{resource}/{view}` -> all 40 `RESOURCE_QUERY_DISPATCH_TABLE` entries
 
-use crate::host_ops::{probe_macos_permissions, redact_vault_entry};
 use crate::runtime::MiniRuntime;
 use crate::tools::{build_bug_record, check_path_safety};
 use crate::util::now_rfc3339;
@@ -10,8 +9,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use mini_config::{
-    BoardEntry, BugStatus, ChatSessionRecord, DesignSession, DesignSessionStatus,
-    MemoryEntryStatus, TaskStage, TaskStatus, VaultSecretEntry, WorkspaceRecord,
+    BoardEntry, BugStatus, ChatSessionRecord, MemoryEntryStatus, TaskStage, TaskStatus,
+    VaultSecretEntry,
 };
 use mini_operators::{
     op_route_adjudicate_chip, query_route_adjudicate_chip, DispatchRouteRequest,
@@ -170,6 +169,9 @@ async fn dispatch_kernel_op(
                 return crate::board_ticket::dispatch_bug_to_ticket(rt, id, body)
                     .map_err(|e| (StatusCode::BAD_REQUEST, e));
             }
+            if op_key == "bug.dispatch_batch" {
+                return super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts);
+            }
             let mut bug = rt
                 .store
                 .snapshot()
@@ -194,38 +196,11 @@ async fn dispatch_kernel_op(
             let saved = rt.append_bug(bug).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             Ok(json!({ "ok": true, "op": op_key, "entity": saved }))
         }
-        "design" => {
-            let mut design = rt
-                .store
-                .snapshot()
-                .designs
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| DesignSession {
-                    design_id: id.to_string(),
-                    project_id: body.get("projectId").and_then(Value::as_str).unwrap_or("default").to_string(),
-                    title: body.get("title").and_then(Value::as_str).unwrap_or("Design").to_string(),
-                    goal: body.get("goal").and_then(Value::as_str).unwrap_or("").to_string(),
-                    current_round: 1,
-                    round_budget: 3,
-                    status: DesignSessionStatus::Ready,
-                    doc_path: None,
-                    final_design_markdown: None,
-                    created_at: ts.clone(),
-                    updated_at: ts.clone(),
-                    extra: BTreeMap::new(),
-                });
-            match op_key {
-                "design.stop" => design.status = DesignSessionStatus::Stopped,
-                "design.finalize" => design.status = DesignSessionStatus::Approved,
-                "design.continue" => design.status = DesignSessionStatus::Running,
-                _ => {}
+        "design" => super::op_kernel_handlers::handle_design_op(rt, op_key, id, body, &ts),
+        "memory" | "memory_conflict" => {
+            if matches!(op_key, "memory.revise" | "memory_conflict.resolve") {
+                return super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts);
             }
-            design.updated_at = ts;
-            let saved = rt.append_design(design).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            Ok(json!({ "ok": true, "op": op_key, "entity": saved }))
-        }
-        "memory" => {
             if let Some(mut mem) = rt.store.snapshot().memory.get(id).cloned() {
                 if op_key == "memory.approve" {
                     mem.status = MemoryEntryStatus::Approved;
@@ -236,16 +211,35 @@ async fn dispatch_kernel_op(
                 let saved = rt.append_memory(mem).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 Ok(json!({ "ok": true, "op": op_key, "entity": saved }))
             } else {
-                Ok(json!({ "ok": true, "op": op_key, "id": id }))
+                Err((StatusCode::NOT_FOUND, format!("MEMORY_NOT_FOUND:{id}")))
             }
         }
-        "agent" => handle_agent_op(rt, op_key, id, body, &ts),
+        "agent" => {
+            if matches!(op_key, "agent.add_path" | "agent.remove_path") {
+                return super::op_kernel_handlers::handle_agent_path_op(rt, op_key, id, body);
+            }
+            handle_agent_op(rt, op_key, id, body, &ts)
+        }
         "chat_queue" => handle_chat_queue_op(rt, op_key, id, body),
         "vault" => handle_vault_op(rt, op_key, id, body, &ts),
         "ticket" => {
             crate::board_ticket::apply_ticket_op(rt, id, op_key, body)
                 .map_err(|e| (StatusCode::BAD_REQUEST, e))
         }
+        "provider" => super::provider_toml::handle_provider_kernel_op(rt, op_key, id, body),
+        "config" => {
+            if op_key == "config.set_playground" {
+                let dir = body
+                    .get("playgroundDir")
+                    .or_else(|| body.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                return super::provider_toml::set_playground_dir(rt, dir);
+            }
+            Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}")))
+        }
+        "node" => super::op_kernel_handlers::handle_node_op(rt, op_key, id, body, &ts),
+        "storage" => super::op_kernel_handlers::handle_storage_op(rt, op_key, id, body).await,
         "workspace" | "project" => {
             if op_key == "project.pause" {
                 let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
@@ -271,19 +265,7 @@ async fn dispatch_kernel_op(
                     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
                 return Ok(json!({ "ok": true, "op": op_key, "entry": saved, "woken": woken }));
             }
-            if op_key == "workspace.create" || op_key == "workspace.create_project" || op_key == "workspace.update" {
-                let ws = WorkspaceRecord {
-                    project_id: id.to_string(),
-                    name: body.get("name").and_then(Value::as_str).unwrap_or(id).to_string(),
-                    path: body.get("path").and_then(Value::as_str).unwrap_or(".").to_string(),
-                    created_at: ts,
-                    extra: BTreeMap::new(),
-                };
-                let saved = rt.register_workspace(ws).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                Ok(json!({ "ok": true, "op": op_key, "workspace": saved }))
-            } else {
-                Ok(json!({ "ok": true, "op": op_key, "id": id }))
-            }
+            super::op_kernel_handlers::handle_workspace_project_op(rt, op_key, id, body, &ts)
         }
         "daemon" => {
             let releases = rt.data_root().join("releases");
@@ -298,10 +280,19 @@ async fn dispatch_kernel_op(
                         .map_err(|e| (StatusCode::CONFLICT, e))?;
                     Ok(json!({ "ok": true, "promoted": promoted }))
                 }
-                _ => Ok(json!({ "ok": true, "op": op_key, "id": id, "ota": rt.plugins.upgrade.ota_status() })),
+                "daemon.permission_activate"
+                | "daemon.permissions_complete"
+                | "daemon.apply_update_restart"
+                | "daemon.restart" => {
+                    super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
+                }
+                _ => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
             }
         }
         "runtime" => {
+            if let Some(handled) = super::op_kernel_handlers::handle_runtime_settings_op(rt, op_key, body)? {
+                return Ok(handled);
+            }
             if op_key == "runtime.stop_all" {
                 let reason = body
                     .get("reason")
@@ -368,9 +359,14 @@ async fn dispatch_kernel_op(
         "plugin" => {
             if op_key == "plugin.rollback" {
                 rt.plugins.rollback_plugin(id).await.map_err(|e| (StatusCode::CONFLICT, e))
+            } else if matches!(op_key, "plugin.promote" | "plugin.set_auto_evolve") {
+                super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
             } else {
-                Ok(json!({ "ok": true, "op": op_key, "pluginId": id }))
+                Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}")))
             }
+        }
+        "system" | "fs" => {
+            super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
         }
         "upgrade" => {
             let approve = op_key == "upgrade.approve";
@@ -405,7 +401,10 @@ async fn dispatch_kernel_op(
                 Ok(json!({ "ok": true, "op": op_key, "id": id }))
             }
         }
-        _ => Ok(json!({ "ok": true, "op": op_key, "resource": resource, "id": id })),
+        _ => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"),
+        )),
     }
 }
 
@@ -702,7 +701,7 @@ pub async fn handle_query(
         "cluster.status" => json!(rt.store.load_cluster_state().unwrap_or_default()),
         "connection_route.status" => super::op_query_helpers::query_connection_route_status(&rt),
         "checkpoint.search" => super::op_query_helpers::query_checkpoint_search(&rt, &snap, &params),
-        "daemon.permissions" => probe_macos_permissions(),
+        "daemon.permissions" => crate::host_ops::probe_macos_permissions(),
         "daemon.releases" => json!(rt.plugins.upgrade.ota_status()),
         "daemon.snapshots" => super::op_query_helpers::query_daemon_snapshots(&rt),
         "design.list" => json!(snap.designs.values().collect::<Vec<_>>()),
@@ -717,7 +716,7 @@ pub async fn handle_query(
         }
         "upgrade.inbox_list" => json!(rt.plugins.upgrade.load_inbox().unwrap_or_default()),
         "vault.list" => {
-            let redacted: Vec<Value> = rt.store.load_vault().unwrap_or_default().iter().map(redact_vault_entry).collect();
+            let redacted: Vec<Value> = rt.store.load_vault().unwrap_or_default().iter().map(crate::host_ops::redact_vault_entry).collect();
             json!(redacted)
         }
         "fs.dirs" => {
