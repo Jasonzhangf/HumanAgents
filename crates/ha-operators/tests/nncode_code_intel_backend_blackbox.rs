@@ -659,19 +659,34 @@ fn code_intel_seatbelt_and_scope_boundary_enforced_under_readonly() {
     );
     ctx_ssh.is_macos_host = true;
     ctx_ssh.macos_seatbelt_available = true;
-    match s5_tool_sandbox_plan().run(&ctx_ssh, ToolSandboxRequest::default()) {
-        Ok(AdmittedToolExecution::ImmediateResult(res)) => {
-            assert!(!res.ok, "sensitive credential --scope must be denied");
-        }
-        Ok(other) => panic!("expected ImmediateResult denial for ~/.ssh scope, got {other:?}"),
-        Err(err) => {
-            let message = format!("{err:#}");
-            assert!(
-                message.contains("repository-relative") || message.contains("sensitive"),
-                "must deny ~/.ssh scope at boundary, got: {message}"
-            );
-        }
-    }
+    assert_eq!(
+        s5_tool_sandbox_plan()
+            .run(&ctx_ssh, ToolSandboxRequest::default())
+            .expect_err("non-repository-relative credential scope must be rejected"),
+        "code-intel boundary rejected: code-intel path must be repository-relative: `~/.ssh`",
+    );
+
+    let tool_ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "task-boundary-ssh",
+        agent_key: Some("proj:worker"),
+        workspace_root: &repo,
+        logs_root: None,
+        sandbox: &sandbox,
+        is_runtime_data_root: false,
+        android_storage_policy: None,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let res = rt.block_on(ha_operators::tool_ops::run_tool_operator_with_cancel(
+        &tool_ctx, &call_ssh, None, None,
+    ));
+    assert!(!res.ok, "sensitive credential scope must fail closed");
+    assert_eq!(
+        res.output,
+        "code-intel boundary rejected: code-intel path must be repository-relative: `~/.ssh`",
+    );
 }
 
 #[test]
