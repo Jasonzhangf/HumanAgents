@@ -6,7 +6,7 @@ use crate::atomic::{atomic_write_json, read_json_optional, validate_safe_segment
 use crate::error::{StoreError, StoreResult};
 pub(crate) use crate::wal_tail::{read_last_seq_from_tail, read_tail_string};
 use crate::wal_tail::{
-    fold_journal_line, read_tail_complete_lines, value_to_journal_entry, FoldFlags,
+    fold_journal_line, read_tail_until_lifecycle, value_to_journal_entry, FoldFlags,
     JOURNAL_HEAD_LINE_CAP, JOURNAL_TAIL_FOLD_BYTES, JOURNAL_TAIL_MAX_BYTES,
 };
 use chrono::Utc;
@@ -511,7 +511,7 @@ impl JsonlStore {
                 head_str.trim_end_matches(&['\r', '\n'][..]).trim(),
                 &folder,
             );
-            let (tail_text, _, _) = read_tail_complete_lines(
+            let (tail_text, _, _) = read_tail_until_lifecycle(
                 &journal_path,
                 JOURNAL_TAIL_FOLD_BYTES,
                 JOURNAL_TAIL_MAX_BYTES,

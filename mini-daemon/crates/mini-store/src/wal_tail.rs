@@ -44,6 +44,20 @@ const TERMINAL_EVENT_KINDS: &[&str] = &[
     "task.archived",
 ];
 
+const LIFECYCLE_OR_CHECKPOINT_KINDS: &[&str] = &[
+    "checkpoint",
+    "task.closed",
+    "task.stopped",
+    "task.failed",
+    "task.completed",
+    "task.archived",
+    "task.snapshot",
+    "task.started",
+    "task.queued",
+    "task.waiting",
+    "task.handoff",
+];
+
 const TERMINAL_STATUS_VALUES: &[&str] = &["succeeded", "stopped", "failed"];
 
 const CHECKPOINT_LIFECYCLE_KEYS: &[&str] = &[
@@ -82,6 +96,32 @@ pub(crate) fn read_tail_string(path: &Path, max_bytes: u64) -> StoreResult<(Stri
         }
     }
     Ok((text, file_len, truncated))
+}
+
+/// Read trailing bytes starting at `initial_bytes`, doubling up to `max_bytes` until at least
+/// one complete line with a lifecycle or `checkpoint` kind is captured (or BOF is reached).
+/// Prevents giant 300 KB+ `checkpoint` lines buried behind small trailing non-lifecycle lines
+/// from being silently dropped outside the tail fold window.
+pub(crate) fn read_tail_until_lifecycle(
+    path: &Path,
+    initial_bytes: u64,
+    max_bytes: u64,
+) -> StoreResult<(String, u64, bool)> {
+    let cap = max_bytes.max(1);
+    let mut window = initial_bytes.max(1).min(cap);
+    loop {
+        let (text, file_len, truncated) = read_tail_string(path, window)?;
+        let has_lifecycle = text.lines().any(|raw| {
+            let trimmed = raw.trim();
+            !trimmed.is_empty()
+                && extract_json_str_field(trimmed, "\"kind\"")
+                    .is_some_and(|k| LIFECYCLE_OR_CHECKPOINT_KINDS.contains(&k))
+        });
+        if !truncated || has_lifecycle || window >= cap {
+            return Ok((text, file_len, truncated));
+        }
+        window = window.saturating_mul(2).min(cap);
+    }
 }
 
 /// Read trailing bytes starting at `initial_bytes`, doubling up to `max_bytes` until at least
@@ -469,6 +509,66 @@ mod tests {
             .expect("some");
         assert_eq!(rebuilt_run.status, TaskStatus::Running);
         assert_eq!(rebuilt_run.stage, TaskStage::Executing);
+
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn giant_checkpoint_followed_by_trailing_non_lifecycle_events_stays_succeeded() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("mini-store-nonlast-ckpt-{}", uuid::Uuid::new_v4().simple()));
+        let store = JsonlStore::new(&root);
+        let tid = "task-nonlast-ckpt";
+        fs::create_dir_all(root.join("tasks").join(tid)).expect("mkdir");
+
+        let pad = "a".repeat(4_000);
+        let big_summary = "c".repeat(320 * 1024);
+        let mut content = format!(
+            "{}\n",
+            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Non-last Ckpt"}})
+        );
+        for s in 2..=180u64 {
+            content.push_str(&format!(
+                "{}\n",
+                json!({"seq":s,"ts":"2026-12-01T01:00:00Z","kind":"tool.result","data":{"output":pad}})
+            ));
+        }
+        content.push_str(&format!(
+            "{}\n",
+            json!({"seq":181,"ts":"2026-12-01T02:00:00Z","kind":"checkpoint","data":{"outcome":"succeeded","summary":big_summary}})
+        ));
+        content.push_str(&format!(
+            "{}\n",
+            json!({"seq":182,"ts":"2026-12-01T02:00:01Z","kind":"task.updated","data":{"note":"post-ckpt"}})
+        ));
+        content.push_str(&format!(
+            "{}\n",
+            json!({"seq":183,"ts":"2026-12-01T02:00:02Z","kind":"task.inbox_presented","data":{"count":1}})
+        ));
+        content.push_str(&format!(
+            "{}\n",
+            json!({"seq":184,"ts":"2026-12-01T02:00:03Z","kind":"tool.call","data":{"name":"read_file"}})
+        ));
+        content.push_str(&format!(
+            "{}\n",
+            json!({"seq":185,"ts":"2026-12-01T02:00:04Z","kind":"tool.result","data":{"ok":true}})
+        ));
+        assert!(content.len() > 1_000_000, "fixture must exceed 1 MB");
+        fs::write(store.journal_path(tid), &content).expect("write fixture");
+
+        let rebuilt = store
+            .rebuild_task_snapshot_from_journal(tid, |snap, entry| {
+                if entry.kind == "checkpoint"
+                    && entry.data.get("outcome").and_then(Value::as_str) == Some("succeeded")
+                {
+                    snap.status = TaskStatus::Succeeded;
+                    snap.stage = TaskStage::Closed;
+                }
+            })
+            .expect("rebuild")
+            .expect("some");
+        assert_eq!(rebuilt.status, TaskStatus::Succeeded);
+        assert_eq!(rebuilt.stage, TaskStage::Closed);
 
         fs::remove_dir_all(&root).expect("cleanup");
     }
