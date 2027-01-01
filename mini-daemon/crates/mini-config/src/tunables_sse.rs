@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 /// Maximum number of recent frames retained for `Last-Event-ID` / `sinceSeq` catch-up.
-pub const SSE_REPLAY_RING_CAPACITY: usize = 2_048;
+pub const SSE_REPLAY_RING_CAPACITY: usize = 4_096;
 
 /// Maximum cumulative encoded byte size retained by `SseReplayRing` before evicting oldest frames.
-pub const SSE_REPLAY_RING_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const SSE_REPLAY_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

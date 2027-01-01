@@ -592,23 +592,36 @@ mod tests {
         .await;
         assert_eq!(state2["unchanged"], true);
 
-        // Legacy SSE emits `event: snapshot` on fresh connect and `event: update` for replayed frames.
+        // Legacy SSE emits clean `event: snapshot` on fresh connect (no replay / no resync)
+        // and `event: update` when reconnecting with `sinceSeq=0`.
         let rt_ver = Arc::clone(&rt);
-        let sse_stream = crate::http::sse::build_legacy_sse_stream(
+        let fresh_stream = crate::http::sse::build_legacy_sse_stream(
             &rt.sse,
             move || rt_ver.tasks_version.load(std::sync::atomic::Ordering::SeqCst),
             "node-boot-1".to_string(),
             &BTreeMap::new(),
             &axum::http::HeaderMap::new(),
         );
-        tokio::pin!(sse_stream);
-        let first = sse_stream.next().await.expect("first sse").expect("ok");
+        tokio::pin!(fresh_stream);
+        let first = fresh_stream.next().await.expect("first sse").expect("ok");
         let first_dbg = format!("{first:?}");
-        assert!(first_dbg.contains("event: \"snapshot\"") || first_dbg.contains("snapshot"), "first={first_dbg}");
+        assert!(first_dbg.contains("snapshot"), "first={first_dbg}");
         assert!(first_dbg.contains("node-boot-1"), "missing bootId: {first_dbg}");
-        let second = sse_stream.next().await.expect("second sse").expect("ok");
-        let second_dbg = format!("{second:?}");
-        assert!(second_dbg.contains("update"), "expected update event, got {second_dbg}");
+        assert!(first_dbg.contains("latestSeq"), "missing latestSeq: {first_dbg}");
+        assert!(!first_dbg.contains("resync"), "fresh connect must not set resync: {first_dbg}");
+
+        let rt_ver2 = Arc::clone(&rt);
+        let replay_stream = crate::http::sse::build_legacy_sse_stream(
+            &rt.sse,
+            move || rt_ver2.tasks_version.load(std::sync::atomic::Ordering::SeqCst),
+            "node-boot-1".to_string(),
+            &BTreeMap::from([("sinceSeq".to_string(), "0".to_string())]),
+            &axum::http::HeaderMap::new(),
+        );
+        tokio::pin!(replay_stream);
+        let replayed = replay_stream.next().await.expect("replayed sse").expect("ok");
+        let replayed_dbg = format!("{replayed:?}");
+        assert!(replayed_dbg.contains("update"), "expected update event, got {replayed_dbg}");
 
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");
