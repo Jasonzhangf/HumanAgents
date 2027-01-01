@@ -18,7 +18,7 @@ const JOURNAL_TAIL_SEQ_BYTES: u64 = 64 * 1024;
 const JOURNAL_HEAD_LINE_CAP: u64 = 32 * 1024;
 
 /// Read at most the trailing `max_bytes` of a file, dropping any partial leading line when truncated.
-fn read_tail_string(path: &Path, max_bytes: u64) -> StoreResult<(String, u64, bool)> {
+pub(crate) fn read_tail_string(path: &Path, max_bytes: u64) -> StoreResult<(String, u64, bool)> {
     let mut file = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok((String::new(), 0, false)),
@@ -43,7 +43,7 @@ fn read_tail_string(path: &Path, max_bytes: u64) -> StoreResult<(String, u64, bo
 }
 
 /// Fast O(1) tail lookup of the highest `seq` in a JSONL journal file (reads <= 64 KB).
-fn read_last_seq_from_tail(path: &Path) -> StoreResult<u64> {
+pub(crate) fn read_last_seq_from_tail(path: &Path) -> StoreResult<u64> {
     let (tail, _, _) = read_tail_string(path, JOURNAL_TAIL_SEQ_BYTES)?;
     for line in tail.lines().rev() {
         let trimmed = line.trim();

@@ -310,7 +310,7 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         ("lastActivityAt", json!(t.updated_at)),
         ("lastExecutionAt", json!(t.updated_at)),
         ("availableOperations", json!(ops)),
-        ("liveStats", json!({})),
+        ("liveStats", t.extra.get("liveStats").cloned().unwrap_or_else(|| json!({}))),
         ("treeDescendantCount", json!(0)),
         ("treeLiveDescendantCount", json!(0)),
         ("treeEffectiveStatus", json!(status_str(t.status))),

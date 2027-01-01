@@ -4,15 +4,16 @@
 
 use crate::projection::is_task_archived;
 use crate::runtime::MiniRuntime;
-use crate::turn_loop::MultiTurnRequest;
+use crate::scheduler::{SlotPermits, TaskSignal};
+use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use mini_config::{EventScope, TaskErrorInfo, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{interval, Duration};
 
@@ -151,13 +152,66 @@ fn is_dispatch_eligible(task: &TaskSnapshot, now: u64, cooldowns: &BTreeMap<Stri
     true
 }
 
+/// Interleave eligible tasks across projects in round-robin order so one busy project
+/// never starves others. Projects containing resumed tasks are ordered ahead in each round.
+fn round_robin_by_project(
+    eligible: Vec<TaskSnapshot>,
+    resumed_set: &BTreeSet<String>,
+) -> Vec<TaskSnapshot> {
+    let mut by_proj: BTreeMap<String, Vec<TaskSnapshot>> = BTreeMap::new();
+    for task in eligible {
+        let pkey = task
+            .project_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "global".to_string());
+        by_proj.entry(pkey).or_default().push(task);
+    }
+    let mut groups: Vec<(bool, String, VecDeque<TaskSnapshot>)> = by_proj
+        .into_iter()
+        .map(|(pkey, mut tasks)| {
+            tasks.sort_by(|a, b| {
+                let ar = resumed_set.contains(&a.task_id);
+                let br = resumed_set.contains(&b.task_id);
+                br.cmp(&ar).then_with(|| b.updated_at.cmp(&a.updated_at))
+            });
+            let has_resumed = tasks.iter().any(|t| resumed_set.contains(&t.task_id));
+            (has_resumed, pkey, VecDeque::from(tasks))
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        b.0.cmp(&a.0).then_with(|| {
+            let at = a.2.front().map(|t| t.updated_at.as_str()).unwrap_or("");
+            let bt = b.2.front().map(|t| t.updated_at.as_str()).unwrap_or("");
+            bt.cmp(at).then_with(|| a.1.cmp(&b.1))
+        })
+    });
+    let mut out = Vec::new();
+    loop {
+        let mut progressed = false;
+        for (_, _, q) in &mut groups {
+            if let Some(t) = q.pop_front() {
+                out.push(t);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
+}
+
 async fn run_one_dispatched_task(
     rt: Arc<MiniRuntime>,
-    mut task: TaskSnapshot,
+    task: TaskSnapshot,
+    agent_key: String,
+    role: String,
+    permits: SlotPermits,
+    sig_rx: watch::Receiver<TaskSignal>,
     cooldowns: Arc<Mutex<BTreeMap<String, u64>>>,
 ) {
     let task_id = task.task_id.clone();
-    let (agent_key, role) = infer_agent_and_role(&task);
     let workspace_root = task
         .extra
         .get("workspaceCwd")
@@ -165,24 +219,18 @@ async fn run_one_dispatched_task(
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(rt.data_root().to_path_buf()));
-
-    task.status = TaskStatus::Running;
-    task.stage = TaskStage::Executing;
-    task.current_owner = agent_key.clone();
-    task.owner_epoch = task.owner_epoch.saturating_add(1);
-    task.updated_at = now_rfc3339();
-    rt.store.update_task_in_memory(task.clone());
-    append_lifecycle_event(
-        &rt,
-        &task_id,
-        "task.started",
-        BTreeMap::from([("holder".to_string(), json!(agent_key))]),
-    );
-    publish_task_state(&rt, &task);
+    let session_id = task
+        .extra
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_string();
 
     let req = MultiTurnRequest {
         task_id: task_id.clone(),
         agent_key,
+        session_id,
         role,
         project_id: task.project_id.clone(),
         message: task.directive.clone(),
@@ -192,9 +240,10 @@ async fn run_one_dispatched_task(
         estimated_context_tokens: None,
         context_window_tokens: None,
         scripted_steps: Vec::new(),
+        record_user_chat: false,
     };
 
-    match rt.run_multi_turn(req).await {
+    match run_multi_turn_agent_with_permits(Arc::clone(&rt), req, Some((permits, sig_rx))).await {
         Ok(outcome) => {
             cooldowns.lock().await.remove(&task_id);
             let mut latest = rt
@@ -303,11 +352,9 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                     continue;
                 }
             }
-            let active_now = rt.scheduler.active_count();
-            if active_now >= rt.scheduler.global_limit {
+            if rt.scheduler.global_semaphore().available_permits() == 0 {
                 continue;
             }
-            let slots = rt.scheduler.global_limit.saturating_sub(active_now);
             let now = now_ms();
             let cd = cooldowns.lock().await.clone();
             let resumed_set = rt
@@ -316,7 +363,7 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                 .map(|g| g.clone())
                 .unwrap_or_default();
             let snap = rt.store.snapshot();
-            let mut eligible: Vec<TaskSnapshot> = snap
+            let eligible: Vec<TaskSnapshot> = snap
                 .tasks
                 .values()
                 .filter(|t| {
@@ -326,18 +373,46 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                 })
                 .cloned()
                 .collect();
-            eligible.sort_by(|a, b| {
-                let ar = resumed_set.contains(&a.task_id);
-                let br = resumed_set.contains(&b.task_id);
-                br.cmp(&ar).then_with(|| b.updated_at.cmp(&a.updated_at))
-            });
-            for task in eligible.into_iter().take(slots) {
+            for mut task in round_robin_by_project(eligible, &resumed_set) {
+                if rt.scheduler.global_semaphore().available_permits() == 0 {
+                    break;
+                }
+                let pkey = task
+                    .project_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("global");
+                let Some(permits) = rt.scheduler.try_acquire_slot(pkey) else {
+                    continue;
+                };
                 if let Ok(mut guard) = rt.resumed_task_ids.lock() {
                     guard.remove(&task.task_id);
                 }
+                let (agent_key, role) = infer_agent_and_role(&task);
+                let sig_rx = rt.scheduler.register_active(
+                    &task.task_id,
+                    task.project_id.clone(),
+                    agent_key.clone(),
+                );
+                task.status = TaskStatus::Running;
+                task.stage = TaskStage::Executing;
+                task.current_owner = agent_key.clone();
+                task.owner_epoch = task.owner_epoch.saturating_add(1);
+                task.updated_at = now_rfc3339();
+                rt.store.update_task_in_memory(task.clone());
+                append_lifecycle_event(
+                    &rt,
+                    &task.task_id,
+                    "task.started",
+                    BTreeMap::from([("holder".to_string(), json!(agent_key))]),
+                );
+                publish_task_state(&rt, &task);
+
                 let rt_c = Arc::clone(&rt);
                 let cd_c = Arc::clone(&cooldowns);
-                tokio::spawn(run_one_dispatched_task(rt_c, task, cd_c));
+                tokio::spawn(run_one_dispatched_task(
+                    rt_c, task, agent_key, role, permits, sig_rx, cd_c,
+                ));
             }
         }
     })
@@ -497,5 +572,52 @@ mod tests {
         assert_eq!(list[0].task_id, older.task_id);
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn try_acquire_slot_never_leaks_global_permit_when_project_saturated() {
+        let sched = crate::scheduler::RunToYieldScheduler::new(2, 1);
+        let p_a = sched.try_acquire_slot("proj-a").expect("slot A");
+        // Second task in proj-a must fail project limit WITHOUT consuming global permit.
+        assert!(sched.try_acquire_slot("proj-a").is_none());
+        assert_eq!(sched.global_semaphore().available_permits(), 1);
+        // Task in proj-b can acquire the remaining global permit cleanly.
+        let p_b = sched.try_acquire_slot("proj-b").expect("slot B");
+        assert_eq!(sched.global_semaphore().available_permits(), 0);
+        // proj-c fails cleanly when global is full without leaking proj-c permit.
+        assert!(sched.try_acquire_slot("proj-c").is_none());
+        assert_eq!(sched.project_semaphore("proj-c").available_permits(), 1);
+        drop(p_a);
+        drop(p_b);
+        assert_eq!(sched.global_semaphore().available_permits(), 2);
+    }
+
+    #[test]
+    fn round_robin_by_project_interleaves_fairly() {
+        let mk = |id: &str, proj: &str, ts: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": id,
+                "title": id,
+                "directive": "run",
+                "projectId": proj,
+                "currentOwner": format!("{proj}:explicit"),
+                "status": "queued",
+                "stage": "dispatching",
+                "updatedAt": ts
+            }))
+            .expect("task")
+        };
+        let eligible = vec![
+            mk("a1", "proj-a", "2027-01-01T00:05:00Z"),
+            mk("a2", "proj-a", "2027-01-01T00:04:00Z"),
+            mk("b1", "proj-b", "2027-01-01T00:03:00Z"),
+            mk("c1", "proj-c", "2027-01-01T00:02:00Z"),
+        ];
+        let mut resumed = BTreeSet::new();
+        resumed.insert("c1".to_string());
+        let ordered = round_robin_by_project(eligible, &resumed);
+        let ids: Vec<&str> = ordered.iter().map(|t| t.task_id.as_str()).collect();
+        // Round 0: proj-c (resumed), proj-a (newest non-resumed), proj-b; Round 1: a2.
+        assert_eq!(ids, vec!["c1", "a1", "b1", "a2"]);
     }
 }

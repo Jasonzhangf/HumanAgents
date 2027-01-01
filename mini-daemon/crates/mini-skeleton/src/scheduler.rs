@@ -7,7 +7,43 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+
+/// Permits held by a running task, ordered `project` before `global` to prevent
+/// global-permit starvation when one project saturates its per-project limit.
+pub struct SlotPermits {
+    _project: OwnedSemaphorePermit,
+    _global: OwnedSemaphorePermit,
+}
+
+/// RAII guard ensuring `unregister_active` always executes on every exit path
+/// (including early errors) before semaphore permits are released.
+pub struct ActiveTaskGuard {
+    scheduler: Arc<RunToYieldScheduler>,
+    task_id: String,
+    _permits: Option<SlotPermits>,
+}
+
+impl ActiveTaskGuard {
+    pub fn new(
+        scheduler: Arc<RunToYieldScheduler>,
+        task_id: String,
+        permits: SlotPermits,
+    ) -> Self {
+        Self {
+            scheduler,
+            task_id,
+            _permits: Some(permits),
+        }
+    }
+}
+
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        self.scheduler.unregister_active(&self.task_id);
+        drop(self._permits.take());
+    }
+}
 
 /// Live control signal sent to an active task loop via `steer`/`stop`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +120,36 @@ impl RunToYieldScheduler {
             ),
             Err(_) => Arc::new(Semaphore::new(self.project_limit)),
         }
+    }
+
+    /// Non-blocking permit acquisition: acquires per-project permit FIRST, then global.
+    /// If global is full, the project permit drops immediately (zero deadlock/starvation).
+    pub fn try_acquire_slot(&self, project_id: &str) -> Option<SlotPermits> {
+        let proj = self.project_semaphore(project_id).try_acquire_owned().ok()?;
+        let global = self.global_semaphore().try_acquire_owned().ok()?;
+        Some(SlotPermits {
+            _project: proj,
+            _global: global,
+        })
+    }
+
+    /// Async permit acquisition in strict `project -> global` order so direct callers
+    /// cannot hold a global permit hostage while blocked on a project limit.
+    pub async fn acquire_slot(&self, project_id: &str) -> Result<SlotPermits, String> {
+        let proj = self
+            .project_semaphore(project_id)
+            .acquire_owned()
+            .await
+            .map_err(|e| e.to_string())?;
+        let global = self
+            .global_semaphore()
+            .acquire_owned()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(SlotPermits {
+            _project: proj,
+            _global: global,
+        })
     }
 
     /// Register a running task and obtain its `watch::Receiver<TaskSignal>`.
