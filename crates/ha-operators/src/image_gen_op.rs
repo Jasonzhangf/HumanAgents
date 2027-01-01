@@ -318,17 +318,31 @@ pub fn decode_image_bytes(
     })
 }
 
+// @table:protocols object=ImageAspectRatioSizeAlias module=image_gen_op dir=alias protocol=image-aspect-ratio-size
+const IMAGE_ASPECT_RATIO_SIZE_ALIAS_TABLE: &[(&str, &str)] = &[
+    ("1:1", "1024x1024"),
+    ("square", "1024x1024"),
+    ("16:9", "1536x1024"),
+    ("3:2", "1536x1024"),
+    ("4:3", "1536x1024"),
+    ("landscape", "1536x1024"),
+    ("9:16", "1024x1536"),
+    ("2:3", "1024x1536"),
+    ("3:4", "1024x1536"),
+    ("portrait", "1024x1536"),
+    ("auto", "auto"),
+];
+
 pub fn normalize_image_size(size: Option<&str>, aspect_ratio: Option<&str>) -> Option<String> {
     if let Some(s) = parse_gate::first_non_empty(&[size.as_deref()]) {
         return Some(s.to_string());
     }
-    match aspect_ratio.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("1:1") | Some("square") => Some("1024x1024".to_string()),
-        Some("16:9") | Some("3:2") | Some("4:3") | Some("landscape") => Some("1536x1024".to_string()),
-        Some("9:16") | Some("2:3") | Some("3:4") | Some("portrait") => Some("1024x1536".to_string()),
-        Some("auto") => Some("auto".to_string()),
-        _ => None,
-    }
+    let normalized_aspect = aspect_ratio.map(|s| s.trim().to_ascii_lowercase());
+    appsdk_table_engine::find_rule(IMAGE_ASPECT_RATIO_SIZE_ALIAS_TABLE, |row| {
+        Some(row.0) == normalized_aspect.as_deref()
+    })
+    .expect("IMAGE_ASPECT_RATIO_SIZE_ALIAS_TABLE aliases must be unique")
+    .map(|row| row.1.to_string())
 }
 
 /// Derives OpenAI/Codex `/images/generations` or `/images/edits` URL from a provider `base_url`.

@@ -74,16 +74,28 @@ pub enum PowerTier {
     UltraLowPower,
 }
 
+// @table:protocols object=PowerTierAlias module=system_metrics_op dir=alias protocol=power-tier
+const POWER_TIER_ALIAS_TABLE: &[(&str, PowerTier)] = &[
+    ("normal", PowerTier::Normal),
+    ("default", PowerTier::Normal),
+    ("standard", PowerTier::Normal),
+    ("low_power", PowerTier::LowPower),
+    ("low-power", PowerTier::LowPower),
+    ("lowpower", PowerTier::LowPower),
+    ("low", PowerTier::LowPower),
+    ("ultra_low_power", PowerTier::UltraLowPower),
+    ("ultra-low-power", PowerTier::UltraLowPower),
+    ("ultralowpower", PowerTier::UltraLowPower),
+    ("ultra", PowerTier::UltraLowPower),
+    ("edge", PowerTier::UltraLowPower),
+];
+
 impl PowerTier {
     pub fn parse_wire(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "normal" | "default" | "standard" => Some(Self::Normal),
-            "low_power" | "low-power" | "lowpower" | "low" => Some(Self::LowPower),
-            "ultra_low_power" | "ultra-low-power" | "ultralowpower" | "ultra" | "edge" => {
-                Some(Self::UltraLowPower)
-            }
-            _ => None,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        appsdk_table_engine::find_rule(POWER_TIER_ALIAS_TABLE, |row| row.0 == normalized.as_str())
+            .expect("POWER_TIER_ALIAS_TABLE aliases must be unique")
+            .map(|row| row.1)
     }
 
     pub fn as_str(self) -> &'static str {

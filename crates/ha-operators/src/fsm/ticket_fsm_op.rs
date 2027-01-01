@@ -89,6 +89,14 @@ pub struct TicketKindSpecView {
     pub default_task_kind: TaskKind,
 }
 
+// @table:protocols object=LegacyTicketKindSpec module=fsm dir=alias protocol=legacy-ticket-kind-spec
+const LEGACY_TICKET_KIND_SPEC_TABLE: &[(&str, &str, TaskKind)] = &[
+    ("task", "task", TaskKind::Fast),
+    ("review", "review", TaskKind::Search),
+    ("subticket", "review", TaskKind::Search),
+    ("audit", "review", TaskKind::Search),
+];
+
 /// Pure zero-table projection from Direction A's `SWARM_DISPATCH_ADMISSION_TABLE`
 /// (with read-only compatibility for legacy pre-migration ticket records in `tickets.jsonl`).
 pub fn lookup_ticket_kind_spec(raw_kind: &str) -> Option<TicketKindSpecView> {
@@ -107,23 +115,17 @@ pub fn lookup_ticket_kind_spec(raw_kind: &str) -> Option<TicketKindSpecView> {
     }
     // Historical read-only compatibility for pre-Contract-1 persisted tickets in `tickets.jsonl`
     // (NOT accepted by `classify_ticket_dispatch_kind` for new ticket creation).
-    match norm.as_str() {
-        "task" => Some(TicketKindSpecView {
-            kind: "task",
-            require_bug_ids: false,
-            expected_bug_kind: None,
-            requires_review: false,
-            default_task_kind: TaskKind::Fast,
-        }),
-        "review" | "subticket" | "audit" => Some(TicketKindSpecView {
-            kind: "review",
-            require_bug_ids: false,
-            expected_bug_kind: None,
-            requires_review: false,
-            default_task_kind: TaskKind::Search,
-        }),
-        _ => None,
-    }
+    appsdk_table_engine::find_rule(LEGACY_TICKET_KIND_SPEC_TABLE, |row| {
+        row.0 == norm.as_str()
+    })
+    .expect("LEGACY_TICKET_KIND_SPEC_TABLE aliases must be unique")
+    .map(|row| TicketKindSpecView {
+        kind: row.1,
+        require_bug_ids: false,
+        expected_bug_kind: None,
+        requires_review: false,
+        default_task_kind: row.2,
+    })
 }
 
 

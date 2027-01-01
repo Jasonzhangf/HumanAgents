@@ -4,16 +4,9 @@ use ha_compile_gate::*;
 
 /// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-operators`.
 const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "android_storage_policy_op.rs::is_valid_mount_alias",
     "bug_op.rs::apply_bug_journal_entry",
-    "cache_slot_op.rs::is_non_public_host",
-    "charter_op.rs::CharterStatus::parse_str",
-    "charter_op.rs::CrossProjectSyncMode::parse_str",
-    "charter_op.rs::DeliveryStopPolicy::parse_str",
     "charter_op.rs::parse_project_charter_md",
     "checkpoint_op.rs::build_path_keyed_file_working_set",
-    "checkpoint_op.rs::normalize_checkpoint_tag",
-    "checkpoint_op.rs::outcome_status_auto_tag",
     "chrome_cdp_op.rs::chrome_cdp_exec_op",
     "code_intel/engine/calls_flow.rs::extract_calls_in_function",
     "code_intel/engine/calls_flow.rs::trace_calls",
@@ -26,19 +19,12 @@ const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
     "codec_responses.rs::raw_responses_event_is_first_response",
     "codec_responses.rs::raw_responses_event_is_heartbeat",
     "codec_responses.rs::responses_item_is_nonempty_first_response",
-    "fsm/approval_policy_op.rs::authorize_approval_resolution_with_role",
     "fsm/approval_policy_op.rs::upsert_or_append_habits_markdown",
     "fsm/dispatch_policy_op/swarm_send.rs::resolve_swarm_redelivery",
     "fsm/hot_override_fsm_op.rs::validate_relative_override_path",
-    "fsm/object_coupling_table.rs::CloseOutcomeKind::from_outcome_str",
     "fsm/plugin_lifecycle_fsm_op.rs::PLUGIN_MANIFEST_VALIDATORS",
-    "fsm/task_fsm_op.rs::STAGE_UPDATES",
     "fsm/ticket_fsm_op.rs::apply_ticket_journal_entry",
-    "fsm/ticket_fsm_op.rs::lookup_ticket_kind_spec",
-    "image_gen_op.rs::normalize_image_size",
     "model_sample_op.rs::collect_json_files",
-    "patrol_op.rs::resolve_timezone_offset",
-    "system_metrics_op.rs::PowerTier::parse_wire",
     "tool_ops/fs_sandbox/path_utils.rs::matches_destructive_detector",
     "tool_ops/readonly_plan.rs::plan_readonly_exec",
     "tool_ops/readonly_plan.rs::readonly_diff_revisions",
@@ -54,6 +40,8 @@ const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
     "zterm_bridge_op.rs::detect_zterm_shell_kind",
     "zterm_bridge_op.rs::extract_delivery_targets_from_directory",
     "zterm_bridge_op.rs::resolve_zterm_runtime_path_with_env",
+    "checkpoint_op.rs::normalize_checkpoint_tag",
+    "checkpoint_op.rs::outcome_status_auto_tag",
 ];
 
 fn main() {
