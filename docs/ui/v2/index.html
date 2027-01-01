@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="b1fe516467cf09f5" />
+  <meta name="ha-ui-build-id" content="171a543acc9d865e" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -144,6 +144,8 @@
     let activeSseBaseUrl = '';
     let activeServerBootId = '';
     let lastSseSeq = 0;
+    const MAX_SSE_FRAME_WASM_CHARS = 512 * 1024;
+    let lastOversizedSseResyncAt = 0;
     let sseReconnectTimer = 0;
     let sseDisconnectPending = false;
     let liveConnectionReported = null;
@@ -3751,6 +3753,20 @@
       reportLiveConnection(true);
       if (eventName === 'heartbeat') return;
       const seqNum = seqNumRaw !== null && seqNumRaw !== undefined && seqNumRaw !== '' ? Number(seqNumRaw) : null;
+      if (typeof rawData === 'string' && rawData.length > MAX_SSE_FRAME_WASM_CHARS) {
+        if (seqNum !== null) {
+          advanceV2SseSeq(seqNum);
+        } else {
+          const m = rawData.slice(0, 256).match(/"seq"\s*:\s*(\d+)/);
+          if (m) advanceV2SseSeq(Number(m[1]));
+        }
+        const now = Date.now();
+        if (now - lastOversizedSseResyncAt >= 3000) {
+          lastOversizedSseResyncAt = now;
+          dispatchAction({ act: 'refresh_live_state' }, true);
+        }
+        return;
+      }
       let parsed = null;
       if (rawData) {
         try { parsed = JSON.parse(rawData); } catch {}
