@@ -545,6 +545,18 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
     Value::Object(obj)
 }
 
+pub fn canonical_chat_session_id(raw: Option<&str>) -> String {
+    raw.map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("task-")).unwrap_or("main").to_string()
+}
+
+pub fn project_task_for_ui_merged(t: &TaskSnapshot) -> Value {
+    let mut task_val = project_task_for_ui(t);
+    if let (Some(dst), Ok(Value::Object(raw_map))) = (task_val.as_object_mut(), serde_json::to_value(t)) {
+        for (k, v) in raw_map { dst.entry(k).or_insert(v); }
+    }
+    task_val
+}
+
 /// Build the exact `ha-ui` `projection` object `{ tasksVersion, global, projects, agents }`
 /// matching `ha_types::AuthoritativeStatusProjection` 1:1.
 pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value {

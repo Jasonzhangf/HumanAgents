@@ -609,16 +609,13 @@ impl ToolRuntimeHooks for MiniRuntime {
         present: bool,
         title: Option<&str>,
     ) -> Result<Value, String> {
-        let session_id = self
-            .store
-            .snapshot()
-            .tasks
-            .get(task_id)
-            .and_then(|t| t.extra.get("sessionId").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("main")
-            .to_string();
+        let session_id = crate::projection::canonical_chat_session_id(
+            self.store
+                .snapshot()
+                .tasks
+                .get(task_id)
+                .and_then(|t| t.extra.get("sessionId").and_then(Value::as_str)),
+        );
         if let Err(err) = self.store.append_chat_message_envelope(
             agent_key,
             &session_id,

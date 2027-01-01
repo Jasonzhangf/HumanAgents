@@ -492,9 +492,10 @@ pub(crate) fn deliver_assistant_chat_message(
     task_id: &str,
     content: &str,
 ) {
+    let session_id = crate::projection::canonical_chat_session_id(Some(session_id));
     if let Err(err) = rt
         .store
-        .append_chat_message_envelope(agent_key, session_id, "assistant", content, Some(task_id))
+        .append_chat_message_envelope(agent_key, &session_id, "assistant", content, Some(task_id))
     {
         log_warn("append final assistant chat message", err);
     }

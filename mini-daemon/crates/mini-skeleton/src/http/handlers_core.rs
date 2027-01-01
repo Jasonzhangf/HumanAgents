@@ -147,13 +147,14 @@ fn get_snapshot_response<T: serde::Serialize>(
 }
 
 pub async fn list_tasks(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    list_snapshot_response(&rt, "tasks", |s| {
-        s.tasks
-            .values()
-            .filter(|t| !crate::projection::is_phantom_uncreated_task(t))
-            .cloned()
-            .collect()
-    })
+    let snap = rt.store.snapshot();
+    let tasks: Vec<Value> = snap
+        .tasks
+        .values()
+        .filter(|t| !crate::projection::is_phantom_uncreated_task(t))
+        .map(crate::projection::project_task_for_ui_merged)
+        .collect();
+    Json(json!({ "ok": true, "tasks": tasks }))
 }
 
 pub async fn create_task(
@@ -212,12 +213,7 @@ pub async fn get_task(
     };
     // Merge projected `ha-ui` fields with raw snapshot fields so unknown `extra` fields
     // (`nestedFuture`, `pendingAsk`, `lastError`, etc.) are never dropped.
-    let mut task_val = crate::projection::project_task_for_ui(&task);
-    if let (Some(dst), Ok(Value::Object(raw_map))) = (task_val.as_object_mut(), serde_json::to_value(&task)) {
-        for (k, v) in raw_map {
-            dst.entry(k).or_insert(v);
-        }
-    }
+    let task_val = crate::projection::project_task_for_ui_merged(&task);
     (
         StatusCode::OK,
         Json(json!({
@@ -492,7 +488,10 @@ pub async fn chat_sessions_search(
     let matches: Vec<_> = ledger
         .sessions
         .values()
-        .filter(|s| needle.is_empty() || s.title.to_ascii_lowercase().contains(&needle))
+        .filter(|s| {
+            !s.session_id.trim().starts_with("task-")
+                && (needle.is_empty() || s.title.to_ascii_lowercase().contains(&needle))
+        })
         .cloned()
         .collect();
     Json(json!({ "ok": true, "query": needle, "sessions": matches }))
@@ -772,6 +771,12 @@ model = "auto"
         assert_eq!(st, StatusCode::OK);
         assert_eq!(full["task"]["boardLane"], "waiting");
         assert_eq!(full["journalIncremental"], false);
+        let Json(listed) = list_tasks(State(Arc::clone(&rt))).await;
+        let listed_t = listed["tasks"].as_array().expect("tasks array").iter().find(|x| x["taskId"] == t.task_id).expect("task in list");
+        assert_eq!(listed_t["semanticStage"], "排队中");
+        assert!(listed_t["liveStats"].is_object());
+        assert_eq!(crate::projection::canonical_chat_session_id(Some("task-f2a4936b")), "main");
+        assert_eq!(crate::projection::canonical_chat_session_id(Some("sess-42")), "sess-42");
         let full_arr = full["journal"].as_array().expect("journal array");
         assert!(full_arr.len() >= 2);
         let latest_seq = full["journalLatestSeq"].as_u64().expect("latest seq");
