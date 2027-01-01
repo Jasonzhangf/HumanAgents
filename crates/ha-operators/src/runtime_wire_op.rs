@@ -660,6 +660,8 @@ pub fn is_chat_reset_boundary_journal_kind(kind: &str) -> bool {
 // @table:protocols id=ha_operators.rt_swarm_board_role_mention_token object=RtSwarmBoardRoleMentionToken module=runtime_wire_op direction=inbound protocol=rt-swarm-board-role-mention-token
 pub const SWARM_BOARD_ROLE_MENTION_TOKEN_TABLE: &[(&str, bool)] = &[
     ("all", true),
+    ("ceo", true),
+    ("explicit", true),
     ("leader", true),
     ("lead", true),
     ("coordinator", true),

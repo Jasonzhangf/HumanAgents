@@ -1214,9 +1214,36 @@
         "version": 1
       },
       "version": 45
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我同意都是按你的推荐来做 唯一的区别是我们一次性做完收工 swarm it",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-unified-scoped-board-20261231",
+        "requirement_id": "humanagent-unified-scoped-board",
+        "text": "Replace multi-hop relay and heavy Kanban UI with Unified Scoped Board, @mention wake table, non-blocking automated Ticket FSM, scoped HTTP board query route, and flat 2-tab Dialogue/Board UI.\nappsdk-feature: {\"feature_id\":\"FEAT-unified-scoped-board\",\"files\":[\"crates/ha-operators/src/fsm/ticket_fsm_op.rs\",\"crates/ha-operators/src/runtime_wire_op.rs\",\"crates/ha-operators/src/subjects/s11_project_center/project_center_op/swarm_wake.rs\",\"crates/ha-server/src/routes/query_table.rs\",\"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\"crates/ha-ui/src/chips/project_global_panels_chip.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/wire_tables.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib --quiet && cargo test -p ha-ui --lib --quiet && cargo test -p ha-server --lib query_table --quiet && pnpm run test:gates\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我同意都是按你的推荐来做 唯一的区别是我们一次性做完收工 swarm it",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-unified-scoped-board",
+        "status": "active",
+        "text": "Replace multi-hop relay and heavy Kanban UI with Unified Scoped Board, @mention wake table, non-blocking automated Ticket FSM, scoped HTTP board query route, and flat 2-tab Dialogue/Board UI.\nappsdk-feature: {\"feature_id\":\"FEAT-unified-scoped-board\",\"files\":[\"crates/ha-operators/src/fsm/ticket_fsm_op.rs\",\"crates/ha-operators/src/runtime_wire_op.rs\",\"crates/ha-operators/src/subjects/s11_project_center/project_center_op/swarm_wake.rs\",\"crates/ha-server/src/routes/query_table.rs\",\"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\"crates/ha-ui/src/chips/project_global_panels_chip.rs\",\"crates/ha-ui/src/live_sync/bootstrap.rs\",\"crates/ha-ui/src/wire_tables.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib --quiet && cargo test -p ha-ui --lib --quiet && cargo test -p ha-server --lib query_table --quiet && pnpm run test:gates\"}",
+        "version": 1
+      },
+      "version": 46
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 45
+  "version": 46
 }

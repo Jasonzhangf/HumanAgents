@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="1e82c390ef4df800" />
+  <meta name="ha-ui-build-id" content="e9ef59acaf008add" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2449,7 +2449,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-model-row', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-dag-node-id'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-model-row', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-board-stream-filter', 'data-swarm-board-post', 'data-dag-node-id'];
     let globalSearchDebounceTimer = 0;
     function inferShellTier(widthPx) {
       const w = Number(widthPx) || window.innerWidth || 1280;
@@ -3367,8 +3367,38 @@
         tickLiveTimers();
         syncLiveAutoscroll();
         if (typeof drawHaDagEdges === 'function') requestAnimationFrame(drawHaDagEdges);
+        if (typeof applyBoardStreamFilter === 'function') applyBoardStreamFilter();
       }
       return domTouched;
+    }
+
+    function applyBoardStreamFilter(modeOverride) {
+      const mode = modeOverride || window.__haBoardStreamFilter || 'all';
+      window.__haBoardStreamFilter = mode;
+      document.querySelectorAll('.ha-sb-stream-section').forEach((section) => {
+        const bar = section.querySelector('.ha-sb-filter-bar');
+        if (bar) {
+          bar.querySelectorAll('[data-board-stream-filter]').forEach((pill) => {
+            const act = pill.dataset.boardStreamFilter === mode;
+            pill.classList.toggle('is-active', act);
+            pill.setAttribute('aria-pressed', act ? 'true' : 'false');
+          });
+        }
+        const list = section.querySelector('.ha-sb-stream-list');
+        if (list) {
+          list.dataset.activeFilter = mode;
+          let visibleCount = 0;
+          list.querySelectorAll('.ha-sb-msg-row').forEach((row) => {
+            const show = mode === 'all'
+              || (mode === 'assign_done' && row.dataset.msgAssignDone === '1')
+              || (mode === 'mentions_me' && row.dataset.msgMentionsMe === '1');
+            row.hidden = !show;
+            if (show) visibleCount += 1;
+          });
+          const emptyEl = list.querySelector('.ha-sb-filter-empty');
+          if (emptyEl) emptyEl.hidden = visibleCount > 0;
+        }
+      });
     }
 
     function drawHaDagEdges() {
@@ -4469,7 +4499,7 @@
       }
 
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], [data-board-root], [data-board-back], [data-board-node], [data-board-jump-node], [data-board-clear-node], [data-board-proj], [data-board-comm-filter], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], [data-board-root], [data-board-back], [data-board-node], [data-board-jump-node], [data-board-clear-node], [data-board-proj], [data-board-comm-filter], [data-board-stream-filter], [data-swarm-board-post], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       if (Date.now() < suppressSessionClickUntil && btn.classList && btn.classList.contains('session-row')) {
@@ -4560,6 +4590,63 @@
       if (ds.boardCommFilter) {
         ev.preventDefault();
         return void dispatchAction({ act: 'board_ui_control', op: 'set_comm_filter', value: ds.boardCommFilter }, true);
+      }
+      if (ds.boardStreamFilter) {
+        ev.preventDefault();
+        applyBoardStreamFilter(ds.boardStreamFilter);
+        return;
+      }
+      if (ds.swarmBoardPost) {
+        ev.preventDefault();
+        const postBar = btn.closest('.ha-sb-post-bar');
+        const inputEl = postBar ? postBar.querySelector('[data-swarm-board-post-input]') : null;
+        const errEl = postBar && postBar.nextElementSibling && postBar.nextElementSibling.classList.contains('ha-sb-post-error')
+          ? postBar.nextElementSibling
+          : null;
+        const text = inputEl ? inputEl.value.trim() : '';
+        const projectId = ds.projectId || (inputEl && inputEl.dataset.projectId) || '';
+        const rootTaskId = ds.rootTaskId || (inputEl && inputEl.dataset.rootTaskId) || '';
+        if (!text || !projectId) return;
+        const mentions = Array.from(new Set((text.match(/@([A-Za-z0-9_.:-]+)/g) || []).map((m) => m.slice(1))));
+        const base = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
+        const tok = readStored(DAEMON_TOKEN_KEY);
+        const headers = { 'Content-Type': 'application/json' };
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+        btn.disabled = true;
+        if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+        fetch(`${base}/api/op/project/${encodeURIComponent(projectId)}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            op: 'swarm_post',
+            text,
+            rootTaskId: rootTaskId || null,
+            mentions,
+          }),
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              let raw = '';
+              try {
+                raw = await res.text();
+              } catch (err) {
+                raw = 'HTTP ' + res.status + ' (' + (err && err.message ? err.message : 'unreadable body') + ')';
+              }
+              throw new Error(raw || ('HTTP ' + res.status));
+            }
+            if (inputEl) inputEl.value = '';
+            dispatchAction({ act: 'board_ui_control', op: 'back', value: '' }, true);
+          })
+          .catch((e) => {
+            if (errEl) {
+              errEl.textContent = `发送失败：${String(e && e.message ? e.message : e)}`;
+              errEl.hidden = false;
+            }
+          })
+          .finally(() => {
+            btn.disabled = false;
+          });
+        return;
       }
 
       if (ds.androidCmd) {
@@ -5889,6 +5976,15 @@
               ? document.querySelector(`[data-ask-custom-submit="${askTid}"]`)
               : (appTid ? document.querySelector(`[data-approval-custom-submit="${appTid}"]`) : null));
           if (btn) btn.click();
+        }
+        return;
+      }
+      if (ev.target && ev.target.classList && ev.target.classList.contains('ha-sb-post-input')) {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          const bar = ev.target.closest('.ha-sb-post-bar');
+          const btn = bar && bar.querySelector('[data-swarm-board-post]');
+          if (btn && !btn.disabled) btn.click();
         }
         return;
       }

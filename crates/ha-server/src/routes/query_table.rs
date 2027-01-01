@@ -368,6 +368,29 @@ pub struct SwarmBoardQuery {
     pub kind: Option<String>,
     #[serde(rename = "fromTaskId")]
     pub from_task_id: Option<String>,
+    pub scope: Option<String>,
+    pub filter: Option<String>,
+    #[serde(rename = "agentKey")]
+    pub agent_key: Option<String>,
+}
+
+use ha_operators::project_center_op::{
+    normalize_swarm_board_filter, normalize_swarm_board_scope, SwarmBoardScope,
+};
+
+fn viewer_mentions_from_agent_key(agent_key: Option<&str>) -> Option<Vec<String>> {
+    agent_key
+        .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|v| {
+            let mut out = vec![v.clone()];
+            if let Some((_, short)) = v.rsplit_once(':') {
+                if !short.is_empty() && !out.iter().any(|x| x == short) {
+                    out.push(short.to_string());
+                }
+            }
+            out
+        })
 }
 
 /// Shared Swarm Board read API (`GET /api/projects/{project_id}/swarm-board`).
@@ -377,6 +400,14 @@ pub async fn get_project_swarm_board(
     Query(q): Query<SwarmBoardQuery>,
 ) -> Json<Value> {
     let rt = std::sync::Arc::clone(&st.runtime);
+    let (scope, scope_str) = normalize_swarm_board_scope(q.scope.as_deref());
+    let (_, filter_str) = normalize_swarm_board_filter(q.filter.as_deref());
+    let effective_project_id = if scope == SwarmBoardScope::Global {
+        "global".to_string()
+    } else {
+        project_id
+    };
+    let viewer_mentions = viewer_mentions_from_agent_key(q.agent_key.as_deref());
     let root_tid = q
         .root_task_id
         .map(|s| s.trim().to_string())
@@ -397,21 +428,68 @@ pub async fn get_project_swarm_board(
         .from_task_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let payload = tokio::task::spawn_blocking(move || {
-        rt.read_project_swarm_board_filtered(
-            &project_id,
-            root_tid.as_deref(),
+    let board_filter = Some(filter_str.to_string());
+    let mut payload = tokio::task::spawn_blocking(move || {
+        rt.read_scoped_board_filtered(ha_runtime::ScopedBoardQuery {
+            project_id: &effective_project_id,
+            root_task_id: root_tid.as_deref(),
             since,
-            parsed_seqs.as_deref(),
+            seqs: parsed_seqs.as_deref(),
             limit,
             include_roster,
-            kind_filter.as_deref(),
-            from_tid_filter.as_deref(),
-        )
+            kind_filter: kind_filter.as_deref(),
+            from_task_id_filter: from_tid_filter.as_deref(),
+            board_filter: board_filter.as_deref(),
+            viewer_mentions: viewer_mentions.as_deref(),
+        })
     })
     .await
     .unwrap_or_else(|_| json!({ "ok": false, "error": "swarm board read failed" }));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("scope".into(), json!(scope_str));
+        obj.insert("filter".into(), json!(filter_str));
+    }
     Json(payload)
+}
+
+#[cfg(test)]
+mod swarm_board_query_tests {
+    use super::*;
+    use ha_operators::project_center_op::SwarmBoardFilter;
+
+    #[test]
+    fn scope_and_filter_normalize_via_tables() {
+        assert_eq!(normalize_swarm_board_scope(None), (SwarmBoardScope::Project, "project"));
+        assert_eq!(normalize_swarm_board_scope(Some(" GLOBAL ")), (SwarmBoardScope::Global, "global"));
+        assert_eq!(normalize_swarm_board_scope(Some("other")), (SwarmBoardScope::Project, "project"));
+
+        assert_eq!(normalize_swarm_board_filter(None), (SwarmBoardFilter::All, "all"));
+        assert_eq!(
+            normalize_swarm_board_filter(Some("assign_done")),
+            (SwarmBoardFilter::AssignDone, "assign_done")
+        );
+        assert_eq!(
+            normalize_swarm_board_filter(Some("mentions_me")),
+            (SwarmBoardFilter::MentionsMe, "mentions_me")
+        );
+        assert_eq!(normalize_swarm_board_filter(Some("unknown")), (SwarmBoardFilter::All, "all"));
+    }
+
+    #[test]
+    fn viewer_mentions_normalizes_scoped_agent_keys() {
+        assert_eq!(
+            viewer_mentions_from_agent_key(Some(" proj-a:explicit ")),
+            Some(vec!["proj-a:explicit".to_string(), "explicit".to_string()])
+        );
+        assert_eq!(
+            viewer_mentions_from_agent_key(Some("@w1")),
+            Some(vec!["w1".to_string()])
+        );
+        assert_eq!(viewer_mentions_from_agent_key(Some("   ")), None);
+        assert!(ha_operators::project_center_op::is_board_assign_or_done_kind("assign"));
+        assert!(ha_operators::project_center_op::is_board_assign_or_done_kind("done"));
+        assert!(!ha_operators::project_center_op::is_board_assign_or_done_kind("note"));
+    }
 }
 
 fn q_memory_stored((st, q): ResourceQueryCall) -> QueryFuture {

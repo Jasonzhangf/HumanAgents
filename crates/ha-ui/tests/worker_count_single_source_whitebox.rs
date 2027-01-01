@@ -822,10 +822,19 @@ fn waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume() {
             && !c3.contains(r#"data-live-tile-task="t-w-peer""#),
         "waiting tasks must stay hidden as idle in live bottom dock: {c3}"
     );
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_session_subview", "subview": "board" }
+    }));
+    let c3_board = render_surface("c3");
     assert!(
-        c3.contains("只读核对上海 19:45 自然晚报备稿") || c3.contains("t-w-timer"),
-        "waiting task details must remain accessible in overview/board pane: {c3}"
+        c3_board.contains("t-w-timer") && c3_board.contains("t-w-peer"),
+        "waiting tasks must remain accessible in Board pane: {c3_board}"
     );
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_session_subview", "subview": "interactive" }
+    }));
 
     // Transition to running -> stale waitDetail/waitFireAt must clear!
     dispatch(json!({

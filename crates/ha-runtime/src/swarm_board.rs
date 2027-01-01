@@ -309,8 +309,7 @@ impl ScopedBoardFilter {
 }
 
 fn is_assign_or_done_kind(kind: &str) -> bool {
-    let k = kind.trim().to_ascii_lowercase();
-    k == "assign" || k == "done"
+    ha_operators::project_center_op::is_board_assign_or_done_kind(kind)
 }
 
 fn is_default_viewer_mention(token: &str) -> bool {

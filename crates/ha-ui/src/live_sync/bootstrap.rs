@@ -906,15 +906,22 @@ pub fn queue_project_swarm_board(store: &mut UiV2AppStore) {
         return;
     };
     let pid = store.active_project_id.trim().to_string();
-    let Some(()) = (!pid.is_empty()).then_some(()) else {
-        return;
-    };
-    let enc_pid = urlencode_component(&pid);
-    push_get_effect(
-        store,
-        &format!("swarm_board:{pid}"),
-        &format!("api/projects/{enc_pid}/swarm-board?limit=60&includeRoster=true"),
+    let is_global = pid.is_empty() || pid == "global";
+    let (tag, url) = mux2_lazy(
+        is_global,
+        || (
+            "swarm_board:global".to_string(),
+            "api/projects/global/swarm-board?scope=global&limit=60&includeRoster=true".to_string(),
+        ),
+        || {
+            let enc_pid = urlencode_component(&pid);
+            (
+                format!("swarm_board:{pid}"),
+                format!("api/projects/{enc_pid}/swarm-board?limit=60&includeRoster=true"),
+            )
+        },
     );
+    push_get_effect(store, &tag, &url);
 }
 
 pub fn queue_swarm_board_for_root_task(store: &mut UiV2AppStore, root_task_id: &str) {

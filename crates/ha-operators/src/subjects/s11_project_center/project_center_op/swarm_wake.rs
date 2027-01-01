@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use pipeline_runtime::operators::{cmp, logic};
+use pipeline_runtime::operators::lut;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwarmModelSwitchFacts {
@@ -111,16 +111,153 @@ pub fn evaluate_swarm_model_switch(
     ha_types::table_match::unique(SWARM_MODEL_SWITCH_TABLE, &facts, "SWARM_MODEL_SWITCH_TABLE", |r| r.action)
 }
 
-/// Classifies whether a Swarm Board `kind` is interrupt-grade (`question` | `blocker` | `status`).
-/// Routine informational kinds (`note` | `progress` | `brief` | `handoff` | `review_ok`) record
-/// silently on the board unless an explicit `@mention` targets a member.
-pub fn is_board_interrupt_kind(kind: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardMessageKindSpec {
+    pub is_interrupt: bool,
+    pub is_lifecycle: bool,
+}
+
+// @table:protocols object=SwarmBoard kind=message_kind module=project-center dir=in
+pub const BOARD_MESSAGE_KIND_TABLE: &[(&str, BoardMessageKindSpec)] = &[
+    (
+        "assign",
+        BoardMessageKindSpec {
+            is_interrupt: true,
+            is_lifecycle: true,
+        },
+    ),
+    (
+        "done",
+        BoardMessageKindSpec {
+            is_interrupt: true,
+            is_lifecycle: true,
+        },
+    ),
+    (
+        "question",
+        BoardMessageKindSpec {
+            is_interrupt: true,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "blocker",
+        BoardMessageKindSpec {
+            is_interrupt: true,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "status",
+        BoardMessageKindSpec {
+            is_interrupt: true,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "post",
+        BoardMessageKindSpec {
+            is_interrupt: false,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "note",
+        BoardMessageKindSpec {
+            is_interrupt: false,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "progress",
+        BoardMessageKindSpec {
+            is_interrupt: false,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "brief",
+        BoardMessageKindSpec {
+            is_interrupt: false,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "handoff",
+        BoardMessageKindSpec {
+            is_interrupt: false,
+            is_lifecycle: false,
+        },
+    ),
+    (
+        "review_ok",
+        BoardMessageKindSpec {
+            is_interrupt: false,
+            is_lifecycle: false,
+        },
+    ),
+];
+
+/// Looks up the declarative `BoardMessageKindSpec` for a wire message kind via `BOARD_MESSAGE_KIND_TABLE`.
+pub fn lookup_board_message_kind(kind: &str) -> Option<BoardMessageKindSpec> {
     let normalized = kind.trim().to_ascii_lowercase();
-    let value = normalized.as_str();
-    logic::or(
-        logic::or(cmp::eq(value, "question"), cmp::eq(value, "blocker")),
-        cmp::eq(value, "status"),
-    )
+    lut::lookup_value(BOARD_MESSAGE_KIND_TABLE, &normalized.as_str())
+        .expect("BOARD_MESSAGE_KIND_TABLE must contain unique message kinds")
+}
+
+/// Classifies whether a Swarm Board `kind` is interrupt-grade
+/// (`assign` | `done` | `question` | `blocker` | `status`).
+/// Routine informational kinds (`post` | `note` | `progress` | `brief` | `handoff` | `review_ok`)
+/// record silently on the board unless an explicit `@mention` targets a member.
+pub fn is_board_interrupt_kind(kind: &str) -> bool {
+    lookup_board_message_kind(kind).is_some_and(|spec| spec.is_interrupt)
+}
+
+/// Classifies whether a Swarm Board `kind` is a lifecycle assign/done message (`assign` | `done`).
+pub fn is_board_assign_or_done_kind(kind: &str) -> bool {
+    lookup_board_message_kind(kind).is_some_and(|spec| spec.is_lifecycle)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmBoardScope {
+    Project,
+    Global,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmBoardFilter {
+    All,
+    AssignDone,
+    MentionsMe,
+}
+
+// @table:protocols object=SwarmBoardScope module=project-center dir=in
+pub const SWARM_BOARD_SCOPE_TABLE: &[(&str, (SwarmBoardScope, &'static str))] = &[
+    ("project", (SwarmBoardScope::Project, "project")),
+    ("global", (SwarmBoardScope::Global, "global")),
+];
+
+// @table:protocols object=SwarmBoardFilter module=project-center dir=in
+pub const SWARM_BOARD_FILTER_TABLE: &[(&str, (SwarmBoardFilter, &'static str))] = &[
+    ("all", (SwarmBoardFilter::All, "all")),
+    ("assign_done", (SwarmBoardFilter::AssignDone, "assign_done")),
+    ("mentions_me", (SwarmBoardFilter::MentionsMe, "mentions_me")),
+];
+
+/// Normalizes a board `scope` query param (`project` | `global`) via `SWARM_BOARD_SCOPE_TABLE`.
+pub fn normalize_swarm_board_scope(raw: Option<&str>) -> (SwarmBoardScope, &'static str) {
+    let key = raw.unwrap_or("project").trim().to_ascii_lowercase();
+    lut::lookup_value(SWARM_BOARD_SCOPE_TABLE, &key.as_str())
+        .expect("SWARM_BOARD_SCOPE_TABLE must contain unique scopes")
+        .unwrap_or((SwarmBoardScope::Project, "project"))
+}
+
+/// Normalizes a board `filter` query param (`all` | `assign_done` | `mentions_me`) via `SWARM_BOARD_FILTER_TABLE`.
+pub fn normalize_swarm_board_filter(raw: Option<&str>) -> (SwarmBoardFilter, &'static str) {
+    let key = raw.unwrap_or("all").trim().to_ascii_lowercase();
+    lut::lookup_value(SWARM_BOARD_FILTER_TABLE, &key.as_str())
+        .expect("SWARM_BOARD_FILTER_TABLE must contain unique filters")
+        .unwrap_or((SwarmBoardFilter::All, "all"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,4 +446,31 @@ pub fn task_has_ever_run(snap: &TaskSnapshot) -> bool {
         || flags.is_terminal
         || flags.is_waiting_or_paused
         || snap.status == TaskStatus::ReadyForReview
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_message_kind_table_classifies_interrupt_and_lifecycle_kinds() {
+        for kind in ["assign", "done", "question", "blocker", "status"] {
+            assert!(is_board_interrupt_kind(kind), "{kind} must be interrupt-capable");
+        }
+        for kind in ["post", "note", "progress", "brief", "handoff", "review_ok", "unknown"] {
+            assert!(!is_board_interrupt_kind(kind), "{kind} must stay silent without @mention");
+        }
+        for kind in ["assign", "done", " ASSIGN ", "Done"] {
+            assert!(is_board_assign_or_done_kind(kind), "{kind} must classify as assign/done");
+        }
+        for kind in ["question", "blocker", "status", "post", "note", "progress", "brief", "handoff", "review_ok", "unknown"] {
+            assert!(!is_board_assign_or_done_kind(kind), "{kind} must not classify as assign/done");
+        }
+        assert_eq!(BOARD_MESSAGE_KIND_TABLE.len(), 11);
+        assert_eq!(normalize_swarm_board_scope(None), (SwarmBoardScope::Project, "project"));
+        assert_eq!(normalize_swarm_board_scope(Some(" GLOBAL ")), (SwarmBoardScope::Global, "global"));
+        assert_eq!(normalize_swarm_board_filter(Some("assign_done")), (SwarmBoardFilter::AssignDone, "assign_done"));
+        assert_eq!(normalize_swarm_board_filter(Some("mentions_me")), (SwarmBoardFilter::MentionsMe, "mentions_me"));
+        assert_eq!(normalize_swarm_board_filter(Some("unknown")), (SwarmBoardFilter::All, "all"));
+    }
 }
