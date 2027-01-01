@@ -451,6 +451,7 @@ impl KernelRuntime {
     }
 
     pub fn run_daily_memory_audit(self: &std::sync::Arc<Self>) -> Vec<String> {
+        drop(self.migrate_legacy_project_memory_artifacts());
         if !matches!(
             evaluate_memory_audit_trigger_mode(self.memory_audit_trigger_mode(), true),
             Ok(MemoryAuditDispatchDecision::ScheduleDailyProjectWide)
