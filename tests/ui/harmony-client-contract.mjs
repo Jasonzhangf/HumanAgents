@@ -317,6 +317,37 @@ test('Harmony shell bundles OfflineUI under virtual local origin with NetworkBri
   assert.match(bridgeSrc, /case 'uiOtaCommit'/);
 });
 
+test('Harmony Index.ets recovers cleanly from render exits with visible error text and OTA rollback', () => {
+  const indexSrc = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(
+    indexSrc,
+    /Text\(this\.pageError\)[\s\S]{0,160}\.fontColor\('#f5f5f7'\)/,
+    'Error text on dark start_window_background must set an explicit light fontColor',
+  );
+  assert.match(
+    indexSrc,
+    /\.onRenderExited\(\(\) => \{[\s\S]{0,200}session\.pageLoaded = false;[\s\S]{0,120}session\.renderExited = true;/,
+    'onRenderExited must clear stale pageLoaded and mark renderExited',
+  );
+  assert.match(indexSrc, /evaluateWebViewRecovery/);
+  assert.match(indexSrc, /recreateActiveSession/);
+  const retryMatch = indexSrc.match(/private retry\(\):\s*void\s*\{[\s\S]*?\n  \}/);
+  assert.ok(retryMatch, 'retry() method must exist in Index.ets');
+  assert.doesNotMatch(
+    retryMatch[0],
+    /if\s*\(\s*!session\.pageLoaded\s*\)/,
+    'retry() must not skip reload/recreate because of stale pageLoaded state',
+  );
+  const otaSrc = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/ets/client/ui-ota-updater.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(otaSrc, /rollbackToLkgOrRawfile\(/);
+});
+
 test('Harmony UI-bundle OTA updater supports Range resume, atomic swap, LKG fallback, and Relay chunk transfer', () => {
   const updaterSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/client/ui-ota-updater.ts', import.meta.url), 'utf8');
   assert.match(updaterSrc, /headers\['Range'\] = `bytes=\$\{existingBytes\}-`/);

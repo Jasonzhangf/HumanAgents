@@ -21,6 +21,12 @@ import {
 import { GlobalFloatingController } from '../client/global-float';
 import { inboundQueue, ingestDropEvent } from '../client/inbound-reader';
 import { UiOtaStatus, UiOtaUpdater } from '../client/ui-ota-updater';
+import {
+  evaluateWebViewRecovery,
+  RecoveryAction,
+  RENDER_READY_PROBE_SCRIPT,
+  WebViewRecoveryFacts,
+} from '../client/webview-recovery';
 
 // ArkWeb gives resource:// documents an opaque origin, so module scripts and WASM cannot load.
 // Serve bundled OfflineUI assets under one local virtual origin so UI opens instantaneously offline.
@@ -126,6 +132,7 @@ class WebSession {
   readonly controller: webview.WebviewController = new webview.WebviewController();
   attached: boolean = false;
   pageLoaded: boolean = false;
+  renderExited: boolean = false;
 
   constructor(
     id: number,
@@ -162,12 +169,14 @@ struct Index {
     this.flushInboundToWeb();
   };
   private appForegroundHandler: () => void = () => {
+    this.isForeground = true;
     if (this.floatingController?.isRunning()) {
       void this.floatingController.stop();
     }
     this.notifyForegroundResume();
   };
   private appBackgroundHandler: () => void = () => {
+    this.isForeground = false;
     if (this.autoFloatEnabled && !this.floatingController?.isRunning()) {
       void this.floatingController?.start().then((res) => {
         if (!res.started && res.reason) {
@@ -179,6 +188,10 @@ struct Index {
   private dropNoticeTimer: number = -1;
   private bootWatchTimer: number = -1;
   private lastConsoleError: string = '';
+  private isForeground: boolean = true;
+  private pendingRecreate: boolean = false;
+  private autoRecreateCount: number = 0;
+  private renderProbeAttempt: number = 0;
 
   @State private sessions: WebSession[] = [];
   @State private endpoints: string[] = [];
@@ -188,6 +201,7 @@ struct Index {
   @State private pageError: string = '';
   @State private loading: boolean = true;
   @State private saving: boolean = false;
+  @State private otaChecking: boolean = false;
   @State private dragActive: boolean = false;
   @State private dropNotice: string = '';
   @State private autoFloatEnabled: boolean = false;
@@ -221,10 +235,12 @@ struct Index {
   }
 
   onPageShow(): void {
+    this.isForeground = true;
     this.notifyForegroundResume();
   }
 
   onPageHide(): void {
+    this.isForeground = false;
     const session = this.sessions[0];
     if (session && session.attached) {
       session.controller.onInactive();
@@ -249,9 +265,32 @@ struct Index {
     }
   }
 
+  private isUsingOtaBundle(): boolean {
+    return this.uiOtaUpdater?.getStatus().source === 'ota';
+  }
+
+  private recreateActiveSession(rollbackOta: boolean, notice?: string): void {
+    this.clearBootWatchdog();
+    this.pendingRecreate = false;
+    this.renderProbeAttempt = 0;
+    this.lastConsoleError = '';
+    this.pageError = '';
+    if (rollbackOta) {
+      this.uiOtaUpdater?.rollbackToLkgOrRawfile('render recovery rollback');
+    }
+    const relayConfig = this.store?.loadRelayConfig() ?? null;
+    const next = this.createSession(this.endpoints, relayConfig);
+    this.mount(next);
+    this.loading = true;
+    this.scheduleBootWatchdog(next);
+    if (notice) {
+      this.showDropNotice(notice);
+    }
+  }
+
   private notifyForegroundResume(): void {
     const session = this.sessions[0];
-    if (!session || !session.attached) {
+    if (!session) {
       return;
     }
     const now = Date.now();
@@ -259,6 +298,24 @@ struct Index {
       return;
     }
     this.lastResumeNotifiedAt = now;
+    const facts: WebViewRecoveryFacts = {
+      trigger: 'foreground_resume',
+      isForeground: this.isForeground,
+      renderExited: session.renderExited,
+      pendingRecreate: this.pendingRecreate,
+      hasPageError: Boolean(this.pageError),
+      usingOtaBundle: this.isUsingOtaBundle(),
+      autoRecreateCount: this.autoRecreateCount,
+      probeAttempt: this.renderProbeAttempt,
+    };
+    const action: RecoveryAction = evaluateWebViewRecovery(facts);
+    if (action === 'recreate_session') {
+      this.recreateActiveSession(false);
+      return;
+    }
+    if (!session.attached) {
+      return;
+    }
     session.controller.onActive();
     if (session.pageLoaded) {
       session.controller.runJavaScript(NATIVE_FOREGROUND_RESUME_SCRIPT).catch((error: Object) => {
@@ -595,11 +652,14 @@ struct Index {
   }
 
   private async runUiBundleOtaCheck(silent: boolean): Promise<void> {
+    if (this.otaChecking) {
+      return;
+    }
     const updater = this.uiOtaUpdater;
     const session = this.sessions[0];
     const ep = session?.endpoint ?? '';
     const invokeRelayFallback = (): boolean => {
-      if (!session || !session.attached || !session.pageLoaded) {
+      if (!session || !session.attached || !session.pageLoaded || session.renderExited) {
         return false;
       }
       const manualFlag = silent ? 'false' : 'true';
@@ -613,33 +673,49 @@ struct Index {
     if (!updater) {
       return;
     }
-    if (!ep) {
-      invokeRelayFallback();
-      return;
+    this.otaChecking = true;
+    if (!silent) {
+      this.showDropNotice('正在检查界面更新…');
     }
-    const res = await updater.checkAndUpdateDirect(ep);
-    if (res.updated) {
-      this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
-      if (session && session.attached) {
-        session.controller.refresh();
+    try {
+      if (!ep) {
+        if (!invokeRelayFallback() && !silent) {
+          this.showDropNotice('当前界面未就绪，请先点击重试恢复界面');
+        }
+        return;
       }
-      return;
-    }
-    if (res.error) {
-      const hasRelayConfig = this.store?.loadRelayConfig() !== null;
-      if (hasRelayConfig && invokeRelayFallback()) {
+      const res = await updater.checkAndUpdateDirect(ep);
+      if (res.updated) {
+        this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
+        if (this.pageError || session?.renderExited) {
+          this.recreateActiveSession(false);
+        } else if (session && session.attached) {
+          session.controller.refresh();
+        }
+        return;
+      }
+      if (res.error) {
+        const hasRelayConfig = this.store?.loadRelayConfig() !== null;
+        if (hasRelayConfig && invokeRelayFallback()) {
+          if (!silent) {
+            this.showDropNotice('直连检查失败，正在改用 ZTerm 公网中继检查界面 OTA…');
+          }
+          return;
+        }
         if (!silent) {
-          this.showDropNotice('直连检查失败，正在改用 ZTerm 公网中继检查界面 OTA…');
+          if (!session || !session.pageLoaded || session.renderExited) {
+            this.showDropNotice('直连更新检查失败，请先点击重试恢复界面');
+          } else {
+            this.showDropNotice(`界面 OTA 检查失败：${res.error}`);
+          }
         }
         return;
       }
       if (!silent) {
-        this.showDropNotice(`界面 OTA 检查失败：${res.error}`);
+        this.showDropNotice(`界面已是最新（${res.buildId.slice(0, 8)}）`);
       }
-      return;
-    }
-    if (!silent) {
-      this.showDropNotice(`界面已是最新（${res.buildId.slice(0, 8)}）`);
+    } finally {
+      this.otaChecking = false;
     }
   }
 
@@ -734,42 +810,72 @@ struct Index {
     }, 4500);
   }
 
-  private scheduleRenderProbe(session: WebSession): void {
+  private scheduleRenderProbe(session: WebSession, attempt: number): void {
     this.clearBootWatchdog();
+    this.renderProbeAttempt = attempt;
     this.bootWatchTimer = setTimeout(() => {
       this.bootWatchTimer = -1;
-      if (!this.active(session) || !session.attached || !session.pageLoaded || this.pageError) {
+      if (!this.active(session) || !session.attached || !session.pageLoaded || session.renderExited || this.pageError) {
         return;
       }
-      const probeJs =
-        "(function(){var r=document.getElementById('ha-ui-v2-root');var s=document.getElementById('ha-conn-sheet');var hasBoot=Boolean(r&&r.childElementCount>0);var sheetOpen=Boolean(s&&!s.hidden);return (hasBoot||sheetOpen)?'ok':'empty';})()";
-      session.controller.runJavaScript(probeJs).then((raw: string) => {
-        if (!this.active(session) || this.pageError) {
+      session.controller.runJavaScript(RENDER_READY_PROBE_SCRIPT).then((raw: string) => {
+        if (!this.active(session) || session.renderExited || this.pageError) {
           return;
         }
         const cleaned = raw.replace(/^"+|"+$/g, '').trim();
-        if (cleaned !== 'ok') {
+        if (cleaned === 'ok') {
+          this.autoRecreateCount = 0;
+          this.renderProbeAttempt = 0;
+          return;
+        }
+        const facts: WebViewRecoveryFacts = {
+          trigger: 'render_probe_empty',
+          isForeground: this.isForeground,
+          renderExited: session.renderExited,
+          pendingRecreate: this.pendingRecreate,
+          hasPageError: Boolean(this.pageError),
+          usingOtaBundle: this.isUsingOtaBundle(),
+          autoRecreateCount: this.autoRecreateCount,
+          probeAttempt: attempt,
+        };
+        const action: RecoveryAction = evaluateWebViewRecovery(facts);
+        if (action === 'retry_render_probe') {
+          this.scheduleRenderProbe(session, attempt + 1);
+          return;
+        }
+        if (action === 'rollback_ota_and_recreate') {
+          this.recreateActiveSession(true, '界面初始化异常，已自动回退内置版本并恢复');
+          return;
+        }
+        if (action === 'show_error') {
           this.loading = false;
           this.pageError = this.lastConsoleError
             ? `界面初始化失败：${this.lastConsoleError}`
             : '界面未能完成渲染，请点击重试或切换节点';
         }
       }).catch((_error: Object) => {});
-    }, 3500);
+    }, 4000);
   }
 
   private retry(): void {
     const session = this.sessions[0];
-    if (session && session.attached) {
-      this.pageError = '';
-      this.lastConsoleError = '';
-      session.controller.runJavaScript(NATIVE_NETWORK_CHANGE_SCRIPT).catch(() => {});
-      if (!session.pageLoaded) {
-        this.loading = true;
-        this.scheduleBootWatchdog(session);
-        session.controller.loadUrl(`${APP_ORIGIN}index.html`);
-      }
+    const facts: WebViewRecoveryFacts = {
+      trigger: 'manual_retry',
+      isForeground: this.isForeground,
+      renderExited: session?.renderExited ?? false,
+      pendingRecreate: this.pendingRecreate,
+      hasPageError: Boolean(this.pageError),
+      usingOtaBundle: this.isUsingOtaBundle(),
+      autoRecreateCount: this.autoRecreateCount,
+      probeAttempt: this.renderProbeAttempt,
+    };
+    const action: RecoveryAction = evaluateWebViewRecovery(facts);
+    this.autoRecreateCount = 0;
+    if (action === 'rollback_ota_and_recreate') {
+      this.recreateActiveSession(true, '已重置到内置界面并重新加载');
+      return;
     }
+    this.recreateActiveSession(false);
   }
 
   @Builder
@@ -812,7 +918,9 @@ struct Index {
         if (this.active(session)) {
           this.loading = false;
           session.pageLoaded = true;
-          this.scheduleRenderProbe(session);
+          session.renderExited = false;
+          this.renderProbeAttempt = 0;
+          this.scheduleRenderProbe(session, 0);
           this.flushInboundToWeb();
           if (session.endpoint) {
             void this.refreshCandidateEndpoints(session.endpoint);
@@ -838,9 +946,36 @@ struct Index {
       })
       .onRenderExited(() => {
         if (this.active(session)) {
+          session.pageLoaded = false;
+          session.renderExited = true;
           this.clearBootWatchdog();
           this.loading = false;
-          this.pageError = '页面已停止';
+          const facts: WebViewRecoveryFacts = {
+            trigger: 'render_exited',
+            isForeground: this.isForeground,
+            renderExited: true,
+            pendingRecreate: this.pendingRecreate,
+            hasPageError: Boolean(this.pageError),
+            usingOtaBundle: this.isUsingOtaBundle(),
+            autoRecreateCount: this.autoRecreateCount,
+            probeAttempt: this.renderProbeAttempt,
+          };
+          const action: RecoveryAction = evaluateWebViewRecovery(facts);
+          if (action === 'mark_pending_recreate') {
+            this.pendingRecreate = true;
+            return;
+          }
+          if (action === 'recreate_session') {
+            this.autoRecreateCount += 1;
+            this.recreateActiveSession(false);
+            return;
+          }
+          if (action === 'rollback_ota_and_recreate') {
+            this.autoRecreateCount += 1;
+            this.recreateActiveSession(true, '界面异常，已自动回退内置版本并恢复');
+            return;
+          }
+          this.pageError = '页面渲染进程已停止，请点击重试恢复';
         }
       })
       .onConsole((event) => {
@@ -871,17 +1006,33 @@ struct Index {
             this.endpointPicker()
           } else if (this.pageError) {
             Column({ space: 12 }) {
-              Text(this.pageError).fontSize(20).fontWeight(FontWeight.Medium)
-              Text(this.sessions[0]?.endpoint ?? '').fontSize(14)
+              Text(this.pageError)
+                .fontSize(18)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#f5f5f7')
+                .textAlign(TextAlign.Center)
+              Text(this.sessions[0]?.endpoint ?? '')
+                .fontSize(13)
+                .fontColor('#a1a1aa')
+                .textAlign(TextAlign.Center)
               Row({ space: 12 }) {
                 Button('重试').onClick(() => this.retry())
-                Button('检查界面更新').onClick(() => { void this.runUiBundleOtaCheck(false); })
+                Button(this.otaChecking ? '检查中…' : '检查界面更新')
+                  .enabled(!this.otaChecking)
+                  .onClick(() => { void this.runUiBundleOtaCheck(false); })
+              }
+              if (this.isUsingOtaBundle()) {
+                Button('恢复内置界面')
+                  .onClick(() => { this.recreateActiveSession(true, '已恢复内置界面'); })
               }
             }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
               .backgroundColor($r('app.color.start_window_background'))
           } else if (this.loading) {
-            Text('正在加载…').padding(12).borderRadius(8)
-              .backgroundColor($r('sys.color.ohos_id_color_background'))
+            Text('正在加载…')
+              .fontColor('#f5f5f7')
+              .padding(12)
+              .borderRadius(8)
+              .backgroundColor('rgba(24, 24, 27, 0.92)')
           }
         }
       }
@@ -947,7 +1098,7 @@ struct Index {
     Scroll() {
       Column({ space: 16 }) {
         Image($r('app.media.app_icon')).width(64).height(64)
-        Text('HumanAgent').fontSize(22).fontWeight(FontWeight.Medium)
+        Text('HumanAgent').fontSize(22).fontWeight(FontWeight.Medium).fontColor('#f5f5f7')
         Text('主界面暂未就绪，可尝试重新加载或检查界面更新。')
           .fontSize(13)
           .fontColor('#a1a1aa')

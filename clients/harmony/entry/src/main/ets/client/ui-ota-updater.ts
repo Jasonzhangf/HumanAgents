@@ -20,6 +20,18 @@ export interface UiOtaStatus {
   lastError: string;
 }
 
+export interface UiOtaDirectResult {
+  updated: boolean;
+  buildId: string;
+  error?: string;
+}
+
+export interface UiOtaRollbackResult {
+  rolledBack: boolean;
+  source: 'ota' | 'rawfile';
+  buildId: string;
+}
+
 const CORE_ASSETS = ['index.html', 'styles.css', 'ha_ui.wasm'];
 const ALL_ASSETS = [...CORE_ASSETS, 'ui-version.json'];
 const LOG_TAG = 'HumanAgentUiOta';
@@ -360,7 +372,52 @@ export class UiOtaUpdater {
     return false;
   }
 
-  async checkAndUpdateDirect(baseEndpoint: string): Promise<{ updated: boolean; buildId: string; error?: string }> {
+  /**
+   * Rolls back a broken OTA UI bundle to the LKG `previous/` bundle (when complete and distinct),
+   * or clears `current/` to fall back cleanly to the HAP-bundled `rawfile/web/` assets.
+   */
+  rollbackToLkgOrRawfile(reason: string): UiOtaRollbackResult {
+    const active = this.activeManifest;
+    if (!active) {
+      return { rolledBack: false, source: 'rawfile', buildId: this.getActiveBuildId() };
+    }
+    const badBuildId = active.buildId;
+    this.lastError = reason;
+    removeTreeSync(this.currentDir);
+    this.activeManifest = null;
+    try {
+      const prevRaw = readTextFileSync(`${this.previousDir}/ui-version.json`);
+      if (prevRaw) {
+        const prevManifest = JSON.parse(prevRaw) as UiBundleManifest;
+        if (
+          prevManifest &&
+          typeof prevManifest.buildId === 'string' &&
+          prevManifest.buildId.length > 0 &&
+          prevManifest.buildId !== badBuildId &&
+          this.isDirComplete(this.previousDir, prevManifest)
+        ) {
+          fs.renameSync(this.previousDir, this.currentDir);
+          this.activeManifest = prevManifest;
+          hilog.warn(
+            0x0000,
+            LOG_TAG,
+            'Rolled back UI OTA %{public}s -> LKG %{public}s (%{public}s)',
+            badBuildId,
+            prevManifest.buildId,
+            reason,
+          );
+          return { rolledBack: true, source: 'ota', buildId: prevManifest.buildId };
+        }
+      }
+    } catch (err) {
+      hilog.warn(0x0000, LOG_TAG, 'LKG rollback failed, falling back to rawfile: %{public}s', String(err));
+    }
+    removeTreeSync(this.previousDir);
+    hilog.warn(0x0000, LOG_TAG, 'Cleared broken UI OTA %{public}s, falling back to rawfile (%{public}s)', badBuildId, reason);
+    return { rolledBack: true, source: 'rawfile', buildId: this.getActiveBuildId() };
+  }
+
+  async checkAndUpdateDirect(baseEndpoint: string): Promise<UiOtaDirectResult> {
     const cleanBase = baseEndpoint.trim().replace(/\/+$/, '');
     if (!cleanBase || this.inFlight) {
       return { updated: false, buildId: this.getActiveBuildId() };
