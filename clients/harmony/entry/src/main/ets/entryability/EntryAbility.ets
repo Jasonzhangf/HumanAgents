@@ -3,7 +3,7 @@ import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ingestShareWant } from '../client/inbound-reader';
 
-const THEME_BACKGROUND = '#0b0b0c';
+const THEME_BACKGROUND = '#0d0f11';
 const THEME_FOREGROUND = '#f2f2f3';
 
 export default class EntryAbility extends UIAbility {

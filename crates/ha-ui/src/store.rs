@@ -6174,7 +6174,6 @@ impl UiV2AppStore {
                 self.chat_latest_seq.clear();
                 self.task_journal_latest_seq.clear();
                 self.agent_state_hydrated_version.clear();
-                self.authoritative_projection = None;
                 self.authoritative_projection_version = 0;
                 live_sync::queue_full_hydration(self);
             }

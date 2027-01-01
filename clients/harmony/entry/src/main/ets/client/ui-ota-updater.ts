@@ -262,6 +262,9 @@ export class UiOtaUpdater {
   private readonly stagingRoot: string;
   private readonly baseBundledFile: string;
   private readonly statePath: string;
+  private readonly bundledBuildId: string;
+  private cachedPreviousBuildId: string = '';
+  private cachedHasValidPreviousDir: boolean = false;
   private state: OtaPersistentState = defaultPersistentState();
   private activeManifest: UiBundleManifest | null = null;
   private checking: boolean = false;
@@ -282,8 +285,10 @@ export class UiOtaUpdater {
     this.statePath = `${this.rootDir}/ota-state.json`;
     ensureDirSync(this.rootDir);
     ensureDirSync(this.stagingRoot);
+    this.bundledBuildId = this.readBundledBuildId();
     this.state = this.loadState();
     this.reconcileOnBoot();
+    this.refreshPreviousCache();
   }
 
   private loadState(): OtaPersistentState {
@@ -353,7 +358,7 @@ export class UiOtaUpdater {
   }
 
   private reconcileOnBoot(): void {
-    const bundled = this.readBundledBuildId();
+    const bundled = this.bundledBuildId;
     const recordedBase = (readTextFileSync(this.baseBundledFile) ?? '').trim();
     const bundledChanged = Boolean(bundled && recordedBase !== bundled);
     const activeManifest = this.readManifestFromDir(this.currentDir);
@@ -463,33 +468,41 @@ export class UiOtaUpdater {
     }
   }
 
+  private refreshPreviousCache(): void {
+    const prevManifest = this.readManifestFromDir(this.previousDir);
+    if (prevManifest !== null && prevManifest.buildId !== this.activeManifest?.buildId) {
+      this.cachedPreviousBuildId = prevManifest.buildId;
+      this.cachedHasValidPreviousDir = true;
+    } else {
+      this.cachedPreviousBuildId = '';
+      this.cachedHasValidPreviousDir = false;
+    }
+  }
+
   getActiveBuildId(): string {
-    return this.activeManifest?.buildId || this.readBundledBuildId();
+    return this.activeManifest?.buildId || this.bundledBuildId;
   }
 
   private computeCanRollback(): boolean {
-    const prevManifest = this.readManifestFromDir(this.previousDir);
-    const bundled = this.readBundledBuildId();
     return decideOtaRollbackTarget({
       hasActiveOta: this.activeManifest !== null,
-      hasValidPreviousDir: prevManifest !== null && prevManifest.buildId !== this.activeManifest?.buildId,
-      hasBundledFallback: bundled.length > 0,
+      hasValidPreviousDir: this.cachedHasValidPreviousDir,
+      hasBundledFallback: this.bundledBuildId.length > 0,
     }).canRollback;
   }
 
   getStatus(): UiOtaStatus {
-    const prevManifest = this.readManifestFromDir(this.previousDir);
     const percent = this.totalBytes > 0
       ? Math.min(100, Math.round((this.downloadedBytes * 100) / this.totalBytes))
       : 0;
     return {
       activeBuildId: this.getActiveBuildId(),
       activeVersionName: this.state.activeVersionName,
-      bundledBuildId: this.readBundledBuildId(),
+      bundledBuildId: this.bundledBuildId,
       source: this.activeManifest ? 'ota' : 'rawfile',
       nativeHapOtaSupported: false,
       canRollback: this.computeCanRollback(),
-      previousBuildId: prevManifest?.buildId || this.state.previousBuildId,
+      previousBuildId: this.cachedPreviousBuildId || this.state.previousBuildId,
       manifestUrl: this.state.manifestUrl,
       checking: this.checking,
       downloading: this.downloading,
@@ -560,7 +573,7 @@ export class UiOtaUpdater {
       this.state.activeVersionName = versionName;
       this.state.pendingVerifyBuildId = manifest.buildId;
       this.state.pendingVerifyFailures = 0;
-      const bundled = this.readBundledBuildId();
+      const bundled = this.bundledBuildId;
       if (bundled) {
         try {
           writeTextFileAtomicSync(this.baseBundledFile, bundled);
@@ -569,6 +582,7 @@ export class UiOtaUpdater {
         }
       }
       this.state.lastError = '';
+      this.refreshPreviousCache();
       this.saveState();
       hilog.info(0x0000, LOG_TAG, 'Promoted Web/WASM UI OTA buildId=%{public}s', manifest.buildId);
       return true;
@@ -582,6 +596,7 @@ export class UiOtaUpdater {
       } catch {
         // Rawfile fallback remains intact.
       }
+      this.refreshPreviousCache();
       this.saveState();
       return false;
     }
@@ -879,7 +894,7 @@ export class UiOtaUpdater {
     removeTreeSync(this.currentDir);
     this.activeManifest = null;
     const prevManifest = this.readManifestFromDir(this.previousDir);
-    const bundled = this.readBundledBuildId();
+    const bundled = this.bundledBuildId;
     const target = decideOtaRollbackTarget({
       hasActiveOta: true,
       hasValidPreviousDir: prevManifest !== null && prevManifest.buildId !== badBuildId,
@@ -891,6 +906,7 @@ export class UiOtaUpdater {
         this.activeManifest = prevManifest;
         this.state.activeBuildId = prevManifest.buildId;
         this.state.previousBuildId = '';
+        this.refreshPreviousCache();
         this.saveState();
         hilog.warn(
           0x0000,
@@ -909,6 +925,7 @@ export class UiOtaUpdater {
     this.state.activeBuildId = '';
     this.state.activeVersionName = '';
     this.state.previousBuildId = '';
+    this.refreshPreviousCache();
     this.saveState();
     hilog.warn(0x0000, LOG_TAG, 'Cleared broken UI OTA %{public}s, falling back to rawfile (%{public}s)', badBuildId, reason);
     return { rolledBack: true, source: 'rawfile', buildId: this.getActiveBuildId() };

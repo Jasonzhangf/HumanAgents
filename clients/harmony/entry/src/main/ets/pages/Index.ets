@@ -25,7 +25,10 @@ import {
   DEFAULT_PUBLIC_UI_OTA_MANIFEST_URL,
   FOREGROUND_OTA_CHECK_COOLDOWN_MS,
   LAUNCH_OTA_CHECK_DELAY_MS,
+  decideNetworkNotifyAction,
   decideOtaAutoCheckAction,
+  decideOtaPostPromoteAction,
+  decidePageBeginLoadingOverlay,
 } from '../client/ui-ota-policy';
 import {
   evaluateWebViewRecovery,
@@ -71,11 +74,48 @@ interface MetaOkResponse {
   ok?: boolean;
 }
 
+interface OtaReadyBannerPayload {
+  buildId: string;
+  versionName: string;
+}
+
 class NetworkBridge {
   private netCon: connection.NetConnection | null = null;
   private runJs: ((script: string) => void) | null = null;
   private debounceTimer: number = -1;
   private startedAt: number = 0;
+  private lastNetworkSig: string = '';
+
+  private readCurrentSignature(): string {
+    try {
+      const net = connection.getDefaultNetSync();
+      if (!net || net.netId <= 0) {
+        return '';
+      }
+      const caps = connection.getNetCapabilitiesSync(net);
+      const props = connection.getConnectionPropertiesSync(net);
+      const bearerParts: string[] = [];
+      if (caps.bearerTypes) {
+        for (let i = 0; i < caps.bearerTypes.length; i += 1) {
+          bearerParts.push(String(caps.bearerTypes[i]));
+        }
+        bearerParts.sort();
+      }
+      const addrParts: string[] = [];
+      if (props.linkAddresses) {
+        for (let i = 0; i < props.linkAddresses.length; i += 1) {
+          const item = props.linkAddresses[i];
+          if (item && item.address && item.address.address) {
+            addrParts.push(`${item.address.address}/${item.prefixLength}`);
+          }
+        }
+        addrParts.sort();
+      }
+      return `${net.netId}|${bearerParts.join(',')}|${addrParts.join(',')}`;
+    } catch {
+      return '';
+    }
+  }
 
   start(runJs: (script: string) => void): void {
     this.runJs = runJs;
@@ -86,11 +126,16 @@ class NetworkBridge {
       const con = connection.createNetConnection();
       this.netCon = con;
       this.startedAt = Date.now();
-      const onChange = (): void => this.scheduleNotify();
+      this.lastNetworkSig = this.readCurrentSignature();
+      const onChange = (): void => this.scheduleNotify(false);
+      const onLost = (): void => {
+        this.lastNetworkSig = '';
+        this.scheduleNotify(true);
+      };
       con.on('netAvailable', onChange);
       con.on('netCapabilitiesChange', onChange);
       con.on('netConnectionPropertiesChange', onChange);
-      con.on('netLost', onChange);
+      con.on('netLost', onLost);
       con.register((error) => {
         if (error) {
           hilog.warn(0x0000, 'HumanAgent', 'Cannot register Harmony net listener: %{public}s', error.message ?? String(error.code));
@@ -101,8 +146,19 @@ class NetworkBridge {
     }
   }
 
-  private scheduleNotify(): void {
-    if (Date.now() - this.startedAt < 800) {
+  private scheduleNotify(isNetLost: boolean): void {
+    const nextSig = isNetLost ? '' : this.readCurrentSignature();
+    const decision = decideNetworkNotifyAction({
+      sinceStartMs: Date.now() - this.startedAt,
+      minBootQuietMs: 1200,
+      isNetLost,
+      signatureKnown: nextSig.length > 0,
+      signatureChanged: nextSig !== this.lastNetworkSig,
+    });
+    if (nextSig.length > 0) {
+      this.lastNetworkSig = nextSig;
+    }
+    if (decision === 'SKIP') {
       return;
     }
     if (this.debounceTimer !== -1) {
@@ -111,7 +167,7 @@ class NetworkBridge {
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = -1;
       this.runJs?.(NATIVE_NETWORK_CHANGE_SCRIPT);
-    }, 150);
+    }, 600);
   }
 
   dispose(): void {
@@ -122,6 +178,7 @@ class NetworkBridge {
     const con = this.netCon;
     this.netCon = null;
     this.runJs = null;
+    this.lastNetworkSig = '';
     if (con) {
       con.unregister((_error) => {});
     }
@@ -138,6 +195,7 @@ class WebSession {
   readonly controller: webview.WebviewController = new webview.WebviewController();
   attached: boolean = false;
   pageLoaded: boolean = false;
+  hasRenderedOnce: boolean = false;
   renderExited: boolean = false;
 
   constructor(
@@ -520,12 +578,13 @@ struct Index {
         ensureCurrentSession();
         return this.uiOtaUpdater?.appendRelayChunk(fileName, offset, base64) ?? false;
       },
-      (buildId: string): boolean => {
+      (buildId: string, manual: boolean): boolean => {
         ensureCurrentSession();
         const ok = this.uiOtaUpdater?.commitRelayBundle(buildId) ?? false;
         if (ok) {
-          this.showDropNotice('界面 OTA 更新已就绪，正在刷新…');
-          this.sessions[0]?.controller.refresh();
+          const st = this.buildUiOtaStatus();
+          this.pushUiOtaStatusToWeb(st);
+          this.handleOtaPromoted(!manual, buildId, st.activeVersionName, '界面 OTA 更新已就绪，正在刷新…');
         }
         return ok;
       },
@@ -558,6 +617,10 @@ struct Index {
         }
         return res;
       },
+      () => {
+        ensureCurrentSession();
+        this.applyPendingUiOta();
+      },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');
     this.floatingController?.update(this.latestFloatingSnapshot);
@@ -586,6 +649,15 @@ struct Index {
     return this.uiOtaUpdater?.getStatus() ?? fallbackStatus;
   }
 
+  private applyPendingUiOta(): void {
+    const session = this.sessions[0];
+    if (this.pageError || session?.renderExited) {
+      this.recreateActiveSession(false);
+    } else if (session && session.attached) {
+      session.controller.refresh();
+    }
+  }
+
   private pushUiOtaStatusToWeb(status: UiOtaStatus): void {
     const session = this.sessions[0];
     if (!session || !session.attached || !session.pageLoaded || session.renderExited) {
@@ -595,6 +667,40 @@ struct Index {
     session.controller.runJavaScript(
       `window.__HA_ON_HARMONY_OTA_STATUS__ && window.__HA_ON_HARMONY_OTA_STATUS__(${payload})`,
     ).catch((_error: Object) => {});
+  }
+
+  private pushUiOtaReadyBannerToWeb(buildId: string, versionName: string): void {
+    const session = this.sessions[0];
+    if (!session || !session.attached || !session.pageLoaded || session.renderExited) {
+      return;
+    }
+    const payloadObj: OtaReadyBannerPayload = { buildId, versionName };
+    const payload = JSON.stringify(payloadObj);
+    session.controller.runJavaScript(
+      `window.__HA_ON_HARMONY_OTA_READY__ && window.__HA_ON_HARMONY_OTA_READY__(${payload})`,
+    ).catch((_error: Object) => {});
+  }
+
+  private handleOtaPromoted(silent: boolean, buildId: string, versionName: string, noticeLabel: string): void {
+    const session = this.sessions[0];
+    const action = decideOtaPostPromoteAction({
+      silent,
+      hasPageError: Boolean(this.pageError),
+      renderExited: session?.renderExited ?? false,
+      webAttached: session?.attached ?? false,
+    });
+    if (action === 'RECREATE_SESSION') {
+      this.showDropNotice(noticeLabel);
+      this.recreateActiveSession(false);
+      return;
+    }
+    if (action === 'REFRESH_NOW') {
+      this.showDropNotice(noticeLabel);
+      session?.controller.refresh();
+      return;
+    }
+    this.pushUiOtaReadyBannerToWeb(buildId, versionName);
+    this.showDropNotice('新版本界面已下载就绪，可随时点击刷新');
   }
 
   private applyAutoCheckUiOta(enabled: boolean): void {
@@ -627,7 +733,11 @@ struct Index {
       }
       this.autoOtaLaunchTimer = setTimeout(() => {
         this.autoOtaLaunchTimer = -1;
-        if (!this.disposed && this.autoCheckUiOta) {
+        if (
+          !this.disposed &&
+          this.autoCheckUiOta &&
+          (this.lastAutoOtaCheckAt === 0 || Date.now() - this.lastAutoOtaCheckAt >= FOREGROUND_OTA_CHECK_COOLDOWN_MS)
+        ) {
           this.lastAutoOtaCheckAt = Date.now();
           void this.runUiBundleOtaCheck(true);
         }
@@ -795,13 +905,9 @@ struct Index {
         this.pushUiOtaStatusToWeb(st);
       });
       if (pubRes.updated) {
-        this.pushUiOtaStatusToWeb(updater.getStatus());
-        this.showDropNotice(`客户端已热更新至 ${pubRes.buildId.slice(0, 8)}`);
-        if (this.pageError || session?.renderExited) {
-          this.recreateActiveSession(false);
-        } else if (session && session.attached) {
-          session.controller.refresh();
-        }
+        const st = updater.getStatus();
+        this.pushUiOtaStatusToWeb(st);
+        this.handleOtaPromoted(silent, pubRes.buildId, st.activeVersionName, `客户端已热更新至 ${pubRes.buildId.slice(0, 8)}`);
         return;
       }
       if (!pubRes.error) {
@@ -815,13 +921,9 @@ struct Index {
       if (ep) {
         const res = await updater.checkAndUpdateDirect(ep);
         if (res.updated) {
-          this.pushUiOtaStatusToWeb(updater.getStatus());
-          this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
-          if (this.pageError || session?.renderExited) {
-            this.recreateActiveSession(false);
-          } else if (session && session.attached) {
-            session.controller.refresh();
-          }
+          const st = updater.getStatus();
+          this.pushUiOtaStatusToWeb(st);
+          this.handleOtaPromoted(silent, res.buildId, st.activeVersionName, `界面已热更新至 ${res.buildId.slice(0, 8)}`);
           return;
         }
         if (!res.error) {
@@ -1045,16 +1147,23 @@ struct Index {
         });
       })
       .onPageBegin(() => {
-        if (this.active(session) && !this.pageError) {
+        if (this.active(session)) {
           session.pageLoaded = false;
-          this.loading = true;
-          this.scheduleBootWatchdog(session);
+          const overlayAction = decidePageBeginLoadingOverlay({
+            hasPageError: Boolean(this.pageError),
+            hasRenderedOnce: session.hasRenderedOnce,
+          });
+          if (overlayAction === 'SHOW_LOADING') {
+            this.loading = true;
+            this.scheduleBootWatchdog(session);
+          }
         }
       })
       .onPageEnd(() => {
         if (this.active(session)) {
           this.loading = false;
           session.pageLoaded = true;
+          session.hasRenderedOnce = true;
           session.renderExited = false;
           this.renderProbeAttempt = 0;
           this.scheduleRenderProbe(session, 0);
@@ -1063,7 +1172,6 @@ struct Index {
             void this.refreshCandidateEndpoints(session.endpoint);
           }
           this.pushUiOtaStatusToWeb(this.buildUiOtaStatus());
-          this.maybeRunAutoUiOtaCheck('foreground');
         }
       })
       .onErrorReceive((event) => {

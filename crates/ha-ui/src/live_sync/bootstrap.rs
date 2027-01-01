@@ -767,7 +767,9 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     let sid_opt = (agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty())
         .then(|| store.active_session_id.clone());
     let slot_key = ha_types::effective_session_slot_key(agent_key, sid_opt.as_deref());
-    store.chat_loading_slots.insert(slot_key.clone());
+    when(!store.chat_loaded_slots.contains(&slot_key), || {
+        store.chat_loading_slots.insert(slot_key.clone());
+    });
     store.chat_error_slots.remove(&slot_key);
     push_get_effect(
         store,

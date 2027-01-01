@@ -295,3 +295,121 @@ export function resolvePublicZipUrl(manifestUrl: string, zipUrl: string): string
   const rel = trimmedZip.replace(/^\/+/, '');
   return `${baseDir}${rel}`;
 }
+
+export type OtaPostPromoteAction = 'RECREATE_SESSION' | 'REFRESH_NOW' | 'DEFER_BANNER';
+
+export interface OtaPostPromoteFacts {
+  silent: boolean;
+  hasPageError: boolean;
+  renderExited: boolean;
+  webAttached: boolean;
+}
+
+export interface OtaPostPromoteRule {
+  silent?: boolean;
+  hasPageError?: boolean;
+  renderExited?: boolean;
+  webAttached?: boolean;
+  action: OtaPostPromoteAction;
+}
+
+export const OTA_POST_PROMOTE_RULES: readonly OtaPostPromoteRule[] = [
+  { hasPageError: true, action: 'RECREATE_SESSION' },
+  { renderExited: true, action: 'RECREATE_SESSION' },
+  { silent: true, action: 'DEFER_BANNER' },
+  { webAttached: true, action: 'REFRESH_NOW' },
+  { action: 'DEFER_BANNER' },
+];
+
+function matchFirstRule<R extends { action: A }, A>(
+  rules: readonly R[],
+  fallback: A,
+  predicate: (rule: R) => boolean,
+): A {
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (predicate(rule)) {
+      return rule.action;
+    }
+  }
+  return fallback;
+}
+
+export function decideOtaPostPromoteAction(
+  facts: OtaPostPromoteFacts,
+  rules: readonly OtaPostPromoteRule[] = OTA_POST_PROMOTE_RULES,
+): OtaPostPromoteAction {
+  return matchFirstRule(rules, 'DEFER_BANNER', (rule) =>
+    (rule.hasPageError === undefined || rule.hasPageError === facts.hasPageError) &&
+    (rule.renderExited === undefined || rule.renderExited === facts.renderExited) &&
+    (rule.silent === undefined || rule.silent === facts.silent) &&
+    (rule.webAttached === undefined || rule.webAttached === facts.webAttached),
+  );
+}
+
+export type PageBeginLoadingAction = 'SHOW_LOADING' | 'HIDE_LOADING';
+
+export interface PageBeginLoadingFacts {
+  hasPageError: boolean;
+  hasRenderedOnce: boolean;
+}
+
+export interface PageBeginLoadingRule {
+  hasPageError?: boolean;
+  hasRenderedOnce?: boolean;
+  action: PageBeginLoadingAction;
+}
+
+export const PAGE_BEGIN_LOADING_RULES: readonly PageBeginLoadingRule[] = [
+  { hasPageError: true, action: 'HIDE_LOADING' },
+  { hasRenderedOnce: false, action: 'SHOW_LOADING' },
+  { action: 'HIDE_LOADING' },
+];
+
+export function decidePageBeginLoadingOverlay(
+  facts: PageBeginLoadingFacts,
+  rules: readonly PageBeginLoadingRule[] = PAGE_BEGIN_LOADING_RULES,
+): PageBeginLoadingAction {
+  return matchFirstRule(rules, 'HIDE_LOADING', (rule) =>
+    (rule.hasPageError === undefined || rule.hasPageError === facts.hasPageError) &&
+    (rule.hasRenderedOnce === undefined || rule.hasRenderedOnce === facts.hasRenderedOnce),
+  );
+}
+
+export type NetworkNotifyAction = 'NOTIFY' | 'SKIP';
+
+export interface NetworkNotifyFacts {
+  sinceStartMs: number;
+  minBootQuietMs: number;
+  isNetLost: boolean;
+  signatureKnown: boolean;
+  signatureChanged: boolean;
+}
+
+export interface NetworkNotifyRule {
+  withinBootQuiet?: boolean;
+  isNetLost?: boolean;
+  signatureKnown?: boolean;
+  signatureChanged?: boolean;
+  action: NetworkNotifyAction;
+}
+
+export const NETWORK_NOTIFY_RULES: readonly NetworkNotifyRule[] = [
+  { withinBootQuiet: true, action: 'SKIP' },
+  { isNetLost: true, action: 'NOTIFY' },
+  { signatureKnown: true, signatureChanged: false, action: 'SKIP' },
+  { action: 'NOTIFY' },
+];
+
+export function decideNetworkNotifyAction(
+  facts: NetworkNotifyFacts,
+  rules: readonly NetworkNotifyRule[] = NETWORK_NOTIFY_RULES,
+): NetworkNotifyAction {
+  const withinBootQuiet = facts.sinceStartMs < facts.minBootQuietMs;
+  return matchFirstRule(rules, 'NOTIFY', (rule) =>
+    (rule.withinBootQuiet === undefined || rule.withinBootQuiet === withinBootQuiet) &&
+    (rule.isNetLost === undefined || rule.isNetLost === facts.isNetLost) &&
+    (rule.signatureKnown === undefined || rule.signatureKnown === facts.signatureKnown) &&
+    (rule.signatureChanged === undefined || rule.signatureChanged === facts.signatureChanged),
+  );
+}
