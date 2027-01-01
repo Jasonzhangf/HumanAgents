@@ -541,6 +541,40 @@ pub(crate) fn merge_reasoning_events(
     (reasoning_acc, legacy_deltas)
 }
 
+/// Strip bulky `dataBase64` payloads (e.g. `read_image`) and bound serialized tool outputs
+/// so raw image bytes or runaway logs never inflate `estimate_messages_tokens` and thrash
+/// KV-Cache via repeated per-turn compactions.
+pub(crate) fn sanitize_tool_output_for_history(output: &Value, max_chars: usize) -> (Value, String) {
+    let sanitized = if let Some(obj) = output.as_object() {
+        if obj.contains_key("dataBase64") {
+            let mut copy = obj.clone();
+            copy.remove("dataBase64");
+            copy.insert("dataBase64Omitted".to_string(), json!(true));
+            copy.insert(
+                "note".to_string(),
+                json!("image bytes omitted from text history to preserve context window and KV-cache"),
+            );
+            Value::Object(copy)
+        } else {
+            output.clone()
+        }
+    } else {
+        output.clone()
+    };
+    let raw = sanitized.to_string();
+    let bounded = if raw.chars().count() <= max_chars {
+        raw
+    } else {
+        let head_len = (max_chars * 3) / 4;
+        let tail_len = max_chars.saturating_sub(head_len + 64);
+        let head: String = raw.chars().take(head_len).collect();
+        let total = raw.chars().count();
+        let tail: String = raw.chars().skip(total.saturating_sub(tail_len)).collect();
+        format!("{head}\n...[truncated {} chars]...\n{tail}", total.saturating_sub(head_len + tail_len))
+    };
+    (sanitized, bounded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +804,25 @@ mod tests {
         let (acc_live, sse_live) = merge_reasoning_events(String::new(), Some(&events), true);
         assert_eq!(acc_live, "think-step");
         assert!(sse_live.is_empty());
+    }
+
+    #[test]
+    fn sanitize_tool_output_strips_image_base64_and_truncates_oversized_text() {
+        let big_img = json!({
+            "path": "/Volumes/extension/tmp/humanagent/a.png",
+            "mimeType": "image/png",
+            "bytes": 400_000,
+            "dataBase64": "A".repeat(500_000),
+        });
+        let (clean_val, clean_str) = sanitize_tool_output_for_history(&big_img, 24_000);
+        assert!(clean_val.get("dataBase64").is_none());
+        assert_eq!(clean_val.get("dataBase64Omitted"), Some(&json!(true)));
+        assert_eq!(clean_val.get("bytes"), Some(&json!(400_000)));
+        assert!(clean_str.len() < 512, "image history text must stay compact");
+
+        let huge_log = json!({ "stdout": "x".repeat(60_000) });
+        let (_, bounded) = sanitize_tool_output_for_history(&huge_log, 24_000);
+        assert!(bounded.len() <= 24_064);
+        assert!(bounded.contains("truncated"));
     }
 }
