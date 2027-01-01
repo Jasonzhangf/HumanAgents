@@ -501,7 +501,7 @@ fn code_op_real_value_flow() {
     run_real_entry(vf_call, 1, |r_vf| {
         assert!(r_vf.ok, "code.value_flow failed: {}", r_vf.output);
         let v_vf: Value = serde_json::from_str(&r_vf.output).unwrap();
-        assert_eq!(v_vf["status"], "incomplete");
+        assert_eq!(v_vf["status"], "achieved");
         assert_eq!(v_vf["verifiedMatches"][0]["edge"], "flow_origin_write");
     });
 }
