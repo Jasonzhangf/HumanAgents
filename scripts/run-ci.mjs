@@ -14,11 +14,13 @@ function parseArgs(argv) {
     withRcc: false,
     dryRun: false,
     help: false,
+    legacy: false,
     platform: 'all',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--full' || arg === '--release') opts.mode = 'full';
+    else if (arg === '--legacy') opts.legacy = true;
     else if (arg === '--mode' && argv[i + 1]) opts.mode = argv[++i];
     else if (arg === '--base' && argv[i + 1]) opts.base = argv[++i];
     else if (arg === '--project-root' && argv[i + 1]) opts.projectRoot = argv[++i];
@@ -227,6 +229,10 @@ function deriveCrateReverseDeps() {
 
 const CRATE_REVERSE_DEPS = deriveCrateReverseDeps();
 export const FILE_RULES = [
+  { when: { root: 'mini-daemon' }, plan: ['miniDaemonGov', 'miniDaemonTest', 'gates'] },
+  { when: { file: 'scripts/mini-cutover-gate.py' }, plan: ['gates'] },
+  { when: { file: 'scripts/stage-ota-release.sh' }, plan: ['gates'] },
+  { when: { file: 'scripts/deploy-remote-node.sh' }, plan: ['gates'] },
   { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
   { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
   { when: { file: 'crates/ha-operators/build.rs' }, plan: ['mutation'] },
@@ -272,12 +278,17 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'contract', 'uiV2E2E', 'verifySelfProof', 'mutation', 'toolingHooks'];
+const MINI_DEFAULT_LINUX = ['miniDaemonGov', 'miniDaemonTest', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'contract', 'uiV2E2E', 'verifySelfProof', 'mutation', 'toolingHooks'];
+const LEGACY_LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'contract', 'uiV2E2E', 'verifySelfProof', 'mutation', 'toolingHooks'];
 const STEPS = [
-  { when: { full: true, platform: 'linux' }, plan: LINUX },
+  { when: { full: true, legacy: false, platform: 'linux' }, plan: MINI_DEFAULT_LINUX },
+  { when: { full: true, legacy: true, platform: 'linux' }, plan: LEGACY_LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
-  { when: { full: true, platform: 'all' }, plan: [...LINUX, 'macos', 'android'] },
+  { when: { full: true, legacy: false, platform: 'all' }, plan: [...MINI_DEFAULT_LINUX, 'macos', 'android'] },
+  { when: { full: true, legacy: true, platform: 'all' }, plan: [...LEGACY_LINUX, 'macos', 'android'] },
   ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
+  { when: { full: false, miniDaemonGov: true }, plan: ['miniDaemonGov'] },
+  { when: { full: false, miniDaemonTest: true }, plan: ['miniDaemonTest'] },
   { when: { full: false, rust: true }, plan: ['rust'] },
   { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
   { when: { full: false, gates: true }, plan: ['quality', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate'] },
@@ -308,7 +319,8 @@ function planCi(changedFiles, opts) {
   }
   const crates = [...flags].filter(flag => flag.startsWith('ha-')).sort();
   const facts = {
-    full, platform: opts.platform, withRcc: opts.withRcc,
+    full, legacy: Boolean(opts.legacy), platform: opts.platform, withRcc: opts.withRcc,
+    miniDaemonGov: flags.has('miniDaemonGov'), miniDaemonTest: flags.has('miniDaemonTest'),
     rust: flags.has('rust'), packages: crates.length > 0,
     gates: flags.has('gates'), appsdkVerify: flags.has('appsdkVerify'), 
     ui: flags.has('ui'), uiBehavior: flags.has('uiBehavior'), uiDesign: flags.has('uiDesign'),
@@ -318,6 +330,8 @@ function planCi(changedFiles, opts) {
   };
   const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
   const operators = {
+    miniDaemonGov: () => ({ name: 'mini-daemon:governance', cmd: 'bash', args: ['mini-daemon/scripts/check-governance.sh'], cwd: opts.projectRoot }),
+    miniDaemonTest: () => ({ name: 'mini-daemon:test', cmd: 'cargo', args: ['test', '--manifest-path', 'mini-daemon/Cargo.toml', '--workspace', '--lib', '--bins', '--tests'], cwd: opts.projectRoot }),
     rust: () => pnpm('test:rust'),
     packages: () => ({ name: `test:rust(${crates.join(',')})`, cmd: 'cargo', args: ['test', ...crates.flatMap(c => ['-p', c])] }),
     gates: () => pnpm('test:gates'),
@@ -356,9 +370,9 @@ function runCi() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     console.log([
-      'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
+      'Usage: node scripts/run-ci.mjs [--full|--release] [--legacy] [--base REF] [--files PATH,...]',
       '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
-      'Affected plans use changed files; full plans run shared Rust, release, UI, V2 browser empirical E2E and self-proof gates.',
+      'Affected plans use changed files; full plans default to mini-daemon + shared UI/contract/gate checks (--legacy runs legacy crates/ha-* workspace tests).',
       'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
     ].join('\n'));
     process.exit(0);
