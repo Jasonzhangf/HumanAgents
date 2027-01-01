@@ -3145,15 +3145,26 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         limit
     };
     let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
-    let mut out = ctx.rt.read_swarm_board_filtered(
-        &root_id,
+    let board_project = ctx
+        .args
+        .trimmed("scope")
+        .filter(|s| s.eq_ignore_ascii_case("global"))
+        .map(|_| ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        .or_else(|| ctx.snap.project_id.as_deref().filter(|s| !s.trim().is_empty()))
+        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+    let board_filter = ctx.args.trimmed("filter");
+    let mut out = ctx.rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+        project_id: board_project,
+        root_task_id: (!root_id.is_empty()).then_some(root_id.as_str()),
         since,
-        seqs.as_deref(),
-        fetch_limit,
+        seqs: seqs.as_deref(),
+        limit: fetch_limit,
         include_roster,
         kind_filter,
-        from_tid_filter,
-    );
+        from_task_id_filter: from_tid_filter,
+        board_filter,
+        viewer_mentions: None,
+    });
     if let Some(obj) = out.as_object_mut() {
         if let Some(Value::Array(shots)) = obj.get_mut("screenshots") {
             if let Some(exact) = seqs.as_deref().filter(|s| !s.is_empty()) {

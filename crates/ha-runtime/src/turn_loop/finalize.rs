@@ -1,6 +1,5 @@
 // @evolution:slow-bedrock
 use super::*;
-use crate::RecordTaskInput;
 use pipeline_runtime::ontology::CompositeChip;
 use std::sync::Arc;
 
@@ -562,6 +561,89 @@ impl KernelRuntime {
                         },
                     )
                     .expect("S5DelegatedOutcomeNoticePlan is pure");
+                let outcome_word = match bucket {
+                    ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed => "succeeded",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Failed => "failed",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Blocked => "blocked",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Stopped => "stopped",
+                    ha_operators::fsm::TaskOutcomeStatusBucket::Live => "live",
+                };
+                let issuer_key = if !recipient_agent_key.trim().is_empty() {
+                    recipient_agent_key.to_string()
+                } else {
+                    parent_id
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "leader".to_string())
+                };
+                let board_proj = snap
+                    .project_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        let p = ha_types::project_id_from_agent_key(holder);
+                        if p.is_empty() {
+                            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+                        } else {
+                            p
+                        }
+                    });
+                let mut done_mentions = Vec::new();
+                if let Some(pid) = parent_id {
+                    done_mentions.push(pid.to_string());
+                }
+                if !issuer_key.is_empty() && !done_mentions.iter().any(|m| m == &issuer_key) {
+                    done_mentions.push(issuer_key.clone());
+                }
+                let clipped_detail = pipeline_runtime::operators::parse_gate::truncate_chars(
+                    detail.trim(),
+                    400,
+                    "...",
+                )
+                .0;
+                let ticket_tag = snap
+                    .ticket_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|tid| format!(" [{tid}]"))
+                    .unwrap_or_default();
+                let done_text = format!(
+                    "@{} 子任务完成{ticket_tag}「{}」（{status_label} / {outcome_word}）\n摘要：{clipped_detail}",
+                    issuer_key.trim_start_matches('@'),
+                    snap.title
+                );
+                let is_cross_ticket = snap
+                    .ticket_id
+                    .as_deref()
+                    .and_then(|tid| self.get_structured_ticket(tid))
+                    .is_some_and(|t| {
+                        t.from_project_id
+                            .as_deref()
+                            .is_some_and(|fp| !fp.is_empty() && fp != t.project_id)
+                    });
+                if let Err(err) = self.post_scoped_board_message(
+                    crate::swarm_board::ScopedBoardPostInput {
+                        project_id: board_proj,
+                        root_task_id: parent_id.or(Some(snap.task_id.as_str())),
+                        ticket_id: snap.ticket_id.as_deref(),
+                        from_task_id: Some(&snap.task_id),
+                        from_name: &snap.title,
+                        from_role: holder,
+                        kind: "done",
+                        text: &done_text,
+                        explicit_mentions: &done_mentions,
+                        issuer: Some(&issuer_key),
+                        goal: Some(&snap.title),
+                        outcome: Some(outcome_word),
+                        is_cross_project_ticket: is_cross_ticket,
+                        wake_targets: false,
+                    },
+                ) {
+                    eprintln!(
+                        "[finalize] auto-post child done board entry failed task={}: {err}",
+                        snap.task_id
+                    );
+                }
+
                 let mut woken = false;
                 let mut parent_has_delivery = false;
                 let mut parent_cannot_wake = parent_id.is_none();
@@ -598,88 +680,22 @@ impl KernelRuntime {
                                         .then_some("结果已交回验收")
                                 }),
                         );
-                        let defer_for_wave_barrier = snap.parent_wake_policy
-                            == Some(ha_types::ManagedExecWakePolicy::All)
-                            && bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
-                            && {
-                                let st = self.read_scheduler();
-                                let parent_idle = !st.active.contains(pid)
-                                    && !st.queue.iter().any(|q| q == pid)
-                                    && st.tasks.get(pid).is_some_and(|p| {
-                                        !p.archived
-                                            && p.stage != Some(ha_types::TaskStage::Closed)
-                                            && !p.status.is_terminal()
-                                    });
-                                let completing_is_reviewer =
-                                    snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
-                                let has_other_live_sibling = st.tasks.values().any(|child| {
-                                    !child.archived
-                                        && child.task_id != snap.task_id
-                                        && child.parent_task_id.as_deref() == Some(pid)
-                                        && child.parent_wake_policy
-                                            == Some(ha_types::ManagedExecWakePolicy::All)
-                                        && (completing_is_reviewer
-                                            || child.subagent_role
-                                                != Some(ha_types::SubagentRole::Reviewer))
-                                        && !matches!(
-                                            child.stage,
-                                            Some(
-                                                ha_types::TaskStage::Closed
-                                                    | ha_types::TaskStage::ReadyForReview
-                                            )
-                                        )
-                                        && !child.status.is_terminal()
-                                });
-                                parent_idle && has_other_live_sibling
-                            };
-                        if defer_for_wave_barrier {
-                            match self.record_task_input_with_event_id(RecordTaskInput { task_id: pid, text: &notice, source: "task_outcome", raw_user_text: None, images: &[], use_directive_field: false, delivery_event_id: Some(&delivery_event_id) }) {
-                                Ok(appended) => {
-                                    if appended.is_some() {
-                                        let mut upd = BTreeMap::new();
-                                        upd.insert("progressNote".into(), Value::String(progress.clone()));
-                                        if let Err(err) = self.store.append(
-                                            &self.store.journal_path(pid),
-                                            "task.updated",
-                                            upd,
-                                        ) {
-                                            eprintln!(
-                                                "[finalize] wave progressNote append failed for {pid}: {err}"
-                                            );
-                                        }
-                                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(pid) {
-                                            self.write_scheduler()
-                                                .tasks
-                                                .insert(pid.to_string(), Arc::new(rebuilt));
-                                        }
-                                    }
-                                    self.write_mailbox()
-                                        .pending_wave_wake_parents
-                                        .insert(pid.to_string());
-                                    // Close race if the final sibling settled concurrently.
-                                    self.flush_parent_coalesced_wake_if_last_child(pid);
-                                    woken = true;
-                                }
-                                Err(error) => eprintln!(
-                                    "ERROR: failed to buffer wave outcome {} for parent {} (delivery {}): {error}",
-                                    snap.task_id, pid, delivery_event_id
-                                ),
-                            }
-                        } else {
-                            match self.wake_task_with_correlated_input(
-                                pid,
-                                &notice,
-                                "delegated_task_outcome",
-                                Some(&progress),
-                                "task_outcome",
-                                Some(&delivery_event_id),
-                            ) {
-                                Ok(delivered) => woken = delivered,
-                                Err(error) => eprintln!(
-                                    "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
-                                    snap.task_id, pid, delivery_event_id
-                                ),
-                            }
+                        // Option 1A: NEVER hold back a completed child's notification waiting for
+                        // unrelated siblings. Wake the parent immediately (or defer-requeue if it
+                        // is actively running).
+                        match self.wake_task_with_correlated_input(
+                            pid,
+                            &notice,
+                            "delegated_task_outcome",
+                            Some(&progress),
+                            "task_outcome",
+                            Some(&delivery_event_id),
+                        ) {
+                            Ok(delivered) => woken = delivered,
+                            Err(error) => eprintln!(
+                                "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
+                                snap.task_id, pid, delivery_event_id
+                            ),
                         }
                         parent_has_delivery |= self
                             .store
@@ -1011,79 +1027,160 @@ impl KernelRuntime {
 #[cfg(test)]
 mod wave_barrier_tests {
     use super::*;
-
-    fn mk_child(
-        task_id: &str,
-        parent_id: &str,
-        role: Option<ha_types::SubagentRole>,
-        wake_policy: Option<ha_types::ManagedExecWakePolicy>,
-    ) -> ha_types::TaskSnapshot {
-        let mut snap: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
-            "taskId": task_id,
-            "projectId": "proj-wb",
-            "parentTaskId": parent_id,
-            "agentKey": "proj-wb:implicit",
-            "currentOwner": "proj-wb:implicit",
-            "ownerEpoch": 1,
-            "title": task_id,
-            "directive": "work",
-            "status": "running",
-            "createdAt": "2026-12-31T00:00:00Z",
-            "updatedAt": "2026-12-31T00:01:00Z"
-        }))
-        .unwrap();
-        snap.subagent_role = role;
-        snap.parent_wake_policy = wake_policy;
-        snap
-    }
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{agent_key_for_project, ConsoleAgentRole, ManagedExecWakePolicy, SubagentRole};
 
     #[test]
-    fn wave_barrier_ignores_non_all_and_unrelated_reviewer_siblings() {
-        let parent_id = "task-parent";
-        let worker_done = mk_child(
-            "task-w1",
-            parent_id,
-            Some(ha_types::SubagentRole::Worker),
-            Some(ha_types::ManagedExecWakePolicy::All),
-        );
-        let unrelated_reviewer = mk_child(
-            "task-rev",
-            parent_id,
-            Some(ha_types::SubagentRole::Reviewer),
-            None,
-        );
-        let peer_all_worker = mk_child(
-            "task-w2",
-            parent_id,
-            Some(ha_types::SubagentRole::Worker),
-            Some(ha_types::ManagedExecWakePolicy::All),
-        );
-        let completing_is_reviewer =
-            worker_done.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+    fn child_completion_posts_done_to_scoped_board_and_wakes_parent_without_wave_barrier() {
+        let base_tmp = std::path::PathBuf::from(ha_types::test_tmp_root());
+        std::fs::create_dir_all(&base_tmp).expect("create temp root");
+        let tmp = tempfile::tempdir_in(&base_tmp).expect("create tempdir");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).expect("create ws");
 
-        let should_defer = |siblings: &[&ha_types::TaskSnapshot]| {
-            siblings.iter().any(|child| {
-                !child.archived
-                    && child.task_id != worker_done.task_id
-                    && child.parent_task_id.as_deref() == Some(parent_id)
-                    && child.parent_wake_policy == Some(ha_types::ManagedExecWakePolicy::All)
-                    && (completing_is_reviewer
-                        || child.subagent_role != Some(ha_types::SubagentRole::Reviewer))
-                    && !matches!(
-                        child.stage,
-                        Some(ha_types::TaskStage::Closed | ha_types::TaskStage::ReadyForReview)
-                    )
-                    && !child.status.is_terminal()
-            })
-        };
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WB", ws_dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let implicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Parent".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create parent")
+            .snapshot;
+
+        // Park parent as Waiting (idle) so wave-barrier used to defer its wakeup.
+        rt.store
+            .append(
+                &rt.store.journal_path(&parent.task_id),
+                "task.waiting",
+                BTreeMap::from([("reason".into(), json!("waiting children"))]),
+            )
+            .expect("append task.waiting");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&parent.task_id) {
+            rt.cache_task_snapshot(&parent.task_id, rebuilt);
+        }
+
+        let child_done = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker Done".into(),
+                    directive: "finish first".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ticket_id: Some("tkt-wb-1".into()),
+                    parent_wake_policy: Some(ManagedExecWakePolicy::All),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create child_done")
+            .snapshot;
+
+        // Live peer worker with parent_wake_policy=All must NOT hold back child_done notification.
+        let _peer_still_running = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Peer Still Running".into(),
+                    directive: "still working".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    parent_wake_policy: Some(ManagedExecWakePolicy::All),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create peer")
+            .snapshot;
+
+        commit_checkpoint(
+            &rt.store,
+            &child_done.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "worker done summary".into(),
+                turn_count: child_done.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("commit child checkpoint");
+        let finished_snap = rt
+            .store
+            .rebuild_task_snapshot(&child_done.task_id)
+            .expect("rebuild finished child");
+        rt.cache_task_snapshot(&child_done.task_id, finished_snap.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&finished_snap);
 
         assert!(
-            !should_defer(&[&unrelated_reviewer]),
-            "unrelated parent_wake_policy=None reviewer must NOT block wave-barrier wake"
+            !rt.read_mailbox()
+                .pending_wave_wake_parents
+                .contains(&parent.task_id),
+            "wave barrier must never buffer parent in pending_wave_wake_parents"
         );
+        let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+        assert_eq!(
+            parent_after.status,
+            ha_types::TaskStatus::Queued,
+            "parent must be woken immediately even while All sibling is still live"
+        );
+
+        let board = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+            project_id: &proj_id,
+            root_task_id: None,
+            since: None,
+            seqs: None,
+            limit: 50,
+            include_roster: true,
+            kind_filter: None,
+            from_task_id_filter: None,
+            board_filter: Some("assign_done"),
+            viewer_mentions: None,
+        });
+        let msgs = board["messages"].as_array().expect("messages array");
         assert!(
-            should_defer(&[&peer_all_worker]),
-            "live parent_wake_policy=All peer worker must still defer parent wake"
+            msgs.iter().any(|m| {
+                m["kind"] == "done"
+                    && m["ticketId"] == "tkt-wb-1"
+                    && m["outcome"] == "succeeded"
+                    && m["fromTaskId"] == child_done.task_id
+                    && m["mentions"]
+                        .as_array()
+                        .is_some_and(|arr| arr.iter().any(|v| v == explicit_key.as_str()))
+            }),
+            "scoped board must contain auto-posted done entry mentioning @issuer with ticketId; got {board}"
         );
     }
 }

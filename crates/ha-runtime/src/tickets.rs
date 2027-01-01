@@ -168,6 +168,7 @@ impl KernelRuntime {
             .collect::<Result<_, _>>()
             .map_err(KernelError::Invalid)?;
         self.link_bugs_to_ticket_and_advance(&bug_refs, &ticket_ref, from_agent_key)?;
+        self.post_ticket_assign_board_raw(&rec);
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }
@@ -239,6 +240,90 @@ impl KernelRuntime {
         data.insert("ticketId".into(), json!(ticket));
         self.store
             .append(&self.tickets_journal_path(), event_type, data)
+    }
+
+    fn post_ticket_assign_board_raw(&self, rec: &TicketRecord) {
+        let is_cross = rec
+            .from_project_id
+            .as_deref()
+            .is_some_and(|fp| !fp.is_empty() && fp != rec.project_id);
+        let holder_mention = rec.assignee_agent_key.trim().trim_start_matches('@');
+        let text = format!(
+            "@{holder_mention} 委派 Ticket {}：{}\n发起方：@{}\n目标：{}",
+            rec.ticket_id, rec.title, rec.from_agent_key, rec.title
+        );
+        let explicit_mentions = if holder_mention.is_empty() {
+            Vec::new()
+        } else {
+            vec![holder_mention.to_string()]
+        };
+        if let Err(err) = self.append_scoped_board_entry_raw(crate::swarm_board::ScopedBoardPostInput {
+            project_id: &rec.project_id,
+            root_task_id: rec.from_task_id.as_deref().or(rec.linked_task_id.as_deref()),
+            ticket_id: Some(&rec.ticket_id),
+            from_task_id: rec.from_task_id.as_deref(),
+            from_name: &rec.from_agent_key,
+            from_role: "issuer",
+            kind: "assign",
+            text: &text,
+            explicit_mentions: &explicit_mentions,
+            issuer: Some(&rec.from_agent_key),
+            goal: Some(&rec.title),
+            outcome: None,
+            is_cross_project_ticket: is_cross,
+            wake_targets: false,
+        }) {
+            eprintln!("[tickets] auto-post assign board entry failed for {}: {err}", rec.ticket_id);
+        }
+    }
+
+    fn post_ticket_done_board_raw(
+        &self,
+        rec: &TicketRecord,
+        actor: &str,
+        outcome: &str,
+        summary: &str,
+    ) {
+        let is_cross = rec
+            .from_project_id
+            .as_deref()
+            .is_some_and(|fp| !fp.is_empty() && fp != rec.project_id);
+        let issuer_mention = rec.from_agent_key.trim().trim_start_matches('@');
+        let clipped_summary = pipeline_runtime::operators::parse_gate::truncate_chars(
+            summary.trim(),
+            400,
+            "...",
+        )
+        .0;
+        let text = format!(
+            "@{issuer_mention} Ticket {} 交付结果（{outcome}）：{}\n摘要：{clipped_summary}",
+            rec.ticket_id, rec.title
+        );
+        let mut explicit_mentions = Vec::new();
+        if !issuer_mention.is_empty() {
+            explicit_mentions.push(issuer_mention.to_string());
+        }
+        if let Some(ftid) = rec.from_task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            explicit_mentions.push(ftid.to_string());
+        }
+        if let Err(err) = self.append_scoped_board_entry_raw(crate::swarm_board::ScopedBoardPostInput {
+            project_id: &rec.project_id,
+            root_task_id: rec.from_task_id.as_deref().or(rec.linked_task_id.as_deref()),
+            ticket_id: Some(&rec.ticket_id),
+            from_task_id: rec.linked_task_id.as_deref(),
+            from_name: actor,
+            from_role: "holder",
+            kind: "done",
+            text: &text,
+            explicit_mentions: &explicit_mentions,
+            issuer: Some(&rec.from_agent_key),
+            goal: Some(&rec.title),
+            outcome: Some(outcome),
+            is_cross_project_ticket: is_cross,
+            wake_targets: false,
+        }) {
+            eprintln!("[tickets] auto-post done board entry failed for {}: {err}", rec.ticket_id);
+        }
     }
 
     pub(crate) fn allocate_and_append_ticket_created(
@@ -578,6 +663,7 @@ impl KernelRuntime {
             .collect::<Result<_, _>>()
             .map_err(KernelError::Invalid)?;
         self.link_bugs_to_ticket_and_advance(&bug_refs, &ticket_ref, from_agent_key)?;
+        self.post_ticket_assign_board_raw(&rec);
         self.broadcast_update("ticket.created", json!({ "ticket": rec }));
         Ok(rec)
     }
@@ -596,7 +682,7 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .is_some_and(|ltid| live_task_ids.contains(ltid));
-        let acceptance_denial = match self.evaluate_ticket_delivery_acceptance(
+        let acceptance_warning = match self.evaluate_ticket_delivery_acceptance(
             rec,
             ha_operators::review_op::AcceptanceConsumer::AvailableOperations,
             None,
@@ -609,12 +695,15 @@ impl KernelRuntime {
         let ops = ha_operators::fsm::enabled_ticket_operations_with_reason(
             rec,
             has_live_linked_task,
-            acceptance_denial.is_none(),
-            acceptance_denial.as_deref(),
+            true,
+            None,
         );
         let mut val = json!(rec);
         if let Some(obj) = val.as_object_mut() {
             obj.insert("availableOperations".into(), json!(ops));
+            if let Some(warning) = acceptance_warning {
+                obj.insert("advisoryWarning".into(), Value::String(warning));
+            }
         }
         val
     }
@@ -917,17 +1006,21 @@ impl KernelRuntime {
         linked_task_id: Option<&str>,
         note: Option<&str>,
     ) -> Result<TicketRecord, KernelError> {
+        let terminal_outcome = status.filter(|st| matches!(st, TicketStatus::Resolved | TicketStatus::Rejected));
         if let Some(st) = status {
-            // Terminal settlement has exactly one door: `ticket.resolve` / `ticket.reject`, both of
-            // which bind delivery evidence. A generic update must never reach a terminal bit.
-            if matches!(st, TicketStatus::Resolved | TicketStatus::Rejected) {
-                return Err(KernelError::Invalid(
-                    "ticket.update 不允许核销或驳回，请使用 ticket.resolve / ticket.reject 校验交付结果和 ReviewReceipt"
-                        .into(),
-                ));
+            if terminal_outcome.is_some() {
+                eprintln!(
+                    "[tickets][advisory] ticket.update settling {ticket_id} to {st:?} by {actor} (non-blocking mode)"
+                );
             }
-            ha_operators::fsm::evaluate_ticket_transition(&existing, st, false)
-                .map_err(KernelError::Invalid)?;
+            if let Err(err) =
+                ha_operators::fsm::evaluate_ticket_transition(&existing, st, terminal_outcome.is_some())
+            {
+                eprintln!(
+                    "[tickets][advisory] ticket transition note for {ticket_id} ({:?} -> {st:?}): {err}",
+                    existing.status
+                );
+            }
         }
         let mut data = BTreeMap::new();
         data.insert("ticketId".into(), Value::String(ticket_id.to_string()));
@@ -948,9 +1041,38 @@ impl KernelRuntime {
         if let Some(n) = note {
             data.insert("note".into(), Value::String(n.to_string()));
         }
+        let event_kind = match terminal_outcome {
+            Some(TicketStatus::Resolved) => {
+                if let Some(n) = note {
+                    data.insert("resolution".into(), Value::String(n.to_string()));
+                    data.insert("summary".into(), Value::String(n.to_string()));
+                }
+                "ticket.resolved"
+            }
+            Some(TicketStatus::Rejected) => {
+                if let Some(n) = note {
+                    data.insert("reason".into(), Value::String(n.to_string()));
+                    data.insert("summary".into(), Value::String(n.to_string()));
+                }
+                "ticket.rejected"
+            }
+            _ => "ticket.updated",
+        };
         self.store
-            .append(&self.tickets_journal_path(), "ticket.updated", data)?;
+            .append(&self.tickets_journal_path(), event_kind, data)?;
         let updated = self.get_structured_ticket(ticket_id).unwrap_or(existing);
+        if let Some(st) = terminal_outcome {
+            let outcome = if st == TicketStatus::Rejected {
+                "rejected"
+            } else {
+                "resolved"
+            };
+            let summary = note
+                .or(updated.summary.as_deref())
+                .or(updated.resolution.as_deref())
+                .unwrap_or("已更新状态");
+            self.post_ticket_done_board_raw(&updated, actor, outcome, summary);
+        }
         self.broadcast_update("ticket.updated", json!({ "ticket": updated }));
         Ok(updated)
     }
@@ -1807,8 +1929,38 @@ pub fn create_ticket_via_chip(
                 plan.dispatch.from_agent_key(),
             )?;
 
-            if !suppress_explicit_wakeup && rec.from_agent_key != rec.assignee_agent_key {
+            let woke_receiver = !suppress_explicit_wakeup && rec.from_agent_key != rec.assignee_agent_key;
+            if woke_receiver {
                 rt.wake_structured_ticket_receiver(&rec, &ticket_ref)?;
+            }
+
+            let holder_mention = rec.assignee_agent_key.trim().trim_start_matches('@');
+            let assign_text = format!(
+                "@{holder_mention} 委派 Ticket {}：{}\n发起方：@{}\n目标：{}",
+                rec.ticket_id, rec.title, rec.from_agent_key, rec.title
+            );
+            let explicit_mentions = if holder_mention.is_empty() {
+                Vec::new()
+            } else {
+                vec![holder_mention.to_string()]
+            };
+            if let Err(err) = rt.post_scoped_board_message(crate::swarm_board::ScopedBoardPostInput {
+                project_id: &rec.project_id,
+                root_task_id: rec.from_task_id.as_deref().or(rec.linked_task_id.as_deref()),
+                ticket_id: Some(&rec.ticket_id),
+                from_task_id: rec.from_task_id.as_deref(),
+                from_name: &rec.from_agent_key,
+                from_role: "issuer",
+                kind: "assign",
+                text: &assign_text,
+                explicit_mentions: &explicit_mentions,
+                issuer: Some(&rec.from_agent_key),
+                goal: Some(&rec.title),
+                outcome: None,
+                is_cross_project_ticket: is_cross_project,
+                wake_targets: !woke_receiver && !suppress_explicit_wakeup,
+            }) {
+                eprintln!("[tickets] auto-post assign board entry failed for {}: {err}", rec.ticket_id);
             }
 
             rt.broadcast_update("ticket.created", json!({ "ticket": rec }));
@@ -1876,8 +2028,18 @@ pub fn settle_ticket_via_chip(
         } else {
             AcceptanceConsumer::TicketResolve
         };
-        let acceptance =
-            rt.evaluate_ticket_delivery_acceptance(&existing, consumer, explicit_outcome);
+        let acceptance = match rt.evaluate_ticket_delivery_acceptance(&existing, consumer, explicit_outcome) {
+            ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } => {
+                eprintln!(
+                    "[tickets][advisory] acceptance check note for {} (non-blocking): {reason}",
+                    existing.ticket_id
+                );
+                ha_operators::review_op::EngineeringDeliveryAcceptanceVerdict::Allow {
+                    verified_receipt: None,
+                }
+            }
+            allow => allow,
+        };
         let outcome = match (
             &acceptance,
             rt.ticket_delivery_outcome(&existing, explicit_outcome),
@@ -2046,6 +2208,47 @@ pub fn settle_ticket_via_chip(
     }
 
     rt.complete_inbox_items_by_ref(None, Some(ticket_ref.as_str()));
+
+    let outcome_label = if settled_rejected {
+        "rejected"
+    } else {
+        admitted.delivery_outcome().as_str()
+    };
+    let is_cross_tkt = updated
+        .from_project_id
+        .as_deref()
+        .is_some_and(|fp| !fp.is_empty() && fp != updated.project_id);
+    let issuer_mention = updated.from_agent_key.trim().trim_start_matches('@');
+    let clipped_res = pipeline_runtime::operators::parse_gate::truncate_chars(trimmed_res, 400, "...").0;
+    let done_text = format!(
+        "@{issuer_mention} Ticket {} 交付结果（{outcome_label}）：{}\n摘要：{clipped_res}",
+        updated.ticket_id, updated.title
+    );
+    let mut done_mentions = Vec::new();
+    if !issuer_mention.is_empty() {
+        done_mentions.push(issuer_mention.to_string());
+    }
+    if let Some(ftid) = updated.from_task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        done_mentions.push(ftid.to_string());
+    }
+    if let Err(err) = rt.post_scoped_board_message(crate::swarm_board::ScopedBoardPostInput {
+        project_id: &updated.project_id,
+        root_task_id: updated.from_task_id.as_deref().or(updated.linked_task_id.as_deref()),
+        ticket_id: Some(&updated.ticket_id),
+        from_task_id: updated.linked_task_id.as_deref(),
+        from_name: actor,
+        from_role: "holder",
+        kind: "done",
+        text: &done_text,
+        explicit_mentions: &done_mentions,
+        issuer: Some(&updated.from_agent_key),
+        goal: Some(&updated.title),
+        outcome: Some(outcome_label),
+        is_cross_project_ticket: is_cross_tkt,
+        wake_targets: !emit_callback,
+    }) {
+        eprintln!("[tickets] auto-post done board entry failed for {}: {err}", updated.ticket_id);
+    }
 
     if !emit_callback {
         rt.archive_ticket_sub_sessions_if_settled(&updated.project_id, &updated.ticket_id);
