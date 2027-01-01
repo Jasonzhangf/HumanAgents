@@ -330,8 +330,8 @@ fn steady_state_renders_compact_tiles_expand_collapse_hide_on_foreground_and_ref
     }));
     let effects_json = serde_json::to_string(&sse_chat["payload"]["httpEffects"]).unwrap_or_default();
     assert!(
-        effects_json.contains("state_snapshot") && effects_json.contains("runtime_status"),
-        "chat.message SSE must trigger state_snapshot + runtime_status reconciliation: {effects_json}"
+        effects_json.contains("state_snapshot") && effects_json.contains("chat:proj-rc:explicit"),
+        "chat.message SSE must trigger state_snapshot + chat history reconciliation: {effects_json}"
     );
 
     // Hydrate answered chat history -> clears pending_submission, triggers reconciliation, restores bottom tiles.
@@ -355,8 +355,8 @@ fn steady_state_renders_compact_tiles_expand_collapse_hide_on_foreground_and_ref
     }));
     let hyd_effects = serde_json::to_string(&hydrated["payload"]["httpEffects"]).unwrap_or_default();
     assert!(
-        hyd_effects.contains("state_snapshot") && hyd_effects.contains("runtime_status"),
-        "unanswered->answered chat hydration must enqueue full state_snapshot + runtime_status refresh: {hyd_effects}"
+        hyd_effects.contains("state_snapshot") && hyd_effects.contains("live_journal:"),
+        "unanswered->answered chat hydration must enqueue state_snapshot + live journal refresh: {hyd_effects}"
     );
     let after_reply = render_c3();
     assert!(
