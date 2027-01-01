@@ -155,6 +155,47 @@ impl MiniRuntime {
             log_warn("publish task.updated inline sse", err);
         }
     }
+
+    /// Record `task.handoff` on a completed child task and steer/wake its parent task.
+    pub(crate) fn handoff_completed_child_to_parent(
+        &self,
+        child: &TaskSnapshot,
+        outcome: &str,
+        summary: &str,
+    ) {
+        let Some(parent_id) = child
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != child.task_id)
+        else {
+            return;
+        };
+        let short_summary = crate::turn_telemetry::truncate_chars(summary.trim(), 2_000);
+        if let Err(err) = self.store.append_journal_entry(
+            &child.task_id,
+            "task.handoff",
+            BTreeMap::from([
+                ("fromTaskId".to_string(), json!(child.task_id)),
+                ("toTaskId".to_string(), json!(parent_id)),
+                ("outcome".to_string(), json!(outcome)),
+                ("title".to_string(), json!(child.title)),
+                ("summary".to_string(), json!(short_summary)),
+            ]),
+        ) {
+            log_warn(&format!("append task.handoff for {}", child.task_id), err);
+        }
+        let handoff_msg = format!(
+            "[Child Task Handoff] taskId={} title=\"{}\" outcome={}\n{}",
+            child.task_id, child.title, outcome, short_summary
+        );
+        if let Err(err) = self.send_task_message(parent_id, &handoff_msg, true) {
+            log_warn(
+                &format!("handoff child {} -> parent {parent_id}", child.task_id),
+                err,
+            );
+        }
+    }
 }
 
 impl ToolRuntimeHooks for MiniRuntime {
@@ -203,7 +244,20 @@ impl ToolRuntimeHooks for MiniRuntime {
         if let Some(ref kind) = req.task_kind.filter(|s| !s.trim().is_empty()) {
             extra.insert("taskKind".to_string(), json!(kind));
         }
-        if let Some(ref cwd) = req.workspace_cwd.filter(|s| !s.trim().is_empty()) {
+        let inherited_cwd = req
+            .workspace_cwd
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.store
+                    .snapshot()
+                    .tasks
+                    .get(&req.parent_task_id)
+                    .and_then(|p| p.extra.get("workspaceCwd"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToOwned::to_owned)
+            });
+        if let Some(ref cwd) = inherited_cwd {
             extra.insert("workspaceCwd".to_string(), json!(cwd));
         }
         if let Some(ref sid) = req.session_id.filter(|s| !s.trim().is_empty()) {
@@ -251,6 +305,9 @@ impl ToolRuntimeHooks for MiniRuntime {
         }
         if let Some(ref parent) = task.parent_task_id {
             created_data.insert("parentTaskId".to_string(), json!(parent));
+        }
+        if let Some(ref cwd) = inherited_cwd {
+            created_data.insert("workspaceCwd".to_string(), json!(cwd));
         }
         if let Err(err) = self.store.append_journal_entry(&task_id, "task.created", created_data) {
             log_warn("append task.created journal", err);

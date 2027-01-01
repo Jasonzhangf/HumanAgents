@@ -54,7 +54,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             "properties": {
                 "command": { "type": "string", "description": "Shell command line to execute under host safety guard." },
                 "cwd": { "type": "string", "description": "Optional working directory." },
-                "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (default 30000, max 300000)." }
+                "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (default 60000, min 1000, max 300000)." }
             },
             "required": ["command"]
         }),

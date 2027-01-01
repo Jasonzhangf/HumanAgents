@@ -9,6 +9,13 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+fn is_stale_keepalive_error(chain: &str) -> bool {
+    let lower = chain.to_ascii_lowercase();
+    lower.contains("connection closed before message completed")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+}
+
 /// Format an error including its full `.source()` chain so transport/TLS/EOF failures
 /// expose the underlying root cause rather than bare `error sending request for url`.
 fn format_error_chain(err: &dyn std::error::Error) -> String {
@@ -32,6 +39,8 @@ fn shared_stream_client() -> Result<&'static reqwest::Client, RpcServiceError> {
     match CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("failed to build HTTP stream client: {e}"))
     }) {
@@ -321,15 +330,37 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
     let cache_key = opt_str(params, "promptCacheKey");
     let client = shared_stream_client()?;
 
-    let (endpoint, mut req) = if resolved.protocol.contains("anthropic") {
+    let (endpoint, body) = if resolved.protocol.contains("anthropic") {
         let ep = join_v1_endpoint(&resolved.base_url, "/messages");
+        let mut sys_parts: Vec<String> = Vec::new();
+        let non_sys_msgs: Vec<Value> = messages
+            .into_iter()
+            .filter(|m| {
+                if m.get("role").and_then(Value::as_str) == Some("system") {
+                    if let Some(txt) = m
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        sys_parts.push(txt.to_string());
+                    }
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
         let mut body = json!({
             "model": resolved.model,
             "max_tokens": max_tokens,
-            "messages": messages,
+            "messages": non_sys_msgs,
             "stream": stream,
         });
-        if let Some(sys) = opt_str(params, "system") {
+        let sys_text = opt_str(params, "system")
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| (!sys_parts.is_empty()).then(|| sys_parts.join("\n\n")));
+        if let Some(sys) = sys_text {
             body["system"] = json!([{
                 "type": "text",
                 "text": sys,
@@ -339,12 +370,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
-        let b = client
-            .post(&ep)
-            .header("x-api-key", &resolved.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&body);
-        (ep, b)
+        (ep, body)
     } else if resolved.protocol.contains("responses") {
         let ep = join_v1_endpoint(&resolved.base_url, "/responses");
         let (instructions, input_items) = convert_messages_to_responses_input(&messages);
@@ -363,11 +389,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         if let Some(ck) = cache_key {
             body["prompt_cache_key"] = json!(ck);
         }
-        let mut b = client.post(&ep).json(&body);
-        if !resolved.api_key.is_empty() {
-            b = b.bearer_auth(&resolved.api_key);
-        }
-        (ep, b)
+        (ep, body)
     } else {
         let ep = join_v1_endpoint(&resolved.base_url, "/chat/completions");
         let mut body = json!({
@@ -382,35 +404,65 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         if let Some(ck) = cache_key {
             body["prompt_cache_key"] = json!(ck);
         }
-        let mut b = client.post(&ep).json(&body);
-        if !resolved.api_key.is_empty() {
-            b = b.bearer_auth(&resolved.api_key);
-        }
-        (ep, b)
+        (ep, body)
     };
 
-    if let Some(headers) = params.get("headers").and_then(Value::as_object) {
-        for (k, v) in headers {
-            if let Some(val) = v.as_str() {
-                req = req.header(k.as_str(), val);
+    let build_req = || {
+        let mut b = if resolved.protocol.contains("anthropic") {
+            client
+                .post(&endpoint)
+                .header("x-api-key", &resolved.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+        } else {
+            let mut req_b = client.post(&endpoint).json(&body);
+            if !resolved.api_key.is_empty() {
+                req_b = req_b.bearer_auth(&resolved.api_key);
+            }
+            req_b
+        };
+        if let Some(headers) = params.get("headers").and_then(Value::as_object) {
+            for (k, v) in headers {
+                if let Some(val) = v.as_str() {
+                    b = b.header(k.as_str(), val);
+                }
             }
         }
-    }
+        b
+    };
 
-    let mut resp = tokio::time::timeout(idle_timeout, req.send())
-        .await
-        .map_err(|_| {
-            RpcServiceError::internal(format!(
+    let mut resp = match tokio::time::timeout(idle_timeout, build_req().send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            let chain = format_error_chain(&e);
+            if is_stale_keepalive_error(&chain) {
+                tokio::time::timeout(idle_timeout, build_req().send())
+                    .await
+                    .map_err(|_| {
+                        RpcServiceError::internal(format!(
+                            "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
+                            idle_timeout.as_millis()
+                        ))
+                    })?
+                    .map_err(|e2| {
+                        RpcServiceError::internal(format!(
+                            "HTTP request to {endpoint} failed: {}",
+                            format_error_chain(&e2)
+                        ))
+                    })?
+            } else {
+                return Err(RpcServiceError::internal(format!(
+                    "HTTP request to {endpoint} failed: {chain}"
+                )));
+            }
+        }
+        Err(_) => {
+            return Err(RpcServiceError::internal(format!(
                 "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
                 idle_timeout.as_millis()
-            ))
-        })?
-        .map_err(|e| {
-            RpcServiceError::internal(format!(
-                "HTTP request to {endpoint} failed: {}",
-                format_error_chain(&e)
-            ))
-        })?;
+            )));
+        }
+    };
     let status = resp.status();
     if !status.is_success() {
         let body_text = tokio::time::timeout(idle_timeout, resp.text())
@@ -625,5 +677,95 @@ pub async fn probe_provider(params: &Value) -> Result<Value, RpcServiceError> {
             "latencyMs": started.elapsed().as_millis() as u64,
             "error": err.to_string(),
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_keepalive_matcher_catches_transport_reset_and_ignores_http_400() {
+        assert!(is_stale_keepalive_error(
+            "error sending request: client error (SendRequest): connection closed before message completed"
+        ));
+        assert!(is_stale_keepalive_error("Broken pipe (os error 32)"));
+        assert!(is_stale_keepalive_error("connection reset by peer"));
+        assert!(!is_stale_keepalive_error("upstream returned HTTP 400: bad json"));
+    }
+
+    #[tokio::test]
+    async fn anthropic_extracts_system_and_responses_forwards_prompt_cache_key() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.expect("read");
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                captured.push(body);
+                let resp_json = if captured.len() == 1 {
+                    r#"{"content":[{"type":"text","text":"ok-anth"}],"usage":{"input_tokens":10,"output_tokens":2}}"#
+                } else {
+                    r#"{"output_text":"ok-resp","usage":{"input_tokens":10,"output_tokens":2}}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+            captured
+        });
+
+        let base = format!("http://{addr}");
+        let anth_params = json!({
+            "provider": "mock-anth",
+            "protocol": "anthropic-messages",
+            "baseUrl": base,
+            "apiKey": "sk-test",
+            "model": "claude-test",
+            "messages": [
+                { "role": "system", "content": "SYS_FROM_MSG" },
+                { "role": "user", "content": "hello" }
+            ]
+        });
+        let r1 = invoke_remote_llm(&anth_params, false, "0.1.0").await.expect("anth");
+        assert_eq!(r1["text"], "ok-anth");
+
+        let resp_params = json!({
+            "provider": "mock-resp",
+            "protocol": "openai-responses",
+            "baseUrl": base,
+            "apiKey": "sk-test",
+            "model": "gpt-test",
+            "promptCacheKey": "ha:proj:task-123",
+            "messages": [
+                { "role": "system", "content": "SYS_RESP" },
+                { "role": "user", "content": "hello" }
+            ]
+        });
+        let r2 = invoke_remote_llm(&resp_params, false, "0.1.0").await.expect("resp");
+        assert_eq!(r2["text"], "ok-resp");
+
+        let bodies = server.await.expect("server");
+        let b1: Value = serde_json::from_str(&bodies[0]).expect("b1 json");
+        assert_eq!(b1["system"][0]["text"], "SYS_FROM_MSG");
+        assert_eq!(b1["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(b1["messages"]
+            .as_array()
+            .expect("msgs")
+            .iter()
+            .all(|m| m["role"] != "system"));
+
+        let b2: Value = serde_json::from_str(&bodies[1]).expect("b2 json");
+        assert_eq!(b2["prompt_cache_key"], "ha:proj:task-123");
     }
 }

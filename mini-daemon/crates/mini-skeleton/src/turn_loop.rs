@@ -11,6 +11,7 @@ use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
 use crate::turn_telemetry::{
     append_journal_kv, build_resumed_tail_recap, commit_fold_checkpoint,
+    compact_messages_and_commit_checkpoint, estimate_messages_tokens,
     resolve_http_provider_chain_from_config, truncate_chars, update_task_live_progress,
     BackendStepMeta, StepUsageTelemetry,
 };
@@ -209,6 +210,7 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut awaiting_human = false;
     let mut delivered_user_reply = false;
     let mut compacted_cp_id: Option<String> = None;
+    let mut last_compacted_msg_len: Option<usize> = None;
     let mut usage_stats = StepUsageTelemetry::default();
     let chip = turn_loop_step_chip();
     let step_limit = if req.max_steps == 0 { usize::MAX } else { req.max_steps };
@@ -252,8 +254,11 @@ pub async fn run_multi_turn_agent_with_permits(
         let est_tokens: u32 = req
             .estimated_context_tokens
             .map(|n| n as u32)
-            .unwrap_or_else(|| messages.iter().map(|m| (m.content.len() / 4) as u32).sum::<u32>().max(64));
-        let win_tokens: u32 = req.context_window_tokens.unwrap_or(128_000).max(1) as u32;
+            .unwrap_or_else(|| estimate_messages_tokens(&messages, usage_stats.last_input_tokens));
+        let win_tokens: u32 = req
+            .context_window_tokens
+            .unwrap_or_else(|| rt.kernel_config.load().context_window_tokens)
+            .max(1) as u32;
         let loop_verdict = chip
             .run(
                 &DEFAULT_TURN_LOOP_STEP_POLICY,
@@ -277,8 +282,21 @@ pub async fn run_multi_turn_agent_with_permits(
                 plugin_id: None,
                 message: e,
             })?;
-        if loop_verdict.action == TurnLoopAction::CompactCheckpoint {
-            compacted_cp_id = commit_fold_checkpoint(&rt, &req.task_id, "auto context compaction", step as u64);
+        if loop_verdict.action == TurnLoopAction::CompactCheckpoint
+            && last_compacted_msg_len != Some(messages.len())
+        {
+            if let Some(cp_id) = compact_messages_and_commit_checkpoint(
+                &rt,
+                &req.task_id,
+                &mut messages,
+                step as u64,
+                est_tokens,
+                win_tokens,
+            ) {
+                compacted_cp_id = Some(cp_id);
+                usage_stats.last_input_tokens = 0;
+            }
+            last_compacted_msg_len = Some(messages.len());
         }
 
         if let Some(d) = req.delay_ms.filter(|d| *d > 0) {
@@ -672,11 +690,14 @@ async fn invoke_backend_step(
             .unwrap_or(&[]);
         let tools_json = crate::tool_schemas::build_tool_defs_for_role(role_allowed);
 
+        let prompt_cache_key = format!("ha:{}:{}", req.agent_key, req.task_id);
         let base_params = json!({
             "taskId": req.task_id,
             "prompt": req.message,
             "messages": messages,
+            "system": system_prefix,
             "systemPrefix": system_prefix,
+            "promptCacheKey": prompt_cache_key,
             "maxTokens": pinned.bundle.reasoning_dag.max_output_tokens,
             "bundleVersion": pinned.version,
             "bundleRevision": pinned.revision,
