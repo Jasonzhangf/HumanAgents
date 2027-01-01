@@ -299,7 +299,7 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.deepEqual(JSON.parse(chatEffect.request.bodyJson), {
     agentKey: 'ha-core:implicit',
     sessionId: 'main',
-    mode: 'steer',
+    mode: 'auto',
     input: '检查隐式编排队列',
   });
 
@@ -438,8 +438,18 @@ test('Wave 6A parity in V2 WASM: MCP opt-in picker, Provider 32k/role routing, S
   const ex = instance.exports;
 
   const boot = callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
-  assert.ok(boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
-  assert.ok(boot.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
+  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  const openProviders = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'set_server_settings_tab', tab: 'providers' },
+  });
+  assert.ok(openProviders.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  const openMcp = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'set_server_settings_tab', tab: 'mcp' },
+  });
+  assert.ok(openMcp.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
 
   const sel = callWasmJson(ex, {
     cmd: 'dispatch_action',
