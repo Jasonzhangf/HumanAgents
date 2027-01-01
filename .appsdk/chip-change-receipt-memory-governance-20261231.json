@@ -33,21 +33,21 @@
     "ran_at": "2027-01-01T01:19:00Z"
   },
   "whitebox_green": {
-    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/playground/humanagent/memory-governance-reliability-20261231/target cargo test -p ha-operators --test memory_global_load_and_ceo_review_whitebox unrecognized_or_failed_review_defaults_to_ceo_manual_audit --offline",
+    "cmd": "cargo test -p ha-operators --test memory_global_load_and_ceo_review_whitebox unrecognized_or_failed_review_defaults_to_ceo_manual_audit",
     "exit_code": 0,
     "stdout_tail": "\nrunning 1 test\ntest unrecognized_or_failed_review_defaults_to_ceo_manual_audit ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s\n\n",
-    "stderr_tail": "                -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s\n     Running tests/memory_global_load_and_ceo_review_whitebox.rs (target/debug/build/ha-operators/bcceb6b68d4d33bf/out/memory_global_load_and_ceo_review_whitebox-bcceb6b68d4d33bf)\n",
-    "ran_at": "2027-01-01T01:19:57Z"
+    "stderr_tail": "                -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.74s\n     Running tests/memory_global_load_and_ceo_review_whitebox.rs (target/debug/build/ha-operators/bcceb6b68d4d33bf/out/memory_global_load_and_ceo_review_whitebox-bcceb6b68d4d33bf)\n",
+    "ran_at": "2027-01-01T02:34:50Z"
   },
   "blackbox_green": {
-    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/playground/humanagent/memory-governance-reliability-20261231/target cargo test -p ha-runtime --test memory_global_load_and_ceo_review_blackbox unrecognized_auto_review_stays_pending_for_ceo_manual_audit --offline",
+    "cmd": "cargo test -p ha-runtime --test memory_global_load_and_ceo_review_blackbox unrecognized_auto_review_stays_pending_for_ceo_manual_audit",
     "exit_code": 0,
-    "stdout_tail": "\nrunning 1 test\ntest unrecognized_auto_review_stays_pending_for_ceo_manual_audit ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.06s\n\n",
-    "stderr_tail": "     |\n1910 | fn insert_markdown_into_section(existing: &str, section: &str, entry: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:837:19\n    |\n659 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n837 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 49.13s\n     Running tests/memory_global_load_and_ceo_review_blackbox.rs (target/debug/build/ha-runtime/225418dcbcc68754/out/memory_global_load_and_ceo_review_blackbox-225418dcbcc68754)\n",
-    "ran_at": "2027-01-01T01:20:48Z"
+    "stdout_tail": "\nrunning 1 test\ntest unrecognized_auto_review_stays_pending_for_ceo_manual_audit ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.05s\n\n",
+    "stderr_tail": "^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:837:19\n    |\n659 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n837 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/memory-governance-reliability-20261231/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.00s\n     Running tests/memory_global_load_and_ceo_review_blackbox.rs (target/debug/build/ha-runtime/225418dcbcc68754/out/memory_global_load_and_ceo_review_blackbox-225418dcbcc68754)\n",
+    "ran_at": "2027-01-01T02:34:53Z"
   },
   "netlist_summary": {
-    "files_scanned": 640,
+    "files_scanned": 642,
     "circuits": 120,
     "chips": 262,
     "registered_chips": 126,
@@ -67,7 +67,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2027-01-01T01:20:52Z",
+  "updated_at": "2027-01-01T02:34:57Z",
   "bug_bound_at": "2027-01-01T01:19:05Z",
-  "verified_at": "2027-01-01T01:20:52Z"
+  "verified_at": "2027-01-01T02:34:57Z"
 }
