@@ -833,7 +833,7 @@ async fn invoke_backend_step(
                         obj.insert("headers".to_string(), json!(hp.headers));
                     }
                 }
-                rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000));
+                rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000).saturating_add(30_000));
             } else if let Some(ref agy) = agy_target {
                 step_meta.provider_id = Some(agy.provider_id.clone());
                 step_meta.model = Some(agy.model.clone());

@@ -23,6 +23,7 @@ pub mod queue_pump;
 pub mod runtime;
 pub mod scheduler;
 mod tool_hooks;
+pub(crate) mod tool_routing;
 pub mod tool_schemas;
 pub mod tools;
 pub mod turn_loop;

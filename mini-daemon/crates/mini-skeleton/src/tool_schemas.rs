@@ -61,20 +61,27 @@ pub fn tool_parameters_schema(name: &str) -> Value {
         "exec.op" => json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "description": "Remote/managed execution operation forwarded to plugin-zterm." },
-                "command": { "type": "string", "description": "Command line to run." },
-                "target": { "type": "string", "description": "Optional remote node or session target." },
-                "timeoutMs": { "type": "integer", "description": "Optional execution timeout in milliseconds." }
+                "op": { "type": "string", "description": "Local managed job op (list, status, jobs) or remote plugin-zterm op (exec, zterm.status, devices, sessions, create_session, close_session, hub_upload, hub_download)." },
+                "jobId": { "type": "string", "description": "Optional local exec job ID filter." },
+                "taskId": { "type": "string", "description": "Optional task ID filter for local exec jobs." },
+                "command": { "type": "string", "description": "Command line to execute remotely." },
+                "device": { "type": "string", "description": "Optional remote device name." },
+                "session": { "type": "string", "description": "Optional remote session ID." },
+                "timeoutMs": { "type": "integer", "description": "Optional RPC timeout in milliseconds (clamped 5000..=300000)." }
             },
             "required": ["op"]
         }),
         "schedule.op" => json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "description": "Patrol/timer/schedule action forwarded to plugin-patrol." },
-                "name": { "type": "string", "description": "Schedule or timer identifier." },
-                "cron": { "type": "string", "description": "Optional cron expression." },
-                "payload": { "type": "object", "description": "Optional action payload." }
+                "op": { "type": "string", "description": "Timer/patrol op: timers.{create,cancel,list,due_check} or patrol.{status,list,create,update,toggle,delete,trigger_now,emit,receive}." },
+                "taskId": { "type": "string", "description": "Associated task ID (auto-injected if omitted)." },
+                "projectId": { "type": "string", "description": "Associated project ID (auto-injected if omitted)." },
+                "delayMs": { "type": "integer", "description": "Optional relative delay in milliseconds." },
+                "fireAt": { "type": "string", "description": "Optional RFC3339 fire timestamp." },
+                "title": { "type": "string", "description": "Optional timer or patrol job title." },
+                "reason": { "type": "string", "description": "Optional wake/fire reason." },
+                "timeoutMs": { "type": "integer", "description": "Optional RPC timeout in milliseconds (clamped 5000..=300000)." }
             },
             "required": ["op"]
         }),
