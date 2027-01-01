@@ -1,0 +1,44 @@
+//! Zero-Logic Kernel skeleton (`humanagent-mini`):
+//! - Declarative bundle host with `ArcSwap` hot-reload & in-flight epoch pinning
+//! - SESE Reasoning DAG executor with zero-copy `Arc` Handle Arena & 21 tool primitives
+//! - Unified `PluginHost`: Cordis fibers, dual-version Sidecar supervisor, fuel-metered
+//!   zero-import `wasmi` sandbox, Gate 1/2 Upgrade Inbox, `--ui-only` swap & OTA pointers
+//! - Drop-in HTTP/SSE gateway & CLI (`serve`, `daemon`, `acp`, `doctor`, etc.)
+
+pub mod board_ticket;
+pub mod cli;
+pub mod dag_executor;
+pub mod declarative_host;
+pub mod host_ops;
+pub mod http;
+pub mod plugin_host;
+pub mod runtime;
+pub mod scheduler;
+pub mod tools;
+pub mod turn_loop;
+pub mod util;
+
+pub use board_ticket::{
+    apply_ticket_op, dispatch_bug_to_ticket, parse_board_mentions, parse_board_screenshots,
+    post_scoped_board_message, read_scoped_board_filtered, route_swarm_completion,
+    viewer_mentions_from_agent_key, CompletionRouteReceipt, SwarmBoardQuery,
+};
+pub use cli::{run_cli, CliArgs};
+pub use dag_executor::{
+    check_command_safety, check_path_safety, execute_reasoning_turn, ArenaHandle, DagStepTrace,
+    HandleArena, ProviderMode, ToolCallSpec, ToolExecReceipt, TurnExecError, TurnOutcome,
+    TurnRequest,
+};
+pub use declarative_host::{
+    validate_bundle, validate_dag_json, validate_policy_override, DeclarativeHost,
+    DeclarativeSnapshot, DeclarativeStatus, ValidatedGraph,
+};
+pub use http::{build_app_router, SseBroadcaster};
+pub use plugin_host::{
+    CascadeMode, CordisRegistry, PluginHost, SidecarInstance, WasmAbiKind, WasmEvalResult,
+    WasmHost,
+};
+pub use runtime::{BootRecoveryReport, MiniRuntime, MiniRuntimeConfig};
+pub use scheduler::{ActiveTaskInfo, QueuedChatItem, RunToYieldScheduler, TaskSignal};
+pub use tools::{execute_tool_v2, ToolDispatchResult, ToolExecContext, ToolRuntimeHooks};
+pub use turn_loop::{run_multi_turn_agent, MultiTurnOutcome, MultiTurnRequest};

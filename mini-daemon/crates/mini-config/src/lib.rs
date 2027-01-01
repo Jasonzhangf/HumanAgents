@@ -1,0 +1,42 @@
+//! Pure zero-I/O configuration, Ontology, Chip Registry, SemVer Compatibility,
+//! Sidecar JSON-RPC wire types, Declarative Bundle, and Table Taxonomy v1 tables
+//! for `mini-daemon`.
+
+pub mod chip_registry;
+pub mod compat;
+pub mod declarative;
+pub mod entities;
+#[cfg(feature = "build-gate")]
+pub mod gate_scanner;
+pub mod ontology;
+pub mod provider_config;
+pub mod sidecar_proto;
+pub mod tables;
+pub mod tables_board_ticket;
+pub mod tables_dispatch;
+pub mod tunables_sse;
+
+pub use chip_registry::{lookup_chip, ChipRegistryRow, CHIP_REGISTRY};
+pub use compat::{
+    CompatHandshake, CompatManifest, CompatNegotiationResult, CompatNegotiationStatus, SemVer,
+    CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION, KERNEL_PROTOCOL_MAJOR,
+    KERNEL_PROTOCOL_MINOR, KERNEL_VERSION,
+};
+pub use declarative::{
+    default_embedded_bundle, DeclarativeBundle, DeclarativeOverlay, PolicyTableOverride,
+    ReasoningDagConfig, RolePromptSpec,
+};
+pub use ontology::{mini_ontology, MINI_OBJECTS, MINI_RELATIONS};
+pub use provider_config::*;
+pub use sidecar_proto::{
+    CordisFiberSnapshot, CordisFiberStatus, CordisScopeKind, PluginEntryState, PluginKind,
+    PluginLifecycleStatus, PluginManifest, PluginRegistryState, PluginRiskTier, PluginTransport,
+    RehearsalProjectRoute, RehearsalReceipt, SidecarHandlerMeta, SidecarHealthReply,
+    SidecarRpcError, SidecarRpcNotification, SidecarRpcRequest, SidecarRpcResponse,
+    UpgradeInboxEntry, UpgradeInboxState, UpgradeStatus, DEFAULT_PLUGIN_DRAIN_TIMEOUT_MS,
+    DEFAULT_PLUGIN_HEALTH_TIMEOUT_MS, JSONRPC_ERR_INTERNAL, JSONRPC_ERR_INVALID_PARAMS,
+    JSONRPC_ERR_INVALID_REQUEST, JSONRPC_ERR_METHOD_NOT_FOUND, JSONRPC_ERR_PARSE,
+    PLUGIN_PROTOCOL_VERSION, SIDECAR_RPC_ERR_DRAINING, SIDECAR_RPC_ERR_INCOMPATIBLE_VERSION,
+    SIDECAR_RPC_ERR_REHEARSAL_ISOLATION, SIDECAR_RPC_ERR_TIMEOUT,
+};
+pub use tables::*;

@@ -1,0 +1,14 @@
+{
+  "dimension": 1,
+  "ok": true,
+  "invalidReloadStatus": 422,
+  "invalidReloadError": "DECLARATIVE_RELOAD_REJECTED",
+  "inflightPinnedVersion": "embedded-v1",
+  "inflightDagVersion": "1.0.0",
+  "v2ActiveVersion": "v2-1798774614150",
+  "v2TurnPinnedVersion": "v2-1798774614150",
+  "v2TurnDagVersion": "2.0.0",
+  "rollbackVersion": "embedded-v1",
+  "postRollbackTurnVersion": "embedded-v1",
+  "walJournalBytes": 147
+}

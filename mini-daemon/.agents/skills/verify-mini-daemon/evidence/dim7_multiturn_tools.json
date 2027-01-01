@@ -1,0 +1,22 @@
+{
+  "dimension": 7,
+  "ok": true,
+  "multiTurnBackend": "plugin-http-llm",
+  "stepsExecuted": 4,
+  "toolCallsExecuted": 4,
+  "sseEventKinds": [
+    "assistant.delta",
+    "reasoning.delta",
+    "tool.completed",
+    "tool.started"
+  ],
+  "workspaceFileVerified": "mini-daemon-wave3",
+  "idempotencyDedupExecuted": 1,
+  "askUserAwaitingHuman": true,
+  "askUserResolvedStatus": "queued",
+  "swarmSpawnChildTaskId": "task-d787c051daa4472680b1ee046b39a9e6",
+  "steerSignaled": true,
+  "stopCloseoutCheckpointId": "cp-1798774618378-1",
+  "contextCompactionCheckpointId": "cp-1798774618392-0",
+  "dagCheckpointRotated": true
+}

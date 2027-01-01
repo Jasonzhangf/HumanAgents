@@ -1,0 +1,8 @@
+{
+  "project_id": "mini-daemon",
+  "config": "crates/mini-config",
+  "operators": "crates/mini-operators",
+  "skeleton": "crates/mini-skeleton",
+  "verification_skill": ".agents/skills/verify-mini-daemon",
+  "blackbox_test_command": "bash .agents/skills/verify-mini-daemon/scripts/verify-mini-daemon.sh"
+}

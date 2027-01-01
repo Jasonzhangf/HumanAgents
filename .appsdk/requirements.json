@@ -1295,9 +1295,36 @@
         "version": 1
       },
       "version": 48
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我现在需要你帮我重写一个迷你版本最小版本的守护daemon ... 现在开始切换主分支试跑",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-mini-daemon-zero-logic-kernel-20261231",
+        "requirement_id": "humanagent-mini-daemon-zero-logic-kernel",
+        "text": "Add greenfield zero-logic modular mini-daemon workspace (mini-config, mini-operators, mini-store, mini-rollback <=300L, mini-skeleton, 8 plugin planes, 4 SESE graphs, verify-mini-daemon 8-dim proof) aligned 1:1 with origin/main without modifying legacy ha-runtime/ha-server.\nappsdk-feature: {\"feature_id\":\"FEAT-mini-daemon-zero-logic-kernel\",\"files\":[\"mini-daemon/crates/mini-config/src/chip_registry.rs\",\"mini-daemon/crates/mini-config/src/ontology.rs\",\"mini-daemon/crates/mini-config/src/tables.rs\",\"mini-daemon/crates/mini-config/src/tables_board_ticket.rs\",\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/crates/mini-operators/src/l0/collection_fold.rs\",\"mini-daemon/crates/mini-operators/src/l0/compat_gate.rs\",\"mini-daemon/crates/mini-operators/src/l0/context_budget.rs\",\"mini-daemon/crates/mini-operators/src/l0/fsm_transition.rs\",\"mini-daemon/crates/mini-operators/src/l0/guard_circuit.rs\",\"mini-daemon/crates/mini-operators/src/l0/mod.rs\",\"mini-daemon/crates/mini-operators/src/l0/permission_gate.rs\",\"mini-daemon/crates/mini-operators/src/l0/scope_identity.rs\",\"mini-daemon/crates/mini-operators/src/l1/admission_sub.rs\",\"mini-daemon/crates/mini-operators/src/l1/mod.rs\",\"mini-daemon/crates/mini-operators/src/l1/recovery_sub.rs\",\"mini-daemon/crates/mini-operators/src/l1/turn_step_sub.rs\",\"mini-daemon/crates/mini-operators/src/l1/upgrade_gate_sub.rs\",\"mini-daemon/crates/mini-operators/src/l2/board_ticket_parity.rs\",\"mini-daemon/crates/mini-operators/src/l2/boot_reconcile.rs\",\"mini-daemon/crates/mini-operators/src/l2/dispatch_governance_parity.rs\",\"mini-daemon/crates/mini-operators/src/l2/entity_engine.rs\",\"mini-daemon/crates/mini-operators/src/l2/journal_turn_parity.rs\",\"mini-daemon/crates/mini-operators/src/l2/mod.rs\",\"mini-daemon/crates/mini-operators/src/l2/plugin_lifecycle.rs\",\"mini-daemon/crates/mini-operators/src/l2/reasoning_turn.rs\",\"mini-daemon/crates/mini-operators/src/lib.rs\",\"mini-daemon/scripts/check-governance.sh\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我现在需要你帮我重写一个迷你版本最小版本的守护daemon ... 现在开始切换主分支试跑",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-mini-daemon-zero-logic-kernel",
+        "status": "active",
+        "text": "Add greenfield zero-logic modular mini-daemon workspace (mini-config, mini-operators, mini-store, mini-rollback <=300L, mini-skeleton, 8 plugin planes, 4 SESE graphs, verify-mini-daemon 8-dim proof) aligned 1:1 with origin/main without modifying legacy ha-runtime/ha-server.\nappsdk-feature: {\"feature_id\":\"FEAT-mini-daemon-zero-logic-kernel\",\"files\":[\"mini-daemon/crates/mini-config/src/chip_registry.rs\",\"mini-daemon/crates/mini-config/src/ontology.rs\",\"mini-daemon/crates/mini-config/src/tables.rs\",\"mini-daemon/crates/mini-config/src/tables_board_ticket.rs\",\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/crates/mini-operators/src/l0/collection_fold.rs\",\"mini-daemon/crates/mini-operators/src/l0/compat_gate.rs\",\"mini-daemon/crates/mini-operators/src/l0/context_budget.rs\",\"mini-daemon/crates/mini-operators/src/l0/fsm_transition.rs\",\"mini-daemon/crates/mini-operators/src/l0/guard_circuit.rs\",\"mini-daemon/crates/mini-operators/src/l0/mod.rs\",\"mini-daemon/crates/mini-operators/src/l0/permission_gate.rs\",\"mini-daemon/crates/mini-operators/src/l0/scope_identity.rs\",\"mini-daemon/crates/mini-operators/src/l1/admission_sub.rs\",\"mini-daemon/crates/mini-operators/src/l1/mod.rs\",\"mini-daemon/crates/mini-operators/src/l1/recovery_sub.rs\",\"mini-daemon/crates/mini-operators/src/l1/turn_step_sub.rs\",\"mini-daemon/crates/mini-operators/src/l1/upgrade_gate_sub.rs\",\"mini-daemon/crates/mini-operators/src/l2/board_ticket_parity.rs\",\"mini-daemon/crates/mini-operators/src/l2/boot_reconcile.rs\",\"mini-daemon/crates/mini-operators/src/l2/dispatch_governance_parity.rs\",\"mini-daemon/crates/mini-operators/src/l2/entity_engine.rs\",\"mini-daemon/crates/mini-operators/src/l2/journal_turn_parity.rs\",\"mini-daemon/crates/mini-operators/src/l2/mod.rs\",\"mini-daemon/crates/mini-operators/src/l2/plugin_lifecycle.rs\",\"mini-daemon/crates/mini-operators/src/l2/reasoning_turn.rs\",\"mini-daemon/crates/mini-operators/src/lib.rs\",\"mini-daemon/scripts/check-governance.sh\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh\"}",
+        "version": 1
+      },
+      "version": 49
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 48
+  "version": 49
 }

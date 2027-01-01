@@ -1,0 +1,28 @@
+use_defaults = true
+
+[[rules]]
+id = "no-debug-stubs"
+severity = "error"
+message = "Debug or unfinished stub left in production code"
+hint = "Remove todo!/unimplemented!/dbg!/debugger before committing."
+exclude_tests = true
+patterns = [
+  { lang = "rust", ast = "todo!($$$ARGS)" },
+  { lang = "rust", ast = "unimplemented!($$$ARGS)" },
+  { lang = "rust", ast = "dbg!($$$ARGS)" },
+  { lang = "typescript", ast = "debugger" },
+  { lang = "javascript", ast = "debugger" },
+]
+
+[[rules]]
+id = "unhandled-error-binding"
+severity = "error"
+message = "Captured error binding does not flow to any log, conversion, report, or return sink"
+hint = "Log, propagate, or explicitly convert the captured error binding instead of ignoring it."
+exclude_tests = true
+verify_flow_capture = "ERR"
+patterns = [
+  { lang = "rust", ast = "if let Err($ERR) = $CALL { $$$BODY }" },
+  { lang = "typescript", ast = "try { $$$BODY } catch ($ERR) { $$$HANDLER }" },
+  { lang = "javascript", ast = "try { $$$BODY } catch ($ERR) { $$$HANDLER }" },
+]

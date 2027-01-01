@@ -1,0 +1,11 @@
+//! HTTP & SSE gateway module for `mini-skeleton`.
+
+pub mod handlers_core;
+pub mod handlers_parity;
+pub mod handlers_plugins;
+pub mod op_query;
+pub mod router;
+pub mod sse;
+
+pub use router::build_app_router;
+pub use sse::SseBroadcaster;

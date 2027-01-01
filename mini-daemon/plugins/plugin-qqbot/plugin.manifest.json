@@ -1,0 +1,21 @@
+{
+  "pluginId": "plugin-qqbot",
+  "version": "0.1.0",
+  "kind": "edge_gateway",
+  "riskTier": "high",
+  "transport": "sidecar_uds",
+  "entrypoint": "plugin-qqbot",
+  "externalChannelRehearsalMode": "loopback_mock",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": ["gateway.qqbot", "channel.inbound", "channel.outbound", "rehearsal.loopback_mock"],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": ["gateway.qqbot", "channel.inbound", "channel.outbound", "rehearsal.loopback_mock"]
+  }
+}

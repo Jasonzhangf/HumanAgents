@@ -1,0 +1,13 @@
+[package]
+name = "plugin-http-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mini-config.workspace = true
+plugin-common.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

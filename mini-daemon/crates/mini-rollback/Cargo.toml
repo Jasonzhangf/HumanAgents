@@ -1,0 +1,10 @@
+[package]
+name = "mini-rollback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[build-dependencies]
+mini-config = { path = "../mini-config", features = ["build-gate"] }

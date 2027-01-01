@@ -1,0 +1,934 @@
+=== check-governance.sh ===
+[governance] root=/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon
+[OK] LOC checks passed (mini-rollback prod LOC=254/300)
+[governance] validating DAGPipe graphs...
+valid DAG: 启动对账与毒丸隔离图@1.0.0 (5 nodes, 4 edges, 5 waves)
+operator bindings are syntactically present; project compile() remains the authoritative registry/schema/effect gate
+valid DAG: 通用实体状态迁移图@1.0.0 (5 nodes, 4 edges, 5 waves)
+operator bindings are syntactically present; project compile() remains the authoritative registry/schema/effect gate
+valid DAG: 插件局部升级与回滚图@1.0.0 (5 nodes, 4 edges, 5 waves)
+operator bindings are syntactically present; project compile() remains the authoritative registry/schema/effect gate
+valid DAG: 推理回合执行图@1.0.0 (6 nodes, 5 edges, 6 waves)
+operator bindings are syntactically present; project compile() remains the authoritative registry/schema/effect gate
+[OK] 4 DAGPipe graphs validated
+[governance] running table_tool.py check-standard & extract...
+Table Standard v1 Check: PASS
+Root: /Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon | Files: 98 | @table tags: 37 | Findings: 0
+Extracted tables from /Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon: {'objects': 14, 'relations': 16, 'transitions': 74, 'decisions': 98, 'protocols': 388, 'events': 6, 'permissions': 14, 'resources': 5, 'config': 5, 'chips': 19}
+
+## Objects (14)
+
+| Object | IdField | AuthorityStore | DerivedViews | Owner | Stateful |
+| --- | --- | --- | --- | --- | --- |
+| Workspace | projectId | ~/.humanagent/workspaces.json | GET /api/workspaces | crates/mini-store/src/lib.rs | false |
+| Task | taskId | ~/.humanagent/tasks/<id>/journal.jsonl | Arc<TaskSnapshot>, GET /api/tasks | crates/mini-store/src/lib.rs | true |
+| Session | sessionId | ~/.humanagent/sessions/<id>/session.json | GET /api/query/session/list | crates/mini-store/src/lib.rs | true |
+| Turn | turnId | ~/.humanagent/tasks/<id>/trace.jsonl | turn, LiveTurnContext | crates/mini-skeleton/src/lib.rs | true |
+| Checkpoint | checkpointId | ~/.humanagent/tasks/<id>/checkpoints.jsonl | checkpoints | crates/mini-store/src/lib.rs | false |
+| Bug | bugId | ~/.humanagent/bugs.jsonl | GET /api/bugs, Board | crates/mini-store/src/lib.rs | true |
+| Ticket | ticketId | ~/.humanagent/tickets.jsonl | GET /api/query/ticket/list, Board | crates/mini-store/src/lib.rs | true |
+| Board | boardId | ~/.humanagent/swarm-boards/<root_task_id>.jsonl | GET /api/projects/{project_id}/swarm-board | crates/mini-store/src/lib.rs | false |
+| DesignSession | designId | ~/.humanagent/designs/<id>.json | GET /api/designs/{design_id}/document | crates/mini-store/src/lib.rs | true |
+| MemoryEntry | id | ~/.humanagent/memory/pending.jsonl | GET /api/memory/pending | crates/mini-store/src/lib.rs | true |
+| Approval | approvalId | ~/.humanagent/tasks/<id>/journal.jsonl | GET /api/approvals/inbox | crates/mini-store/src/lib.rs | true |
+| DynamicPlugin | pluginId | ~/.humanagent/plugins/state.json | GET /api/query/plugin/list | crates/mini-rollback/src/lib.rs | true |
+| UpgradeInbox | requestId | ~/.humanagent/upgrade_inbox.json | GET /api/query/upgrade/inbox | crates/mini-rollback/src/lib.rs | true |
+| DeclarativeBundle | bundleId | ~/.humanagent/declarative/bundle.json | ArcSwap<DeclarativeBundle> | crates/mini-skeleton/src/lib.rs | false |
+
+## Relations (16)
+
+| From | Relation | To | Cardinality | Direction | Cascade |
+| --- | --- | --- | --- | --- | --- |
+| Workspace | owns | Task | 0..* | downward |  |
+| Workspace | owns | Session | 0..* | downward |  |
+| Workspace | owns | Bug | 0..* | downward |  |
+| Workspace | owns | Ticket | 0..* | downward |  |
+| Workspace | owns | DesignSession | 0..* | downward |  |
+| Workspace | owns | MemoryEntry | 0..* | downward |  |
+| Task | owns | Turn | 0..* | downward |  |
+| Task | owns | Checkpoint | 0..* | downward |  |
+| Task | owns | Approval | 0..1 | downward |  |
+| Task | owns | Board | 0..1 | downward |  |
+| Task | spawns | Task | 0..* | downward |  |
+| Bug | owns | Ticket | 0..* | downward |  |
+| Ticket | owns | Task | 0..* | downward |  |
+| DesignSession | produces | Bug | 0..* | downward |  |
+| DynamicPlugin | governs | UpgradeInbox | 0..* | downward |  |
+| DeclarativeBundle | configures | Turn | 0..* | downward |  |
+
+## Transitions (74)
+
+| Object | From | Op | Guard | To | Emit | Source |
+| --- | --- | --- | --- | --- | --- | --- |
+| Task | Created | Enqueue | - | Queued | - | crates/mini-config/src/tables.rs:88 |
+| Task | Queued | Dispatch | - | Running | - | crates/mini-config/src/tables.rs:89 |
+| Task | Running | YieldWait | - | Waiting | - | crates/mini-config/src/tables.rs:90 |
+| Task | Running | EscalateBlock | - | Blocked | - | crates/mini-config/src/tables.rs:91 |
+| Task | Running | SubmitReview | - | ReadyForReview | - | crates/mini-config/src/tables.rs:92 |
+| Task | Running | Complete | - | Succeeded | - | crates/mini-config/src/tables.rs:93 |
+| Task | Running | Stop | - | Stopped | - | crates/mini-config/src/tables.rs:94 |
+| Task | Running | Fail | - | Failed | - | crates/mini-config/src/tables.rs:95 |
+| Task | Waiting | Resume | - | Queued | - | crates/mini-config/src/tables.rs:96 |
+| Task | Waiting | Stop | - | Stopped | - | crates/mini-config/src/tables.rs:97 |
+| Task | Blocked | Resume | - | Queued | - | crates/mini-config/src/tables.rs:98 |
+| Task | Blocked | Stop | - | Stopped | - | crates/mini-config/src/tables.rs:99 |
+| Task | ReadyForReview | Complete | - | Succeeded | - | crates/mini-config/src/tables.rs:100 |
+| Task | ReadyForReview | Resume | - | Queued | - | crates/mini-config/src/tables.rs:101 |
+| Task | Stopped | Reopen | - | Queued | - | crates/mini-config/src/tables.rs:102 |
+| Task | Failed | Reopen | - | Queued | - | crates/mini-config/src/tables.rs:103 |
+| Plugin | Staged | StartRehearsal | - | Rehearsing | - | crates/mini-config/src/tables.rs:141 |
+| Plugin | Rehearsing | RehearsalPassed | - | ReadyToPromote | - | crates/mini-config/src/tables.rs:142 |
+| Plugin | Rehearsing | Quarantine | - | Quarantined | - | crates/mini-config/src/tables.rs:143 |
+| Plugin | ReadyToPromote | BeginDrain | - | Draining | - | crates/mini-config/src/tables.rs:144 |
+| Plugin | Draining | SwapToObserving | - | Observing | - | crates/mini-config/src/tables.rs:145 |
+| Plugin | Observing | MarkLkg | - | Lkg | - | crates/mini-config/src/tables.rs:146 |
+| Plugin | Observing | Rollback | - | RolledBack | - | crates/mini-config/src/tables.rs:147 |
+| Plugin | Draining | Rollback | - | RolledBack | - | crates/mini-config/src/tables.rs:148 |
+| Plugin | Lkg | BeginDrain | - | Draining | - | crates/mini-config/src/tables.rs:149 |
+| Upgrade | PendingApproval | Approve | - | Approved | - | crates/mini-config/src/tables.rs:174 |
+| Upgrade | PendingApproval | Reject | - | Rejected | - | crates/mini-config/src/tables.rs:175 |
+| Upgrade | Approved | StartWork | - | InProgress | - | crates/mini-config/src/tables.rs:176 |
+| Upgrade | InProgress | PassRehearsal | - | RehearsalPassed | - | crates/mini-config/src/tables.rs:177 |
+| Upgrade | RehearsalPassed | Complete | - | Completed | - | crates/mini-config/src/tables.rs:178 |
+| Upgrade | InProgress | Reject | - | Rejected | - | crates/mini-config/src/tables.rs:179 |
+| Bug | Open | StartFix | - | InProgress | - | crates/mini-config/src/tables.rs:199 |
+| Bug | InProgress | Resolve | - | Resolved | - | crates/mini-config/src/tables.rs:200 |
+| Bug | Resolved | Close | - | Closed | - | crates/mini-config/src/tables.rs:201 |
+| Bug | Resolved | Reopen | - | Reopened | - | crates/mini-config/src/tables.rs:202 |
+| Bug | Closed | Reopen | - | Reopened | - | crates/mini-config/src/tables.rs:203 |
+| Bug | Reopened | StartFix | - | InProgress | - | crates/mini-config/src/tables.rs:204 |
+| Ticket | Open | Triage | - | Triaged | - | crates/mini-config/src/tables_board_ticket.rs:299 |
+| Ticket | InProgress | Triage | - | Triaged | - | crates/mini-config/src/tables_board_ticket.rs:300 |
+| Ticket | Open | Start | - | InProgress | - | crates/mini-config/src/tables_board_ticket.rs:301 |
+| Ticket | Triaged | Start | - | InProgress | - | crates/mini-config/src/tables_board_ticket.rs:302 |
+| Ticket | Open | Update | - | Open | - | crates/mini-config/src/tables_board_ticket.rs:303 |
+| Ticket | Triaged | Update | - | Triaged | - | crates/mini-config/src/tables_board_ticket.rs:304 |
+| Ticket | InProgress | Update | - | InProgress | - | crates/mini-config/src/tables_board_ticket.rs:305 |
+| Ticket | Open | Resolve | - | Resolved | - | crates/mini-config/src/tables_board_ticket.rs:306 |
+| Ticket | Triaged | Resolve | - | Resolved | - | crates/mini-config/src/tables_board_ticket.rs:307 |
+| Ticket | InProgress | Resolve | - | Resolved | - | crates/mini-config/src/tables_board_ticket.rs:308 |
+| Ticket | Open | Reject | - | Rejected | - | crates/mini-config/src/tables_board_ticket.rs:309 |
+| Ticket | Triaged | Reject | - | Rejected | - | crates/mini-config/src/tables_board_ticket.rs:310 |
+| Ticket | InProgress | Reject | - | Rejected | - | crates/mini-config/src/tables_board_ticket.rs:311 |
+| Ticket | Unknown | Reject | - | Rejected | - | crates/mini-config/src/tables_board_ticket.rs:312 |
+| Ticket | Triaged | Reopen | - | Open | - | crates/mini-config/src/tables_board_ticket.rs:313 |
+| Ticket | InProgress | Reopen | - | Open | - | crates/mini-config/src/tables_board_ticket.rs:314 |
+| Ticket | Resolved | Reopen | - | Open | - | crates/mini-config/src/tables_board_ticket.rs:315 |
+| Ticket | Rejected | Reopen | - | Open | - | crates/mini-config/src/tables_board_ticket.rs:316 |
+| Ticket | Open | Audit | - | Open | - | crates/mini-config/src/tables_board_ticket.rs:317 |
+| Ticket | Triaged | Audit | - | Triaged | - | crates/mini-config/src/tables_board_ticket.rs:318 |
+| Ticket | InProgress | Audit | - | InProgress | - | crates/mini-config/src/tables_board_ticket.rs:319 |
+| Ticket | Resolved | Audit | - | Resolved | - | crates/mini-config/src/tables_board_ticket.rs:320 |
+| Ticket | Rejected | Audit | - | Rejected | - | crates/mini-config/src/tables_board_ticket.rs:321 |
+| Design | Ready | Start | - | Running | - | crates/mini-operators/src/l0/fsm_transition.rs:58 |
+| Design | Running | PauseForHuman | - | PausedForHuman | - | crates/mini-operators/src/l0/fsm_transition.rs:59 |
+| Design | PausedForHuman | Resume | - | Running | - | crates/mini-operators/src/l0/fsm_transition.rs:60 |
+| Design | Running | Approve | - | Approved | - | crates/mini-operators/src/l0/fsm_transition.rs:61 |
+| Design | PausedForHuman | Approve | - | Approved | - | crates/mini-operators/src/l0/fsm_transition.rs:62 |
+| Design | Running | Fail | - | Failed | - | crates/mini-operators/src/l0/fsm_transition.rs:63 |
+| Design | Running | Stop | - | Stopped | - | crates/mini-operators/src/l0/fsm_transition.rs:64 |
+| Design | PausedForHuman | Stop | - | Stopped | - | crates/mini-operators/src/l0/fsm_transition.rs:65 |
+| CordisFiber | Pending | Activate | - | Active | - | crates/mini-operators/src/l0/fsm_transition.rs:86 |
+| CordisFiber | Active | BeginDrain | - | Draining | - | crates/mini-operators/src/l0/fsm_transition.rs:87 |
+| CordisFiber | Draining | Dispose | - | Disposed | - | crates/mini-operators/src/l0/fsm_transition.rs:88 |
+| CordisFiber | Active | Fail | - | Failed | - | crates/mini-operators/src/l0/fsm_transition.rs:89 |
+| CordisFiber | Draining | Fail | - | Failed | - | crates/mini-operators/src/l0/fsm_transition.rs:90 |
+| CordisFiber | Pending | Fail | - | Failed | - | crates/mini-operators/src/l0/fsm_transition.rs:91 |
+
+## Decisions (98)
+
+| Object | State | Fact | Op | Escalation | Source |
+| --- | --- | --- | --- | --- | --- |
+| DynamicPlugin |  | * |  |  | crates/mini-config/src/tables.rs:225 |
+| DynamicPlugin |  | * |  |  | crates/mini-config/src/tables.rs:226 |
+| DynamicPlugin |  | * |  |  | crates/mini-config/src/tables.rs:227 |
+| DynamicPlugin |  | * |  |  | crates/mini-config/src/tables.rs:228 |
+| DynamicPlugin |  | * |  |  | crates/mini-config/src/tables.rs:229 |
+| Turn |  | * |  |  | crates/mini-config/src/tables.rs:244 |
+| Turn |  | * |  |  | crates/mini-config/src/tables.rs:245 |
+| Turn |  | * |  |  | crates/mini-config/src/tables.rs:246 |
+| Turn |  | * |  |  | crates/mini-config/src/tables.rs:247 |
+| Turn |  | * | RetrySameBackend |  | crates/mini-config/src/tables.rs:261 |
+| Turn |  | * | FailoverBackend |  | crates/mini-config/src/tables.rs:270 |
+| Turn |  | * | QuarantineTask |  | crates/mini-config/src/tables.rs:279 |
+| Task |  | * |  |  | crates/mini-config/src/tables.rs:303 |
+| Task |  | * |  |  | crates/mini-config/src/tables.rs:304 |
+| Task |  | * |  |  | crates/mini-config/src/tables.rs:305 |
+| Task |  | * |  |  | crates/mini-config/src/tables.rs:306 |
+| Task |  | * |  |  | crates/mini-config/src/tables.rs:307 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:164 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:166 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:168 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:170 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:172 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:174 |
+| Task |  | * | Deny {
+            reason: "切换模型/Provider 时必须至少指定 providerId 或 model",
+        } |  | crates/mini-config/src/tables_board_ticket.rs:179 |
+| Task |  | * | Deny {
+            reason: "已关闭任务不允许切换模型，请先重开任务",
+        } |  | crates/mini-config/src/tables_board_ticket.rs:187 |
+| Task |  | * | Deny {
+            reason: "正在运行中的任务不允许热切模型，请先暂停/等待当前轮次结束",
+        } |  | crates/mini-config/src/tables_board_ticket.rs:195 |
+| Task |  | * | Deny {
+            reason: "排队中的任务不允许热切模型，请先暂停或等待调度",
+        } |  | crates/mini-config/src/tables_board_ticket.rs:203 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:211 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:212 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:213 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:214 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:215 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:216 |
+| Task |  | * | Allow |  | crates/mini-config/src/tables_board_ticket.rs:217 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:223 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:224 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:225 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:226 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:227 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:228 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:229 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:230 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:231 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:232 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:233 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:234 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:235 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:236 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:237 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:238 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:239 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:240 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:246 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:247 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:248 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:249 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:250 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:251 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:252 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:253 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:254 |
+| Board |  | * |  |  | crates/mini-config/src/tables_board_ticket.rs:255 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:261 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:262 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:263 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:264 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:265 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:266 |
+| Ticket |  | * | MintEngineeringTicket |  | crates/mini-config/src/tables_board_ticket.rs:267 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:268 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:269 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:270 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:271 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:272 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:273 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:274 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:275 |
+| Ticket |  | * | BindExisting |  | crates/mini-config/src/tables_board_ticket.rs:276 |
+| Task |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:42 |
+| Task |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:43 |
+| Task |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:44 |
+| Task |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:45 |
+| Task |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:46 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:387 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:388 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:389 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:390 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:391 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:392 |
+| Workspace |  | * |  |  | crates/mini-operators/src/l2/dispatch_governance_parity.rs:393 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:348 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:349 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:350 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:351 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:352 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:353 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:354 |
+| Turn |  | * |  |  | crates/mini-operators/src/l2/journal_turn_parity.rs:355 |
+
+## Protocols (388)
+
+| Direction | Protocol | WireKey | Canonical | TargetOp | Source |
+| --- | --- | --- | --- | --- | --- |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:325 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:326 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:327 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:328 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:329 |
+| req_in | internal |  | task |  | crates/mini-config/src/tables.rs:334 |
+| req_in | internal |  | session |  | crates/mini-config/src/tables.rs:335 |
+| req_in | internal |  | bug |  | crates/mini-config/src/tables.rs:336 |
+| req_in | internal |  | bug |  | crates/mini-config/src/tables.rs:337 |
+| req_in | internal |  | ticket |  | crates/mini-config/src/tables.rs:338 |
+| req_in | internal |  | board |  | crates/mini-config/src/tables.rs:339 |
+| req_in | internal |  | design |  | crates/mini-config/src/tables.rs:340 |
+| req_in | internal |  | memory |  | crates/mini-config/src/tables.rs:341 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:356 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:357 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:358 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:359 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:360 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:361 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:362 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:378 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:379 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:380 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:381 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:382 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:383 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:384 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:385 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:386 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:387 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:388 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:389 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:390 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:391 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:392 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:393 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:394 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:395 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:396 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:397 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables.rs:398 |
+| req_in | internal | assign | BoardMessageKindSpec { is_interrupt: true, is_lifecycle: true } |  | crates/mini-config/src/tables_board_ticket.rs:133 |
+| req_in | internal | done | BoardMessageKindSpec { is_interrupt: true, is_lifecycle: true } |  | crates/mini-config/src/tables_board_ticket.rs:134 |
+| req_in | internal | question | BoardMessageKindSpec { is_interrupt: true, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:135 |
+| req_in | internal | blocker | BoardMessageKindSpec { is_interrupt: true, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:136 |
+| req_in | internal | status | BoardMessageKindSpec { is_interrupt: true, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:137 |
+| req_in | internal | post | BoardMessageKindSpec { is_interrupt: false, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:138 |
+| req_in | internal | note | BoardMessageKindSpec { is_interrupt: false, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:139 |
+| req_in | internal | progress | BoardMessageKindSpec { is_interrupt: false, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:140 |
+| req_in | internal | brief | BoardMessageKindSpec { is_interrupt: false, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:141 |
+| req_in | internal | handoff | BoardMessageKindSpec { is_interrupt: false, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:142 |
+| req_in | internal | review_ok | BoardMessageKindSpec { is_interrupt: false, is_lifecycle: false } |  | crates/mini-config/src/tables_board_ticket.rs:143 |
+| req_in | internal | project | Project |  | crates/mini-config/src/tables_board_ticket.rs:148 |
+| req_in | internal | global | Global |  | crates/mini-config/src/tables_board_ticket.rs:149 |
+| req_in | internal | all | All |  | crates/mini-config/src/tables_board_ticket.rs:154 |
+| req_in | internal | assign_done | AssignDone |  | crates/mini-config/src/tables_board_ticket.rs:155 |
+| req_in | internal | mentions_me | MentionsMe |  | crates/mini-config/src/tables_board_ticket.rs:156 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:21 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:22 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:23 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:24 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:25 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:26 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:27 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:28 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:29 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:30 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:31 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:32 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:33 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:34 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:35 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:36 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:37 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:38 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:39 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:40 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:41 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:42 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:43 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:44 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:45 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:46 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:47 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:48 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:49 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:50 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:51 |
+| req_in | internal |  |  |  | crates/mini-config/src/tables_dispatch.rs:52 |
+| req_in | internal | task.stop | task | kernel.entity | crates/mini-config/src/tables_dispatch.rs:82 |
+| req_in | internal | task.resume | task | kernel.entity | crates/mini-config/src/tables_dispatch.rs:83 |
+| req_in | internal | task.reopen | task | kernel.entity | crates/mini-config/src/tables_dispatch.rs:84 |
+| req_in | internal | task.close | task | kernel.entity | crates/mini-config/src/tables_dispatch.rs:85 |
+| req_in | internal | task.archive | task | kernel.store | crates/mini-config/src/tables_dispatch.rs:86 |
+| req_in | internal | task.unarchive | task | kernel.store | crates/mini-config/src/tables_dispatch.rs:87 |
+| req_in | internal | task.remove | task | kernel.store | crates/mini-config/src/tables_dispatch.rs:88 |
+| req_in | internal | task.inspect_stall | task | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:89 |
+| req_in | internal | task.audit | task | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:90 |
+| req_in | internal | task.batch_review | task | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:91 |
+| req_in | internal | task.audit_rework | task | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:92 |
+| req_in | internal | task.switch_model | task | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:93 |
+| req_in | internal | task.approve | task | kernel.hitl | crates/mini-config/src/tables_dispatch.rs:94 |
+| req_in | internal | task.approval_audit | task | kernel.hitl | crates/mini-config/src/tables_dispatch.rs:95 |
+| req_in | internal | task.checkpoint_edit | task | kernel.store | crates/mini-config/src/tables_dispatch.rs:96 |
+| req_in | internal | task.checkpoint_remove | task | kernel.store | crates/mini-config/src/tables_dispatch.rs:97 |
+| req_in | internal | ticket.triage | ticket | kernel.entity | crates/mini-config/src/tables_dispatch.rs:99 |
+| req_in | internal | ticket.update | ticket | kernel.entity | crates/mini-config/src/tables_dispatch.rs:100 |
+| req_in | internal | ticket.resolve | ticket | kernel.entity | crates/mini-config/src/tables_dispatch.rs:101 |
+| req_in | internal | ticket.reject | ticket | kernel.entity | crates/mini-config/src/tables_dispatch.rs:102 |
+| req_in | internal | ticket.audit | ticket | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:103 |
+| req_in | internal | bug.create | bug | kernel.store | crates/mini-config/src/tables_dispatch.rs:105 |
+| req_in | internal | bug.update | bug | kernel.store | crates/mini-config/src/tables_dispatch.rs:106 |
+| req_in | internal | bug.reopen | bug | kernel.store | crates/mini-config/src/tables_dispatch.rs:107 |
+| req_in | internal | bug.review | bug | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:108 |
+| req_in | internal | bug.dispatch_ticket | bug | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:109 |
+| req_in | internal | bug.dispatch_batch | bug | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:110 |
+| req_in | internal | design.create | design | kernel.store | crates/mini-config/src/tables_dispatch.rs:112 |
+| req_in | internal | design.stop | design | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:113 |
+| req_in | internal | design.finalize | design | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:114 |
+| req_in | internal | design.continue | design | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:115 |
+| req_in | internal | design.interject | design | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:116 |
+| req_in | internal | design.delete | design | kernel.store | crates/mini-config/src/tables_dispatch.rs:117 |
+| req_in | internal | design.deliver_bug | design | kernel.store | crates/mini-config/src/tables_dispatch.rs:118 |
+| req_in | internal | design.update_participants | design | kernel.store | crates/mini-config/src/tables_dispatch.rs:119 |
+| req_in | internal | memory.approve | memory | kernel.store | crates/mini-config/src/tables_dispatch.rs:121 |
+| req_in | internal | memory.remove | memory | kernel.store | crates/mini-config/src/tables_dispatch.rs:122 |
+| req_in | internal | memory.revise | memory | kernel.store | crates/mini-config/src/tables_dispatch.rs:123 |
+| req_in | internal | memory.review | memory | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:124 |
+| req_in | internal | memory.reconcile_run | memory | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:125 |
+| req_in | internal | memory.flush_rejection_reflection | memory | kernel.store | crates/mini-config/src/tables_dispatch.rs:126 |
+| req_in | internal | memory_conflict.resolve | memory_conflict | kernel.store | crates/mini-config/src/tables_dispatch.rs:127 |
+| req_in | internal | approval_inbox.resolve | approval_inbox | kernel.hitl | crates/mini-config/src/tables_dispatch.rs:129 |
+| req_in | internal | patrol.create | patrol | plugin-patrol | crates/mini-config/src/tables_dispatch.rs:131 |
+| req_in | internal | patrol.update | patrol | plugin-patrol | crates/mini-config/src/tables_dispatch.rs:132 |
+| req_in | internal | patrol.trigger | patrol | plugin-patrol | crates/mini-config/src/tables_dispatch.rs:133 |
+| req_in | internal | patrol.delete | patrol | plugin-patrol | crates/mini-config/src/tables_dispatch.rs:134 |
+| req_in | internal | project.review | project | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:136 |
+| req_in | internal | project.audit_dead_upstream | project | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:137 |
+| req_in | internal | project.swarm_post | project | kernel.store | crates/mini-config/src/tables_dispatch.rs:138 |
+| req_in | internal | project.pause | project | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:139 |
+| req_in | internal | project.update | project | kernel.store | crates/mini-config/src/tables_dispatch.rs:140 |
+| req_in | internal | project.delete | project | kernel.store | crates/mini-config/src/tables_dispatch.rs:141 |
+| req_in | internal | agent.pause | agent | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:143 |
+| req_in | internal | agent.runtime | agent | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:144 |
+| req_in | internal | agent.add_path | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:145 |
+| req_in | internal | agent.remove_path | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:146 |
+| req_in | internal | agent.session_create | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:147 |
+| req_in | internal | agent.session_select | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:148 |
+| req_in | internal | agent.session_revive | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:149 |
+| req_in | internal | agent.session_rename | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:150 |
+| req_in | internal | agent.session_archive | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:151 |
+| req_in | internal | agent.session_restore | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:152 |
+| req_in | internal | agent.session_delete | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:153 |
+| req_in | internal | agent.session_remove | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:154 |
+| req_in | internal | agent.session_fork | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:155 |
+| req_in | internal | agent.session_rerun | agent | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:156 |
+| req_in | internal | agent.add_board | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:157 |
+| req_in | internal | agent.add_ticket | agent | kernel.store | crates/mini-config/src/tables_dispatch.rs:158 |
+| req_in | internal | agent.comm | agent | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:159 |
+| req_in | internal | chat_queue.steer | chat_queue | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:161 |
+| req_in | internal | chat_queue.edit | chat_queue | kernel.store | crates/mini-config/src/tables_dispatch.rs:162 |
+| req_in | internal | chat_queue.delete | chat_queue | kernel.store | crates/mini-config/src/tables_dispatch.rs:163 |
+| req_in | internal | chat_queue.merge | chat_queue | kernel.store | crates/mini-config/src/tables_dispatch.rs:164 |
+| req_in | internal | node.update_nickname | node | kernel.store | crates/mini-config/src/tables_dispatch.rs:166 |
+| req_in | internal | node.update_override | node | kernel.store | crates/mini-config/src/tables_dispatch.rs:167 |
+| req_in | internal | node.register_manual | node | kernel.store | crates/mini-config/src/tables_dispatch.rs:168 |
+| req_in | internal | node.archive | node | kernel.store | crates/mini-config/src/tables_dispatch.rs:169 |
+| req_in | internal | storage.set_default | storage | kernel.store | crates/mini-config/src/tables_dispatch.rs:171 |
+| req_in | internal | storage.probe_node | storage | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:172 |
+| req_in | internal | vault.save | vault | kernel.store | crates/mini-config/src/tables_dispatch.rs:174 |
+| req_in | internal | vault.delete | vault | kernel.store | crates/mini-config/src/tables_dispatch.rs:175 |
+| req_in | internal | daemon.permission_activate | daemon | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:177 |
+| req_in | internal | daemon.permissions_complete | daemon | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:178 |
+| req_in | internal | daemon.restart | daemon | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:179 |
+| req_in | internal | daemon.rollback | daemon | kernel.rollback | crates/mini-config/src/tables_dispatch.rs:180 |
+| req_in | internal | daemon.reverse_rollback | daemon | kernel.rollback | crates/mini-config/src/tables_dispatch.rs:181 |
+| req_in | internal | daemon.lkg_promote | daemon | kernel.rollback | crates/mini-config/src/tables_dispatch.rs:182 |
+| req_in | internal | daemon.apply_update_restart | daemon | kernel.rollback | crates/mini-config/src/tables_dispatch.rs:183 |
+| req_in | internal | cluster.promote | cluster | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:185 |
+| req_in | internal | cluster.designate_ceo | cluster | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:186 |
+| req_in | internal | connection_route.update_policy | connection_route | kernel.store | crates/mini-config/src/tables_dispatch.rs:187 |
+| req_in | internal | connection_route.probe | connection_route | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:188 |
+| req_in | internal | hot_override.manage | hot_override | kernel.declarative | crates/mini-config/src/tables_dispatch.rs:190 |
+| req_in | internal | plugin.stage | plugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:191 |
+| req_in | internal | plugin.rehearse | plugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:192 |
+| req_in | internal | plugin.promote | plugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:193 |
+| req_in | internal | plugin.rollback | plugin | kernel.rollback | crates/mini-config/src/tables_dispatch.rs:194 |
+| req_in | internal | plugin.set_auto_evolve | plugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:195 |
+| req_in | internal | upgrade.approve | upgrade | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:196 |
+| req_in | internal | upgrade.reject | upgrade | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:197 |
+| req_in | internal | qqbot.qr_start | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:199 |
+| req_in | internal | qqbot.qr_cancel | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:200 |
+| req_in | internal | qqbot.pair_code | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:201 |
+| req_in | internal | qqbot.gateway_start | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:202 |
+| req_in | internal | qqbot.gateway_stop | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:203 |
+| req_in | internal | qqbot.select_bot | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:204 |
+| req_in | internal | qqbot.remove_bot | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:205 |
+| req_in | internal | qqbot.send | qqbot | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:206 |
+| req_in | internal | provider.upsert | provider | kernel.store | crates/mini-config/src/tables_dispatch.rs:208 |
+| req_in | internal | provider.set_defaults | provider | kernel.store | crates/mini-config/src/tables_dispatch.rs:209 |
+| req_in | internal | provider.delete | provider | kernel.store | crates/mini-config/src/tables_dispatch.rs:210 |
+| req_in | internal | provider.discover_models | provider | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:211 |
+| req_in | internal | provider.probe | provider | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:212 |
+| req_in | internal | provider.health_probe | provider | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:213 |
+| req_in | internal | provider.oauth_start | provider | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:214 |
+| req_in | internal | provider.oauth_import_local | provider | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:215 |
+| req_in | internal | provider.oauth_disconnect | provider | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:216 |
+| req_in | internal | stats.add_cache_pattern | stats | kernel.store | crates/mini-config/src/tables_dispatch.rs:218 |
+| req_in | internal | stats.remove_cache_pattern | stats | kernel.store | crates/mini-config/src/tables_dispatch.rs:219 |
+| req_in | internal | runtime.set_mode | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:221 |
+| req_in | internal | runtime.set_busy_input_mode | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:222 |
+| req_in | internal | runtime.set_memory_audit_trigger_mode | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:223 |
+| req_in | internal | runtime.set_self_source_repo | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:224 |
+| req_in | internal | runtime.set_bedrock_tunables | runtime | kernel.declarative | crates/mini-config/src/tables_dispatch.rs:225 |
+| req_in | internal | runtime.reload_settings | runtime | kernel.declarative | crates/mini-config/src/tables_dispatch.rs:226 |
+| req_in | internal | runtime.save_ui_state | runtime | kernel.store | crates/mini-config/src/tables_dispatch.rs:227 |
+| req_in | internal | runtime.resolve_startup_gate | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:228 |
+| req_in | internal | runtime.stop_all | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:229 |
+| req_in | internal | runtime.resume_all | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:230 |
+| req_in | internal | runtime.stop_agent | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:231 |
+| req_in | internal | runtime.stop_intake | runtime | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:232 |
+| req_in | internal | config.set_playground | config | kernel.store | crates/mini-config/src/tables_dispatch.rs:234 |
+| req_in | internal | fs.open | fs | kernel.fs | crates/mini-config/src/tables_dispatch.rs:235 |
+| req_in | internal | zterm.login | zterm | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:236 |
+| req_in | internal | zterm.logout | zterm | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:237 |
+| req_in | internal | zterm.deliver | zterm | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:238 |
+| req_in | internal | zterm.hub_pull | zterm | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:239 |
+| req_in | internal | zterm.exec | zterm | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:240 |
+| req_in | internal | workspace.create | workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:241 |
+| req_in | internal | workspace.update | workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:242 |
+| req_in | internal | workspace.delete | workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:243 |
+| req_in | internal | workspace.create_project | workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:244 |
+| req_in | internal | system.set_power_mode | system | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:245 |
+| req_in | internal | system.upload_inbound_file | system | kernel.store | crates/mini-config/src/tables_dispatch.rs:246 |
+| req_in | internal | agent.sessions | Session | kernel.store | crates/mini-config/src/tables_dispatch.rs:275 |
+| req_in | internal | bedrock.health | DeclarativeBundle | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:276 |
+| req_in | internal | chat.queue | Session | kernel.store | crates/mini-config/src/tables_dispatch.rs:277 |
+| req_in | internal | checkpoint.search | Checkpoint | kernel.store | crates/mini-config/src/tables_dispatch.rs:278 |
+| req_in | internal | cluster.status | Workspace | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:279 |
+| req_in | internal | connection_route.status | Workspace | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:280 |
+| req_in | internal | daemon.permissions | Workspace | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:281 |
+| req_in | internal | daemon.releases | DynamicPlugin | kernel.rollback | crates/mini-config/src/tables_dispatch.rs:282 |
+| req_in | internal | daemon.snapshots | DynamicPlugin | kernel.store | crates/mini-config/src/tables_dispatch.rs:283 |
+| req_in | internal | design.list | DesignSession | kernel.store | crates/mini-config/src/tables_dispatch.rs:284 |
+| req_in | internal | fs.dirs | Workspace | kernel.fs | crates/mini-config/src/tables_dispatch.rs:285 |
+| req_in | internal | fs.read | Workspace | kernel.fs | crates/mini-config/src/tables_dispatch.rs:286 |
+| req_in | internal | fs.raw | Workspace | kernel.fs | crates/mini-config/src/tables_dispatch.rs:287 |
+| req_in | internal | hot_override.status | DeclarativeBundle | kernel.declarative | crates/mini-config/src/tables_dispatch.rs:288 |
+| req_in | internal | hot_override.telemetry | DeclarativeBundle | kernel.declarative | crates/mini-config/src/tables_dispatch.rs:289 |
+| req_in | internal | memory.reconcile | MemoryEntry | kernel.store | crates/mini-config/src/tables_dispatch.rs:290 |
+| req_in | internal | memory.stored | MemoryEntry | kernel.store | crates/mini-config/src/tables_dispatch.rs:291 |
+| req_in | internal | patrol.jobs | Workspace | plugin-patrol | crates/mini-config/src/tables_dispatch.rs:292 |
+| req_in | internal | plugin.cordis_graph | DynamicPlugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:293 |
+| req_in | internal | plugin.list | DynamicPlugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:294 |
+| req_in | internal | plugin.rehearsal_receipts | DynamicPlugin | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:295 |
+| req_in | internal | project.center | Workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:296 |
+| req_in | internal | project.overview | Workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:297 |
+| req_in | internal | provider.quota | Workspace | plugin-http-llm | crates/mini-config/src/tables_dispatch.rs:298 |
+| req_in | internal | qqbot.status | Workspace | plugin-qqbot | crates/mini-config/src/tables_dispatch.rs:299 |
+| req_in | internal | runtime.bedrock_tunables | DeclarativeBundle | kernel.declarative | crates/mini-config/src/tables_dispatch.rs:300 |
+| req_in | internal | runtime.startup_gate | Workspace | kernel.runtime | crates/mini-config/src/tables_dispatch.rs:301 |
+| req_in | internal | runtime.ui_state | Workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:302 |
+| req_in | internal | task.archived | Task | kernel.store | crates/mini-config/src/tables_dispatch.rs:303 |
+| req_in | internal | task.detail | Task | kernel.store | crates/mini-config/src/tables_dispatch.rs:304 |
+| req_in | internal | tech_master_evolution.history | DynamicPlugin | kernel.store | crates/mini-config/src/tables_dispatch.rs:305 |
+| req_in | internal | tech_master_evolution.status | DynamicPlugin | kernel.store | crates/mini-config/src/tables_dispatch.rs:306 |
+| req_in | internal | upgrade.inbox_list | UpgradeInbox | kernel.plugin_host | crates/mini-config/src/tables_dispatch.rs:307 |
+| req_in | internal | vault.list | Workspace | kernel.store | crates/mini-config/src/tables_dispatch.rs:308 |
+| req_in | internal | zterm.deliveries | Workspace | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:309 |
+| req_in | internal | zterm.file_hub | Workspace | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:310 |
+| req_in | internal | zterm.machines | Workspace | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:311 |
+| req_in | internal | zterm.sessions | Workspace | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:312 |
+| req_in | internal | zterm.status | Workspace | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:313 |
+| req_in | internal | zterm.targets | Workspace | plugin-zterm | crates/mini-config/src/tables_dispatch.rs:314 |
+| req_in | internal | POST | /api/op/{resource}/{id} | entity.op | crates/mini-config/src/tables_dispatch.rs:345 |
+| req_in | internal | GET | /api/query/{resource}/{view} | entity.query | crates/mini-config/src/tables_dispatch.rs:346 |
+| req_in | internal | POST | /acp | acp.rpc | crates/mini-config/src/tables_dispatch.rs:348 |
+| req_in | internal | GET | /acp/events | acp.events | crates/mini-config/src/tables_dispatch.rs:349 |
+| req_in | internal | GET | /api/meta | system.meta | crates/mini-config/src/tables_dispatch.rs:350 |
+| req_in | internal | GET | /api/nodes | cluster.nodes | crates/mini-config/src/tables_dispatch.rs:351 |
+| req_in | internal | GET | /api/nodes/metrics | cluster.nodes_metrics | crates/mini-config/src/tables_dispatch.rs:352 |
+| req_in | internal | ANY | /api/nodes/{node_id}/proxy/{*rest} | cluster.node_proxy | crates/mini-config/src/tables_dispatch.rs:353 |
+| req_in | internal | POST | /api/nodes/{node_id}/upgrade | cluster.node_upgrade | crates/mini-config/src/tables_dispatch.rs:354 |
+| req_in | internal | POST | /api/nodes/upgrade-all | cluster.upgrade_all | crates/mini-config/src/tables_dispatch.rs:355 |
+| req_in | internal | GET | /api/daemon/releases/artifacts | daemon.releases_list | crates/mini-config/src/tables_dispatch.rs:356 |
+| req_in | internal | PUT | /api/daemon/releases/artifacts/{os}/{arch} | daemon.releases_put | crates/mini-config/src/tables_dispatch.rs:357 |
+| req_in | internal | GET | /api/daemon/releases/download/{os}/{arch} | daemon.releases_download | crates/mini-config/src/tables_dispatch.rs:358 |
+| req_in | internal | GET | /api/daemon/releases/ui-bundle | daemon.releases_ui_bundle | crates/mini-config/src/tables_dispatch.rs:359 |
+| req_in | internal | GET | /api/daemon/update/status | daemon.update_status | crates/mini-config/src/tables_dispatch.rs:360 |
+| req_in | internal | POST | /api/daemon/update/stage | daemon.update_stage | crates/mini-config/src/tables_dispatch.rs:361 |
+| req_in | internal | POST | /api/daemon/update/notify | daemon.update_notify | crates/mini-config/src/tables_dispatch.rs:362 |
+| req_in | internal | POST | /api/daemon/update/pull | daemon.update_pull | crates/mini-config/src/tables_dispatch.rs:363 |
+| req_in | internal | POST | /api/daemon/upgrade | daemon.upgrade | crates/mini-config/src/tables_dispatch.rs:364 |
+| req_in | internal | POST | /api/cluster/envelope | cluster.envelope | crates/mini-config/src/tables_dispatch.rs:366 |
+| req_in | internal | POST | /api/cluster/provider-error | cluster.provider_error | crates/mini-config/src/tables_dispatch.rs:367 |
+| req_in | internal | POST | /api/qqbot/inbound | qqbot.inbound | crates/mini-config/src/tables_dispatch.rs:368 |
+| req_in | internal | POST | /api/patrol/{project_id}/receive | patrol.receive | crates/mini-config/src/tables_dispatch.rs:369 |
+| req_in | internal | GET/POST | /api/patrol/events | patrol.events | crates/mini-config/src/tables_dispatch.rs:370 |
+| req_in | internal | GET | /api/browser/nodes | browser.nodes | crates/mini-config/src/tables_dispatch.rs:371 |
+| req_in | internal | POST | /api/browser/op | browser.op | crates/mini-config/src/tables_dispatch.rs:372 |
+| req_in | internal | GET | /api/browser/frame | browser.frame | crates/mini-config/src/tables_dispatch.rs:373 |
+| req_in | internal | POST | /api/browser/input | browser.input | crates/mini-config/src/tables_dispatch.rs:374 |
+| req_in | internal | POST | /api/browser/takeover-intent | browser.takeover_intent | crates/mini-config/src/tables_dispatch.rs:375 |
+| req_in | internal | GET | /api/health | system.health | crates/mini-config/src/tables_dispatch.rs:377 |
+| req_in | internal | GET | /api/liveness | system.liveness | crates/mini-config/src/tables_dispatch.rs:378 |
+| req_in | internal | GET | /api/state/snapshot | state.snapshot | crates/mini-config/src/tables_dispatch.rs:379 |
+| req_in | internal | GET | /api/runtime/status | runtime.status | crates/mini-config/src/tables_dispatch.rs:380 |
+| req_in | internal | GET | /api/events | sse.stream | crates/mini-config/src/tables_dispatch.rs:381 |
+| req_in | internal | GET | /api/providers | provider.list | crates/mini-config/src/tables_dispatch.rs:382 |
+| req_in | internal | GET | /api/providers/health | provider.health | crates/mini-config/src/tables_dispatch.rs:383 |
+| req_in | internal | GET | /api/stats/usage | stats.usage | crates/mini-config/src/tables_dispatch.rs:384 |
+| req_in | internal | GET | /api/system/metrics | system.metrics | crates/mini-config/src/tables_dispatch.rs:385 |
+| req_in | internal | GET | /api/system/ui-schema | system.ui_schema | crates/mini-config/src/tables_dispatch.rs:386 |
+| req_in | internal | GET | /api/projects/{project_id}/swarm-board | board.scoped_read | crates/mini-config/src/tables_dispatch.rs:387 |
+| req_in | internal | GET/PUT | /api/safety-guard | governance.safety_guard | crates/mini-config/src/tables_dispatch.rs:388 |
+| req_in | internal | GET/PUT | /api/android/storage-policy | android.storage_policy | crates/mini-config/src/tables_dispatch.rs:390 |
+| req_in | internal | GET | /api/android/storage/usage | android.storage_usage | crates/mini-config/src/tables_dispatch.rs:391 |
+| req_in | internal | POST | /api/android/storage/list | android.storage_list | crates/mini-config/src/tables_dispatch.rs:392 |
+| req_in | internal | POST | /api/android/storage/read | android.storage_read | crates/mini-config/src/tables_dispatch.rs:393 |
+| req_in | internal | POST | /api/android/storage/cleanup | android.storage_cleanup | crates/mini-config/src/tables_dispatch.rs:394 |
+| req_in | internal | GET/PUT | /api/android/device-security | android.device_security | crates/mini-config/src/tables_dispatch.rs:395 |
+| req_in | internal | GET | /api/android/sandbox/status | android.sandbox_status | crates/mini-config/src/tables_dispatch.rs:396 |
+| req_in | internal | POST | /api/android/sandbox/toggle | android.sandbox_toggle | crates/mini-config/src/tables_dispatch.rs:397 |
+| req_in | internal | POST | /api/android/sandbox/exec | android.sandbox_exec | crates/mini-config/src/tables_dispatch.rs:398 |
+| req_in | internal | POST | /api/android/sandbox/mirror | android.sandbox_mirror | crates/mini-config/src/tables_dispatch.rs:399 |
+| req_in | internal | POST | /api/android/sandbox/reset | android.sandbox_reset | crates/mini-config/src/tables_dispatch.rs:400 |
+| req_in | internal | GET | /api/android/a11y/status | android.a11y_status | crates/mini-config/src/tables_dispatch.rs:401 |
+| req_in | internal | POST | /api/android/a11y/action | android.a11y_action | crates/mini-config/src/tables_dispatch.rs:402 |
+| req_in | internal | GET | /api/android/browser/status | android.browser_status | crates/mini-config/src/tables_dispatch.rs:403 |
+| req_in | internal | POST | /api/android/browser/op | android.browser_op | crates/mini-config/src/tables_dispatch.rs:404 |
+| req_in | internal | POST | /api/android/browser/search | android.browser_search | crates/mini-config/src/tables_dispatch.rs:405 |
+| req_in | internal | GET | /api/vscreen/status | vscreen.status | crates/mini-config/src/tables_dispatch.rs:406 |
+| req_in | internal | POST | /api/vscreen/create | vscreen.create | crates/mini-config/src/tables_dispatch.rs:407 |
+| req_in | internal | POST | /api/vscreen/destroy | vscreen.destroy | crates/mini-config/src/tables_dispatch.rs:408 |
+| req_in | internal | POST | /api/vscreen/launch | vscreen.launch | crates/mini-config/src/tables_dispatch.rs:409 |
+| req_in | internal | POST | /api/vscreen/observe | vscreen.observe | crates/mini-config/src/tables_dispatch.rs:410 |
+| req_in | internal | POST | /api/vscreen/act | vscreen.act | crates/mini-config/src/tables_dispatch.rs:411 |
+| req_in | internal | GET | /api/zterm/status | zterm.status | crates/mini-config/src/tables_dispatch.rs:413 |
+| req_in | internal | POST | /api/zterm/login | zterm.login | crates/mini-config/src/tables_dispatch.rs:414 |
+| req_in | internal | POST | /api/zterm/logout | zterm.logout | crates/mini-config/src/tables_dispatch.rs:415 |
+| req_in | internal | GET | /api/zterm/machines | zterm.machines | crates/mini-config/src/tables_dispatch.rs:416 |
+| req_in | internal | POST | /api/zterm/exec | zterm.exec | crates/mini-config/src/tables_dispatch.rs:417 |
+| req_in | internal | POST | /api/zterm/peer-exec | zterm.peer_exec | crates/mini-config/src/tables_dispatch.rs:418 |
+| req_in | internal | GET | /api/mcp/servers | mcp.servers_list | crates/mini-config/src/tables_dispatch.rs:419 |
+| req_in | internal | GET | /api/skills | skills.list | crates/mini-config/src/tables_dispatch.rs:420 |
+| req_in | internal | PUT/DELETE | /api/mcp/servers/{name} | mcp.server_mutate | crates/mini-config/src/tables_dispatch.rs:421 |
+| req_in | internal | POST | /api/mcp/servers/{name}/probe | mcp.server_probe | crates/mini-config/src/tables_dispatch.rs:422 |
+| req_in | internal | GET | /api/mcp/servers/{name}/events | mcp.server_events | crates/mini-config/src/tables_dispatch.rs:423 |
+| req_in | internal | GET/POST | /api/mcp/event-subscriptions | mcp.subscriptions | crates/mini-config/src/tables_dispatch.rs:424 |
+| req_in | internal | DELETE | /api/mcp/event-subscriptions/{id} | mcp.subscription_delete | crates/mini-config/src/tables_dispatch.rs:425 |
+| req_in | internal | POST | /api/mcp/event-subscriptions/{id}/pause | mcp.subscription_pause | crates/mini-config/src/tables_dispatch.rs:426 |
+| req_in | internal | POST | /api/mcp/event-subscriptions/{id}/resume | mcp.subscription_resume | crates/mini-config/src/tables_dispatch.rs:427 |
+| req_in | internal | POST | /api/mcp/webhooks/{subscription_id} | mcp.webhook_ingress | crates/mini-config/src/tables_dispatch.rs:428 |
+| req_in | internal | GET | /api/mcp/external-candidates | mcp.external_candidates | crates/mini-config/src/tables_dispatch.rs:429 |
+| req_in | internal | POST | /api/mcp/import | mcp.import | crates/mini-config/src/tables_dispatch.rs:430 |
+| req_in | internal | GET | /api/workspaces | workspace.list | crates/mini-config/src/tables_dispatch.rs:432 |
+| req_in | internal | GET | /api/agents/{key}/state | agent.state | crates/mini-config/src/tables_dispatch.rs:433 |
+| req_in | internal | GET | /api/agents/{key}/debug-context | agent.debug_context | crates/mini-config/src/tables_dispatch.rs:434 |
+| req_in | internal | GET | /api/agents/{key}/paths | agent.paths | crates/mini-config/src/tables_dispatch.rs:435 |
+| req_in | internal | GET | /api/approvals/inbox | approval.inbox | crates/mini-config/src/tables_dispatch.rs:436 |
+| req_in | internal | GET | /api/memory/pending | memory.pending | crates/mini-config/src/tables_dispatch.rs:437 |
+| req_in | internal | GET | /api/bugs | bug.list | crates/mini-config/src/tables_dispatch.rs:438 |
+| req_in | internal | GET | /api/designs/{design_id}/document | design.document | crates/mini-config/src/tables_dispatch.rs:439 |
+| req_in | internal | GET/POST | /api/tasks | task.collection | crates/mini-config/src/tables_dispatch.rs:440 |
+| req_in | internal | GET | /api/tasks/{id} | task.get | crates/mini-config/src/tables_dispatch.rs:441 |
+| req_in | internal | POST | /api/tasks/{id}/kernel-tool | task.kernel_tool | crates/mini-config/src/tables_dispatch.rs:442 |
+| req_in | internal | POST | /api/tasks/{id}/steer | task.steer | crates/mini-config/src/tables_dispatch.rs:443 |
+| req_in | internal | GET | /api/tasks/{id}/journal | task.journal | crates/mini-config/src/tables_dispatch.rs:444 |
+| req_in | internal | POST | /api/checkpoints/backfill-three-tier | checkpoint.backfill | crates/mini-config/src/tables_dispatch.rs:445 |
+| req_in | internal | POST | /api/chat | chat.post | crates/mini-config/src/tables_dispatch.rs:446 |
+| req_in | internal | GET | /api/chat/history | chat.history | crates/mini-config/src/tables_dispatch.rs:447 |
+| req_in | internal | GET | /api/chat/sessions/search | chat.sessions_search | crates/mini-config/src/tables_dispatch.rs:448 |
+| req_in | internal | GET | / | ui.index | crates/mini-config/src/tables_dispatch.rs:449 |
+| req_in | internal | GET | /updates/{file} | ui.update_artifact | crates/mini-config/src/tables_dispatch.rs:450 |
+| req_in | internal | GET | /api/declarative/status | declarative.status | crates/mini-config/src/tables_dispatch.rs:452 |
+| req_in | internal | POST | /api/declarative/reload | declarative.reload | crates/mini-config/src/tables_dispatch.rs:453 |
+| req_in | internal | POST | /api/declarative/rollback | declarative.rollback | crates/mini-config/src/tables_dispatch.rs:454 |
+| req_in | internal | POST | /api/rollback/force | rollback.force | crates/mini-config/src/tables_dispatch.rs:455 |
+| req_in | internal | GET | /api/plugins | plugin.list | crates/mini-config/src/tables_dispatch.rs:456 |
+| req_in | internal | POST | /api/plugins/{id}/stage | plugin.stage | crates/mini-config/src/tables_dispatch.rs:457 |
+| req_in | internal | POST | /api/plugins/{id}/rehearse | plugin.rehearse | crates/mini-config/src/tables_dispatch.rs:458 |
+| req_in | internal | POST | /api/plugins/{id}/promote | plugin.promote | crates/mini-config/src/tables_dispatch.rs:459 |
+| req_in | internal | POST | /api/plugins/{id}/rollback | plugin.rollback | crates/mini-config/src/tables_dispatch.rs:460 |
+| req_in | internal | POST | /api/plugins/{id}/unload | plugin.unload | crates/mini-config/src/tables_dispatch.rs:461 |
+| req_in | internal | POST | /api/plugins/{id}/wasm/eval | plugin.wasm_eval | crates/mini-config/src/tables_dispatch.rs:462 |
+| req_in | internal | POST | /api/plugins/{id}/rpc | plugin.rpc | crates/mini-config/src/tables_dispatch.rs:463 |
+| req_in | internal | GET/POST | /api/upgrades | upgrade.inbox | crates/mini-config/src/tables_dispatch.rs:464 |
+| req_in | internal | POST | /api/ui/swap | ui.swap | crates/mini-config/src/tables_dispatch.rs:465 |
+
+## Events (6)
+
+| Event | Mode | Producer | Consumer | TargetOp | Coalesce | OnFailure | Source |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| task.transitioned | async | mini-store | sse-ring |  | none |  | crates/mini-config/src/tables.rs:418 |
+| turn.delta | stream | mini-skeleton | sse-ring |  | 120ms |  | crates/mini-config/src/tables.rs:419 |
+| checkpoint.committed | sync | mini-store | sse-ring |  | none |  | crates/mini-config/src/tables.rs:420 |
+| plugin.swapped | sync | mini-rollback | mini-skeleton |  | none |  | crates/mini-config/src/tables.rs:421 |
+| plugin.rolled_back | sync | mini-rollback | sse-ring |  | none |  | crates/mini-config/src/tables.rs:422 |
+| declarative.reloaded | sync | mini-skeleton | mini-operators |  | last_wins |  | crates/mini-config/src/tables.rs:423 |
+
+## Permissions (14)
+
+| Actor | Channel | Target | Effect | Guard | Source |
+| --- | --- | --- | --- | --- | --- |
+| human | http | api.op | allow | valid_entity_scope | crates/mini-config/src/tables.rs:40 |
+| human | http | api.query | allow | readonly_view | crates/mini-config/src/tables.rs:41 |
+| human | http | plugin.promote | allow | rehearsal_receipt_passed | crates/mini-config/src/tables.rs:42 |
+| human | http | plugin.rollback | allow | lkg_available | crates/mini-config/src/tables.rs:43 |
+| human | cli | daemon.stage | allow | semver_compat | crates/mini-config/src/tables.rs:44 |
+| ceo | tool | swarm.spawn | allow | explicit_or_ceo_target | crates/mini-config/src/tables.rs:45 |
+| explicit | tool | swarm.spawn | allow | project_scoped | crates/mini-config/src/tables.rs:46 |
+| explicit | tool | ask.user | allow | active_ceo_node | crates/mini-config/src/tables.rs:47 |
+| worker | tool | write_file | allow | workspace_sandbox | crates/mini-config/src/tables.rs:48 |
+| worker | tool | exec_command | allow | host_safety_guard | crates/mini-config/src/tables.rs:49 |
+| reviewer | tool | read_file | allow | readonly_sandbox | crates/mini-config/src/tables.rs:50 |
+| reviewer | tool | write_file | deny | readonly_role | crates/mini-config/src/tables.rs:51 |
+| memory | tool | exec_command | deny | offline_readonly_isolation | crates/mini-config/src/tables.rs:52 |
+| external | http | agent.implicit | deny | external_addressable_boundary | crates/mini-config/src/tables.rs:53 |
+
+## Resources (5)
+
+| Resource | Owner | ConcurrencyRule | AcquireAt | ReleaseAt | Recovery | Source |
+| --- | --- | --- | --- | --- | --- | --- |
+| wal.task_journal | mini-store |  |  |  | truncate_partial_tail | crates/mini-config/src/tables.rs:442 |
+| task.owner_lease | mini-store |  |  |  | boot_recovery_reconcile | crates/mini-config/src/tables.rs:443 |
+| plugin.active_slot | mini-rollback |  |  |  | restore_lkg_symlink | crates/mini-config/src/tables.rs:444 |
+| sidecar.uds_socket | plugin-common |  |  |  | unlink_stale_sock | crates/mini-config/src/tables.rs:445 |
+| declarative.bundle | mini-skeleton |  |  |  | fallback_embedded_bundle | crates/mini-config/src/tables.rs:446 |
+
+## Config (5)
+
+| Key | Type | SourcePriority | Default | HotReload | Sensitive | Source |
+| --- | --- | --- | --- | --- | --- | --- |
+| MINI_DAEMON_DATA_DIR |  |  |  | no | false | crates/mini-config/src/tables.rs:465 |
+| MINI_DAEMON_BIND |  |  |  | no | false | crates/mini-config/src/tables.rs:466 |
+| MINI_DAEMON_DECLARATIVE_DIR |  |  |  | no | false | crates/mini-config/src/tables.rs:467 |
+| MINI_DAEMON_TUNABLES_FILE |  |  |  | no | false | crates/mini-config/src/tables.rs:468 |
+| MINI_DAEMON_AUTH_TOKEN |  |  |  | no | true | crates/mini-config/src/tables.rs:469 |
+
+## Chips (19)
+
+| ChipId | Tier | ColdPolicy | InPort | OutPort | Effect | Owner | SealedRef | Source |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MiniFsmTransitionChip | L1 | MiniFsmPolicy | fsm_transition_request | fsm_transition_outcome | Pure | crates/mini-operators/src/lib.rs |  | crates/mini-config/src/chip_registry.rs:20 |
+| AdmissionSubChip | L1 | AdmissionPolicy | admission_request | admission_outcome | Pure | crates/mini-operators/src/l1/admission_sub.rs |  | crates/mini-config/src/chip_registry.rs:30 |
+| TurnStepSubChip | L1 | TurnStepPolicy | turn_step_request | turn_step_outcome | Pure | crates/mini-operators/src/l1/turn_step_sub.rs |  | crates/mini-config/src/chip_registry.rs:40 |
+| UpgradeGateSubChip | L1 | UpgradeGatePolicy | upgrade_gate_request | upgrade_gate_outcome | Pure | crates/mini-operators/src/l1/upgrade_gate_sub.rs |  | crates/mini-config/src/chip_registry.rs:50 |
+| RecoverySubChip | L1 | RecoveryPolicy | recovery_request | recovery_outcome | Pure | crates/mini-operators/src/l1/recovery_sub.rs |  | crates/mini-config/src/chip_registry.rs:60 |
+| ReasoningTurnChip | L2 | ReasoningTurnPolicy | reasoning_turn_request | reasoning_turn_outcome | Pure | crates/mini-operators/src/l2/reasoning_turn.rs |  | crates/mini-config/src/chip_registry.rs:70 |
+| EntityCommandChip | L2 | EntityEnginePolicy | entity_command_request | entity_command_outcome | Pure | crates/mini-operators/src/l2/entity_engine.rs |  | crates/mini-config/src/chip_registry.rs:80 |
+| PluginLifecycleChip | L2 | PluginLifecyclePolicy | plugin_lifecycle_request | plugin_lifecycle_outcome | Pure | crates/mini-operators/src/l2/plugin_lifecycle.rs |  | crates/mini-config/src/chip_registry.rs:90 |
+| DeclarativeValidateChip | L2 | DeclarativeValidationPolicy | declarative_validation_input | declarative_validation_outcome | Pure | crates/mini-operators/src/l2/plugin_lifecycle.rs |  | crates/mini-config/src/chip_registry.rs:100 |
+| BootReconcileChip | L2 | BootReconcilePolicy | boot_reconcile_request | boot_reconcile_outcome | Pure | crates/mini-operators/src/l2/boot_reconcile.rs |  | crates/mini-config/src/chip_registry.rs:110 |
+| JournalFoldChip | L2 | JournalFoldPolicy | journal_fold_request | journal_fold_outcome | Pure | crates/mini-operators/src/l2/journal_turn_parity.rs |  | crates/mini-config/src/chip_registry.rs:120 |
+| ProviderRouteChip | L2 | ProviderRoutePolicy | provider_route_request | provider_route_outcome | Pure | crates/mini-operators/src/l2/journal_turn_parity.rs |  | crates/mini-config/src/chip_registry.rs:130 |
+| TurnLoopStepChip | L2 | ReasoningTurnPolicy | turn_loop_step_request | turn_loop_step_outcome | Pure | crates/mini-operators/src/l2/journal_turn_parity.rs |  | crates/mini-config/src/chip_registry.rs:140 |
+| ReviewGateChip | L2 | ReviewGatePolicy | review_gate_request | review_gate_outcome | Pure | crates/mini-operators/src/l2/dispatch_governance_parity.rs |  | crates/mini-config/src/chip_registry.rs:150 |
+| OpRouteAdjudicateChip | L2 | DispatchAdjudicatePolicy | op_route_request | op_route_outcome | Pure | crates/mini-operators/src/l2/dispatch_governance_parity.rs |  | crates/mini-config/src/chip_registry.rs:160 |
+| QueryRouteAdjudicateChip | L2 | DispatchAdjudicatePolicy | query_route_request | query_route_outcome | Pure | crates/mini-operators/src/l2/dispatch_governance_parity.rs |  | crates/mini-config/src/chip_registry.rs:170 |
+| SelfSourceTechMasterChip | L2 | SelfSourcePolicy | self_source_request | self_source_outcome | Pure | crates/mini-operators/src/l2/dispatch_governance_parity.rs |  | crates/mini-config/src/chip_registry.rs:180 |
+| ScopedBoardRouteChip | L2 | ScopedBoardRoutePolicy | scoped_board_route_request | scoped_board_route_outcome | Pure | crates/mini-operators/src/l2/board_ticket_parity.rs |  | crates/mini-config/src/chip_registry.rs:190 |
+| NonBlockingTicketChip | L2 | NonBlockingTicketPolicy | non_blocking_ticket_request | non_blocking_ticket_outcome | Pure | crates/mini-operators/src/l2/board_ticket_parity.rs |  | crates/mini-config/src/chip_registry.rs:200 |
+[OK] table_tool.py passed
+[governance] running chip-netlist build...
+[OK] chip-netlist passed
+[governance] running appsdk verify...
+{"blackbox_test_command":"bash .agents/skills/verify-mini-daemon/scripts/verify-mini-daemon.sh","blackbox_test_status":"configured","config":"crates/mini-config","evidence_scope":"project_layout","operators":"crates/mini-operators","project_id":"mini-daemon","project_root":"/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon","requirements_version":null,"reuse_baseline_count":0,"reuse_findings_count":0,"reuse_status":"clean","reuse_waiver_count":0,"skeleton":"crates/mini-skeleton","status":"ok","verification_feature_count":9,"verification_skill":".agents/skills/verify-mini-daemon","verification_skill_status":"configured"}
+[OK] appsdk verify passed
+[governance] running nn-code check...
+[governance] running cargo check --workspace...
+[OK] all mini-daemon governance gates passed
+
+[WARN] nn-code check incomplete (RC=2): {"adaptiveStepsExecuted":177,"binaryVersion":"2.0.0-single-table+fad7d67","candidateCount":114,"configSource":".nncode/checks.toml","dismissedCount":113,"durationMs":3661,"executionTrace":{"graphId":"code-adaptive-check","steps":[{"node":"ResolveDiffOrScopeTargets"},{"node":"ProbeStructuralAstCandidates"},{"node":"AdaptiveVerifyAndAdjustLoop"},{"node":"EmitAdaptiveCheckReport"}]},"gaps":[{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/declarative_host.rs","line":708,"ruleId":"unhandled-error-binding"}],"microChipUsed":true,"mode":"all_files","modelDigest":"e1ced698832662bfdfea9e1943dce2b20e7c39cac247a19e4eebb29652eca32d","modelSource":"local_flywheel","passed":false,"queryKind":"check","runId":"nn-code-1798774600247-b67cd612","schema":"nnanything.nn-code.check.v1","status":"incomplete","telemetry":{"callerApp":"unknown","dbPath":"/Users/fanzhang/.nn-node/nn_code_state.sqlite3","modelSource":"local_flywheel","status":"persisted"},"verdictAuthority":"deterministic_symbolic_receipts","violationCount":0,"violations":[]}
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.12s
+
+=== cargo test --workspace --lib --bins --tests ===
+
+running 5 tests
+test tables_board_ticket::tests::board_message_kinds_and_non_blocking_ticket_transitions_match_origin_main ... ok
+test tables_dispatch::tests::dispatch_tables_have_unique_keys_and_full_145_op_parity ... ok
+test tables_board_ticket::tests::completion_auto_mention_exhaustively_covers_all_16_flag_combinations ... ok
+test ontology::tests::mini_ontology_loads_cleanly ... ok
+test tunables_sse::tests::replay_ring_enforces_byte_budget_and_retains_at_least_one_frame ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test tests::compiled_fsm_chip_and_operators_work ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 9 tests
+test bp1_bp4_budget_rotation_and_output_cap ... ok
+test upgrade_gate_sub_chip_checks_risk_tier_and_cascade ... ok
+test table_driven_policy_change_alters_outputs ... ok
+test plugin_lifecycle_triggers_observation_rollback_lkg_seal_and_cordis_cascade ... ok
+test permission_gate_enforces_tech_master_human_ui_redlines_and_ambiguity ... ok
+test boot_reconcile_and_recovery_quarantine_poison_pills_and_enforce_cas ... ok
+test compat_gate_fails_closed_on_major_range_caps_and_malformed ... ok
+test reasoning_turn_and_entity_engine_and_all_7_fsms_work ... ok
+test declarative_validator_rejects_cycles_bad_thresholds_and_invalid_tables ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 8 tests
+test review_gate_decouples_delivery_acceptance_from_turn_end ... ok
+test self_source_tech_master_chip_enforces_dual_interactive_and_plugin_write_ban ... ok
+test non_blocking_ticket_chip_covers_binding_transitions_advisory_and_issuer_return ... ok
+test provider_route_chip_fails_over_and_reports_exhaustion ... ok
+test turn_loop_step_chip_emits_all_7_control_words ... ok
+test journal_fold_chip_folds_legacy_events_and_preserves_terminal_until_reopen ... ok
+test scoped_board_route_chip_covers_all_11_kinds_16_completions_lanes_and_model_switch ... ok
+test op_and_query_adjudicate_chips_cover_all_145_ops_and_40_queries ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test tests::flip_fails_closed_when_lkg_missing ... ok
+test tests::stage_confirm_and_flip_to_lkg ... ok
+test tests::auto_rollback_on_crash_threshold_deadline_and_stale_heartbeat ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test cli_status_force_and_check_roundtrip ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 8 tests
+test sidecar_uds_handshake_compat_reject_drain_and_unload ... ok
+test humanagent_mini_binary_serves_health_and_exits_cleanly ... ok
+test cordis_lifo_and_cascade_modes ... ok
+test dag_validator_and_handle_arena_and_host_safety ... ok
+test upgrade_gates_ui_swap_and_boot_recovery_quarantine ... ok
+test wave2_multi_turn_tools_idempotency_and_deferred_domains ... ok
+test wasm_both_abis_and_auto_rollback_on_faulty_v2 ... ok
+test declarative_hot_reload_epoch_pinning_fail_closed_and_rollback ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test tickets_jsonl_upsert_get_list_preserves_new_and_unknown_fields ... ok
+test scoped_board_monotonic_seq_legacy_merge_and_unknown_fields ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 5 tests
+test wal_append_replay_truncated_tail_and_midfile_corruption ... ok
+test archive_pack_o1_readback_monthly_and_traversal_guard ... ok
+test lease_cas_transfers_and_rejects_stale_epoch ... ok
+test unknown_fields_preserved_roundtrip_and_cow_snapshot_rebuild ... ok
+test immutable_version_dirs_reject_overwrite_and_prune_n3_keeping_pins ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+
+running 3 tests
+test config_toml_and_rcc_fixture_preserve_unknown_fields ... ok
+test journal_only_task_lenient_fold_and_archive_fallback ... ok
+test chat_sessions_and_auxiliary_ledgers_and_tool_idempotency ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+
+running 1 test
+test tests::agy_status_capabilities_prompt_mode_and_complete ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test tests::browser_nodes_op_frame_input_and_takeover ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test tests::transport_parses_socket_uds_and_stdio ... ok
+test tests::lifecycle_handshake_health_and_drain ... ok
+test tests::concurrent_slow_rpc_observed_by_health_and_drain ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+
+running 1 test
+test tests::cua_signing_vscreen_and_fail_closed_act ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+
+running 2 tests
+test tests::echo_scripted_multiturn_tool_call_and_inline_trigger ... ok
+test tests::parses_openai_and_anthropic_sse_tool_deltas_and_usage ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 1 test
+test tests::mcp_real_stdio_server_roundtrip_and_persistence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+
+running 1 test
+test tests::patrol_persisted_crud_and_due_tick ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 1 test
+test tests::pi_stream_step_and_complete ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test tests::qqbot_state_machine_and_loopback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+test tests::zterm_blocks_dangerous_and_supports_peer_and_hub ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+   Compiling mini-skeleton v0.1.0 (/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/crates/mini-skeleton)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.14s
+     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-config/f254169a4a33943d/out/mini_config-f254169a4a33943d)
+     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-operators/96b9ead0f16e1f7a/out/mini_operators-96b9ead0f16e1f7a)
+     Running tests/operators_behavioral.rs (/Volumes/Intel/cargo-target/debug/build/mini-operators/60ce6a14d58c64ce/out/operators_behavioral-60ce6a14d58c64ce)
+     Running tests/parity_behavioral.rs (/Volumes/Intel/cargo-target/debug/build/mini-operators/7ff67e3a6cecd0c0/out/parity_behavioral-7ff67e3a6cecd0c0)
+     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-rollback/3154892a2bf7325b/out/mini_rollback-3154892a2bf7325b)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/mini-rollback/81281a2439f7b279/out/mini_rollback-81281a2439f7b279)
+     Running tests/cli_integration.rs (/Volumes/Intel/cargo-target/debug/build/mini-rollback/b5fb1f15a30560ae/out/cli_integration-b5fb1f15a30560ae)
+     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-skeleton/f1e38b41a986d884/out/mini_skeleton-f1e38b41a986d884)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/mini-skeleton/8374c9c749556034/out/humanagent_mini-8374c9c749556034)
+     Running tests/skeleton_e2e.rs (/Volumes/Intel/cargo-target/debug/build/mini-skeleton/9c05f12060f30065/out/skeleton_e2e-9c05f12060f30065)
+     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-store/9d0b8414538963e6/out/mini_store-9d0b8414538963e6)
+     Running tests/board_ticket_wave2.rs (/Volumes/Intel/cargo-target/debug/build/mini-store/afe5acd8ce0e641c/out/board_ticket_wave2-afe5acd8ce0e641c)
+     Running tests/store_integration.rs (/Volumes/Intel/cargo-target/debug/build/mini-store/b800891fd9a8af7c/out/store_integration-b800891fd9a8af7c)
+     Running tests/wave2_alignment.rs (/Volumes/Intel/cargo-target/debug/build/mini-store/19ad46f30c9cfe6f/out/wave2_alignment-19ad46f30c9cfe6f)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-agy/8be05f418c374845/out/plugin_agy-8be05f418c374845)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-browser/e2a391e4dc39245d/out/plugin_browser-e2a391e4dc39245d)
+     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/plugin-common/f375077a618f8759/out/plugin_common-f375077a618f8759)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-cua/dcf4f962fcfa36ca/out/plugin_cua-dcf4f962fcfa36ca)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-http-llm/3fcb8843c1ce4349/out/plugin_http_llm-3fcb8843c1ce4349)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-mcp/c9131b999915dfee/out/plugin_mcp-c9131b999915dfee)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-patrol/b697413ea343aaba/out/plugin_patrol-b697413ea343aaba)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-pi/06590f1e35974d22/out/plugin_pi-06590f1e35974d22)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-qqbot/0053292b4f9b8386/out/plugin_qqbot-0053292b4f9b8386)
+     Running unittests src/main.rs (/Volumes/Intel/cargo-target/debug/build/plugin-zterm/3ac1a7053e781798/out/plugin_zterm-3ac1a7053e781798)
+

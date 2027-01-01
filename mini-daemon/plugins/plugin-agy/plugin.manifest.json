@@ -1,0 +1,20 @@
+{
+  "pluginId": "plugin-agy",
+  "version": "0.1.0",
+  "kind": "execution_backend",
+  "riskTier": "medium",
+  "transport": "sidecar_uds",
+  "entrypoint": "plugin-agy",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": ["backend.agy", "backend.complete", "backend.capabilities"],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": ["backend.agy", "backend.complete", "backend.capabilities"]
+  }
+}

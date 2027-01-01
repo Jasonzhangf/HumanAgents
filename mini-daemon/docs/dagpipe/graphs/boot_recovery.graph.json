@@ -1,0 +1,69 @@
+{
+  "id": "启动对账与毒丸隔离图",
+  "version": "1.0.0",
+  "inputs": [
+    {
+      "id": "启动WAL对账输入",
+      "schema": "Object"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "扫描WAL日志与检查点索引",
+      "operator": "mini.boot.scan_wal_and_checkpoints",
+      "operator_version": "1",
+      "inputs": ["启动WAL对账输入"],
+      "output": { "id": "重建任务视图集", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "检测启动风暴与连续崩溃阈值",
+      "operator": "mini.boot.evaluate_startup_storm",
+      "operator_version": "1",
+      "inputs": ["重建任务视图集"],
+      "output": { "id": "启动门禁评估结论", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "隔离毒丸任务并留存审计证据",
+      "operator": "mini.boot.quarantine_poison_pills",
+      "operator_version": "1",
+      "inputs": ["启动门禁评估结论"],
+      "output": { "id": "已隔离毒丸清册", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "恢复健康任务租约与未决等待态",
+      "operator": "mini.boot.reconcile_healthy_leases",
+      "operator_version": "1",
+      "inputs": ["已隔离毒丸清册"],
+      "output": { "id": "已对账健康任务集", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    },
+    {
+      "id": "生成启动对账完成快照",
+      "operator": "mini.boot.emit_recovery_snapshot",
+      "operator_version": "1",
+      "inputs": ["已对账健康任务集"],
+      "output": { "id": "启动对账完成态", "schema": "Object" },
+      "input_selector": { "include": [], "exclude": [], "predicate": null },
+      "output_selector": { "include": [], "exclude": [], "predicate": null },
+      "iterator": "Whole"
+    }
+  ],
+  "edges": [
+    { "from": "扫描WAL日志与检查点索引", "to": "检测启动风暴与连续崩溃阈值", "arc_id": "重建任务视图集" },
+    { "from": "检测启动风暴与连续崩溃阈值", "to": "隔离毒丸任务并留存审计证据", "arc_id": "启动门禁评估结论" },
+    { "from": "隔离毒丸任务并留存审计证据", "to": "恢复健康任务租约与未决等待态", "arc_id": "已隔离毒丸清册" },
+    { "from": "恢复健康任务租约与未决等待态", "to": "生成启动对账完成快照", "arc_id": "已对账健康任务集" }
+  ],
+  "outputs": ["启动对账完成态"]
+}

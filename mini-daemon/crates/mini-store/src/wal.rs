@@ -1,0 +1,542 @@
+//! Append-Only WAL (`JsonlStore`), per-path lock mutex map, crash-tolerant streaming
+//! JSONL replay, checkpoint persistence, and transparent O(1) archive pack read-back.
+
+use crate::archive::ArchiveIndexCache;
+use crate::atomic::{atomic_write_json, read_json_optional, validate_safe_segment};
+use crate::error::{StoreError, StoreResult};
+use chrono::Utc;
+use mini_config::entities::{CheckpointData, JournalEntry};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// Diagnostic record for a corrupt line encountered during JSONL replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorruptLine {
+    pub path: PathBuf,
+    pub line_no: usize,
+    pub raw: String,
+    pub reason: String,
+}
+
+/// Output of crash-tolerant JSONL replay.
+#[derive(Debug, Clone)]
+pub struct JsonlReplay<T> {
+    pub records: Vec<T>,
+    pub skipped_truncated_tail: bool,
+    pub corrupt_lines: Vec<CorruptLine>,
+}
+
+impl<T> Default for JsonlReplay<T> {
+    fn default() -> Self {
+        Self {
+            records: Vec::new(),
+            skipped_truncated_tail: false,
+            corrupt_lines: Vec::new(),
+        }
+    }
+}
+
+/// Parse JSONL text in crash-tolerant mode:
+/// - Skips a truncated trailing line lacking a terminating `\n` (unclean shutdown).
+/// - Logs & records mid-file corrupt lines without aborting healthy rows.
+pub fn parse_jsonl_crash_tolerant<T: DeserializeOwned>(
+    source_path: &Path,
+    text: &str,
+) -> JsonlReplay<T> {
+    let mut replay = JsonlReplay::default();
+    if text.is_empty() {
+        return replay;
+    }
+    let ends_with_newline = text.ends_with('\n');
+    let raw_lines: Vec<&str> = text.split('\n').collect();
+    let total = raw_lines.len();
+
+    for (idx, raw) in raw_lines.into_iter().enumerate() {
+        let is_last_non_empty_unterminated = !ends_with_newline && idx + 1 == total;
+        let trimmed = raw.trim_end_matches('\r').trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<T>(trimmed) {
+            Ok(rec) => replay.records.push(rec),
+            Err(err) => {
+                if is_last_non_empty_unterminated {
+                    eprintln!(
+                        "[mini-store] skipping truncated trailing JSONL line {}:{} ({err})",
+                        source_path.display(),
+                        idx + 1
+                    );
+                    replay.skipped_truncated_tail = true;
+                } else {
+                    eprintln!(
+                        "[mini-store] preserving corrupt mid-file JSONL line {}:{} ({err})",
+                        source_path.display(),
+                        idx + 1
+                    );
+                    replay.corrupt_lines.push(CorruptLine {
+                        path: source_path.to_path_buf(),
+                        line_no: idx + 1,
+                        raw: trimmed.to_string(),
+                        reason: err.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    replay
+}
+
+/// Leniently parse legacy `~/.humanagent/tasks/<id>/journal.jsonl` entries:
+/// tolerates missing optional `seq`/`ts`/`kind`/`data` and preserves unknown fields in `extra`.
+pub fn parse_journal_lenient(source_path: &Path, text: &str) -> JsonlReplay<JournalEntry> {
+    let raw_replay = parse_jsonl_crash_tolerant::<Value>(source_path, text);
+    let mut out = JsonlReplay {
+        records: Vec::with_capacity(raw_replay.records.len()),
+        skipped_truncated_tail: raw_replay.skipped_truncated_tail,
+        corrupt_lines: raw_replay.corrupt_lines,
+    };
+    for (idx, val) in raw_replay.records.into_iter().enumerate() {
+        match val {
+            Value::Object(mut map) => {
+                let seq = map
+                    .remove("seq")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or((idx + 1) as u64);
+                let ts = map
+                    .remove("ts")
+                    .or_else(|| map.remove("timestamp"))
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let kind = map
+                    .remove("kind")
+                    .or_else(|| map.remove("event"))
+                    .or_else(|| map.remove("type"))
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "unknown".to_string());
+                let data = match map.remove("data") {
+                    Some(Value::Object(dm)) => dm.into_iter().collect(),
+                    Some(other) => {
+                        let mut dm = BTreeMap::new();
+                        dm.insert("value".to_string(), other);
+                        dm
+                    }
+                    None => BTreeMap::new(),
+                };
+                let extra = map.into_iter().collect();
+                out.records.push(JournalEntry {
+                    seq,
+                    ts,
+                    kind,
+                    data,
+                    extra,
+                });
+            }
+            other => {
+                out.corrupt_lines.push(CorruptLine {
+                    path: source_path.to_path_buf(),
+                    line_no: idx + 1,
+                    raw: other.to_string(),
+                    reason: "journal entry must be a JSON object".to_string(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Disk-compatible Append-Only WAL store matching `~/.humanagent` layout.
+#[derive(Debug)]
+pub struct JsonlStore {
+    pub(crate) root_dir: PathBuf,
+    path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    pub(crate) archive_cache: ArchiveIndexCache,
+    pub(crate) snapshot: RwLock<Arc<crate::ledger::RuntimeSnapshot>>,
+}
+
+impl JsonlStore {
+    pub fn new(root_dir: impl Into<PathBuf>) -> Self {
+        let root_dir = root_dir.into();
+        let initial = Arc::new(crate::ledger::RuntimeSnapshot::empty());
+        Self {
+            root_dir,
+            path_locks: Mutex::new(HashMap::new()),
+            archive_cache: ArchiveIndexCache::default(),
+            snapshot: RwLock::new(initial),
+        }
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    // ---- Layout path accessors matching `~/.humanagent` ----
+
+    pub fn tasks_dir(&self) -> PathBuf {
+        self.root_dir.join("tasks")
+    }
+
+    pub fn task_dir(&self, task_id: &str) -> PathBuf {
+        self.tasks_dir().join(task_id)
+    }
+
+    pub fn task_snapshot_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("snapshot.json")
+    }
+
+    pub fn journal_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("journal.jsonl")
+    }
+
+    pub fn trace_path(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("trace.jsonl")
+    }
+
+    pub fn checkpoints_dir(&self, task_id: &str) -> PathBuf {
+        self.task_dir(task_id).join("checkpoints")
+    }
+
+    pub fn archive_dir(&self) -> PathBuf {
+        self.root_dir.join("archive")
+    }
+
+    pub fn bugs_path(&self) -> PathBuf {
+        self.root_dir.join("bugs.jsonl")
+    }
+
+    pub fn tickets_path(&self) -> PathBuf {
+        self.root_dir.join("tickets.jsonl")
+    }
+
+    pub fn sessions_path(&self) -> PathBuf {
+        self.root_dir.join("sessions.jsonl")
+    }
+
+    pub fn board_path(&self) -> PathBuf {
+        self.root_dir.join("board.jsonl")
+    }
+
+    pub fn designs_path(&self) -> PathBuf {
+        self.root_dir.join("designs.jsonl")
+    }
+
+    pub fn memory_path(&self) -> PathBuf {
+        self.root_dir.join("memory.jsonl")
+    }
+
+    pub fn workspaces_path(&self) -> PathBuf {
+        self.root_dir.join("workspaces.jsonl")
+    }
+
+    pub fn runtime_settings_path(&self) -> PathBuf {
+        self.root_dir.join("runtime-settings.json")
+    }
+
+    pub fn upgrade_inbox_path(&self) -> PathBuf {
+        self.root_dir.join("upgrade_inbox.json")
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root_dir.join("plugins")
+    }
+
+    pub fn plugin_dir(&self, plugin_id: &str) -> PathBuf {
+        self.plugins_dir().join(plugin_id)
+    }
+
+    pub fn plugin_state_path(&self) -> PathBuf {
+        self.plugins_dir().join("state.json")
+    }
+
+    pub fn declarative_dir(&self) -> PathBuf {
+        self.root_dir.join("declarative")
+    }
+
+    pub fn config_toml_path(&self) -> PathBuf {
+        self.root_dir.join("config.toml")
+    }
+
+    pub fn invalidate_archive_index(&self) {
+        self.archive_cache.invalidate();
+    }
+
+    // ---- Per-path lock mutex map ----
+
+    pub fn with_path_lock<R>(&self, path: &Path, f: impl FnOnce() -> R) -> R {
+        let lock = {
+            let mut map = self.path_locks.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(path.to_path_buf())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
+    // ---- Append-Only JSONL primitives ----
+
+    pub fn append_jsonl_record<T: Serialize>(&self, path: &Path, record: &T) -> StoreResult<()> {
+        self.with_path_lock(path, || {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
+            }
+            let mut line = serde_json::to_vec(record).map_err(|e| StoreError::json(path, e))?;
+            line.push(b'\n');
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|e| StoreError::io(path, e))?;
+            file.write_all(&line).map_err(|e| StoreError::io(path, e))?;
+            file.sync_data().map_err(|e| StoreError::io(path, e))
+        })
+    }
+
+    pub fn rewrite_jsonl_records<T: Serialize>(&self, path: &Path, records: &[T]) -> StoreResult<()> {
+        self.with_path_lock(path, || {
+            let mut buf = Vec::new();
+            for rec in records {
+                serde_json::to_writer(&mut buf, rec).map_err(|e| StoreError::json(path, e))?;
+                buf.push(b'\n');
+            }
+            crate::atomic::atomic_write_bytes(path, &buf)
+        })
+    }
+
+    pub fn read_jsonl_records<T: DeserializeOwned>(&self, path: &Path) -> StoreResult<JsonlReplay<T>> {
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(JsonlReplay::default()),
+            Err(e) => return Err(StoreError::io(path, e)),
+        };
+        Ok(parse_jsonl_crash_tolerant(path, &text))
+    }
+
+    /// Read a task file from disk, transparently falling back to O(1) archive pack seek
+    /// when the live file under `tasks/<id>/...` is missing.
+    pub fn read_task_file_text(&self, file_path: &Path) -> StoreResult<Option<String>> {
+        match fs::read_to_string(file_path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                self.archive_cache.read_archived_text(&self.root_dir, file_path)
+            }
+            Err(e) => Err(StoreError::io(file_path, e)),
+        }
+    }
+
+    // ---- Task journal / trace / checkpoints ----
+
+    pub fn append_journal_entry(
+        &self,
+        task_id: &str,
+        kind: impl Into<String>,
+        data: BTreeMap<String, Value>,
+    ) -> StoreResult<JournalEntry> {
+        validate_safe_segment("task_id", task_id)?;
+        let path = self.journal_path(task_id);
+        let kind = kind.into();
+        self.with_path_lock(&path, || {
+            let existing = match fs::read_to_string(&path) {
+                Ok(text) => parse_jsonl_crash_tolerant::<JournalEntry>(&path, &text).records,
+                Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(StoreError::io(&path, e)),
+            };
+            let next_seq = existing.last().map(|e| e.seq.saturating_add(1)).unwrap_or(1);
+            let entry = JournalEntry {
+                seq: next_seq,
+                ts: Utc::now().to_rfc3339(),
+                kind,
+                data,
+                extra: BTreeMap::new(),
+            };
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
+            }
+            let mut line = serde_json::to_vec(&entry).map_err(|e| StoreError::json(&path, e))?;
+            line.push(b'\n');
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|e| StoreError::io(&path, e))?;
+            file.write_all(&line).map_err(|e| StoreError::io(&path, e))?;
+            file.sync_data().map_err(|e| StoreError::io(&path, e))?;
+            Ok(entry)
+        })
+    }
+
+    fn read_task_jsonl<T: DeserializeOwned>(
+        &self,
+        task_id: &str,
+        path: PathBuf,
+    ) -> StoreResult<JsonlReplay<T>> {
+        validate_safe_segment("task_id", task_id)?;
+        match self.read_task_file_text(&path)? {
+            Some(text) => Ok(parse_jsonl_crash_tolerant(&path, &text)),
+            None => Ok(JsonlReplay::default()),
+        }
+    }
+
+    pub fn read_journal(&self, task_id: &str) -> StoreResult<JsonlReplay<JournalEntry>> {
+        validate_safe_segment("task_id", task_id)?;
+        let path = self.journal_path(task_id);
+        match self.read_task_file_text(&path)? {
+            Some(text) => Ok(parse_journal_lenient(&path, &text)),
+            None => Ok(JsonlReplay::default()),
+        }
+    }
+
+    pub fn append_trace(&self, task_id: &str, entry: &Value) -> StoreResult<()> {
+        validate_safe_segment("task_id", task_id)?;
+        self.append_jsonl_record(&self.trace_path(task_id), entry)
+    }
+
+    pub fn read_trace(&self, task_id: &str) -> StoreResult<JsonlReplay<Value>> {
+        self.read_task_jsonl(task_id, self.trace_path(task_id))
+    }
+
+    /// List all task IDs under `tasks/` having either `journal.jsonl` or `snapshot.json`.
+    pub fn list_task_ids(&self) -> StoreResult<Vec<String>> {
+        let dir = self.tasks_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(StoreError::io(&dir, e)),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| StoreError::io(&dir, e))?;
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if !path.join("journal.jsonl").exists() && !path.join("snapshot.json").exists() {
+                continue;
+            }
+            if let Some(id) = entry.file_name().to_str() {
+                ids.push(id.to_string());
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Rebuild a `TaskSnapshot` by streaming `tasks/<id>/journal.jsonl` (falling back to
+    /// archive pack `.pack.jsonl`/`.idx` when live file missing) through a caller-supplied
+    /// pure fold closure (zero business branching in `mini-store`).
+    /// When `snapshot.json` already exists on disk, it is returned directly without re-folding
+    /// older `journal.jsonl` entries on top (preventing `task.created` from clobbering newer state).
+    pub fn rebuild_task_snapshot_from_journal<F>(
+        &self,
+        task_id: &str,
+        folder: F,
+    ) -> StoreResult<Option<mini_config::entities::TaskSnapshot>>
+    where
+        F: Fn(&mut mini_config::entities::TaskSnapshot, &JournalEntry),
+    {
+        validate_safe_segment("task_id", task_id)?;
+        if let Some(existing) = read_json_optional::<mini_config::entities::TaskSnapshot>(
+            &self.task_snapshot_path(task_id),
+        )? {
+            return Ok(Some(existing));
+        }
+        let journal = self.read_journal(task_id)?;
+        if journal.records.is_empty() {
+            return Ok(None);
+        }
+        let mut snap = mini_config::entities::TaskSnapshot {
+            task_id: task_id.to_string(),
+            title: task_id.to_string(),
+            directive: String::new(),
+            project_id: None,
+            parent_task_id: None,
+            ticket_id: None,
+            bug_ids: Vec::new(),
+            status: mini_config::entities::TaskStatus::Created,
+            stage: mini_config::entities::TaskStage::Dispatching,
+            category: mini_config::entities::TaskCategory::Standard,
+            kind: mini_config::entities::TaskKind::Work,
+            current_owner: String::new(),
+            creator_id: String::new(),
+            owner_epoch: 0,
+            turn_count: 0,
+            crash_count: 0,
+            retry_count: 0,
+            quarantined: false,
+            pending_ask: None,
+            pending_approval: None,
+            last_error: None,
+            checkpoints: Vec::new(),
+            review_receipts: Vec::new(),
+            created_at: journal.records.first().map(|e| e.ts.clone()).unwrap_or_default(),
+            updated_at: journal.records.last().map(|e| e.ts.clone()).unwrap_or_default(),
+            extra: BTreeMap::new(),
+        };
+        for entry in &journal.records {
+            if !entry.ts.is_empty() {
+                if snap.created_at.is_empty() {
+                    snap.created_at = entry.ts.clone();
+                }
+                snap.updated_at = entry.ts.clone();
+            }
+            folder(&mut snap, entry);
+        }
+        Ok(Some(snap))
+    }
+
+    pub fn save_checkpoint(
+        &self,
+        task_id: &str,
+        checkpoint: &CheckpointData,
+    ) -> StoreResult<PathBuf> {
+        validate_safe_segment("task_id", task_id)?;
+        let dir = self.checkpoints_dir(task_id);
+        let cp_id = if checkpoint.checkpoint_id.is_empty() {
+            format!("cp-{}", uuid::Uuid::new_v4().simple())
+        } else {
+            validate_safe_segment("checkpoint_id", &checkpoint.checkpoint_id)?;
+            checkpoint.checkpoint_id.clone()
+        };
+        let cp_path = dir.join(format!("{cp_id}.json"));
+        atomic_write_json(&cp_path, checkpoint)?;
+        atomic_write_json(&dir.join("latest.json"), checkpoint)?;
+        Ok(cp_path)
+    }
+
+    pub fn load_latest_checkpoint(&self, task_id: &str) -> StoreResult<Option<CheckpointData>> {
+        validate_safe_segment("task_id", task_id)?;
+        read_json_optional(&self.checkpoints_dir(task_id).join("latest.json"))
+    }
+
+    pub fn list_checkpoints(&self, task_id: &str) -> StoreResult<Vec<CheckpointData>> {
+        validate_safe_segment("task_id", task_id)?;
+        let dir = self.checkpoints_dir(task_id);
+        let entries = match fs::read_dir(&dir) {
+            Ok(it) => it,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(StoreError::io(&dir, e)),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| StoreError::io(&dir, e))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json") && name != "latest.json" && !name.starts_with('.') {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(cp) = read_json_optional::<CheckpointData>(&path)? {
+                out.push(cp);
+            }
+        }
+        Ok(out)
+    }
+}

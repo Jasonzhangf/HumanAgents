@@ -1,0 +1,13 @@
+[package]
+name = "wasm-chip-v2-faulty"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"

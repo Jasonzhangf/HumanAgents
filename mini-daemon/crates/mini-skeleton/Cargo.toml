@@ -1,0 +1,35 @@
+[package]
+name = "mini-skeleton"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "humanagent-mini"
+path = "src/main.rs"
+
+[dependencies]
+mini-config.workspace = true
+mini-operators.workspace = true
+mini-store.workspace = true
+mini-rollback.workspace = true
+appsdk-table-engine.workspace = true
+pipeline_runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+futures-util.workspace = true
+tokio-stream.workspace = true
+thiserror.workspace = true
+wasmi.workspace = true
+arc-swap.workspace = true
+
+[build-dependencies]
+mini-config = { path = "../mini-config", features = ["build-gate"] }
+
+[dev-dependencies]
+reqwest.workspace = true

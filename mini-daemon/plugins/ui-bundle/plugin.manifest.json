@@ -1,0 +1,26 @@
+{
+  "pluginId": "ui-bundle",
+  "version": "0.1.0",
+  "kind": "prompt",
+  "riskTier": "low",
+  "transport": "declarative_bundle",
+  "entrypoint": "dist/index.html",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": [
+    "ui.static_bundle",
+    "ui.atomic_swap"
+  ],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": [
+      "ui.static_bundle",
+      "ui.atomic_swap"
+    ]
+  }
+}
