@@ -63,6 +63,8 @@ const HARMONY_SUPPORTED_ACTIONS = new Set([
   'toggleGlobalFloatingWindow',
   'setAutoFloatOnExit',
   'setAutoCheckUiOta',
+  'confirmUiOtaBootHealthy',
+  'rollbackUiOta',
   'takeInboundItem',
 ]);
 

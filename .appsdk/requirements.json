@@ -1187,9 +1187,36 @@
         "version": 1
       },
       "version": 44
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "zterm可以ota鸿蒙，为何你不行？ / 需要 / 直接升这个 (192.168.0.86:41417)",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-harmony-public-zip-ota-20261231",
+        "requirement_id": "humanagent-harmony-public-zip-ota",
+        "text": "Upgrade HarmonyOS Client OTA to ZTerm parity with table-driven ui-ota-policy.ts, independent public HTTPS ZIP + SHA-256 + zlib.decompressFile + download progress + confirmBootHealthy auto-rollback + manual rollback, public publish script scripts/publish-harmony-web-ota.mjs, rebuild ha_ui.wasm, publish public OTA, and bump HarmonyOS client to 0.1.25 (versionCode 26).\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-public-zip-ota\",\"files\":[\"crates/ha-ui/src/chips/dual_layer_settings_chip.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/ui-ota-policy.test.mjs clients/harmony/tests/publish-web-ota.test.mjs clients/harmony/tests/endpoint.test.mjs tests/ui/harmony-client-contract.mjs\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "zterm可以ota鸿蒙，为何你不行？ / 需要 / 直接升这个 (192.168.0.86:41417)",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-harmony-public-zip-ota",
+        "status": "active",
+        "text": "Upgrade HarmonyOS Client OTA to ZTerm parity with table-driven ui-ota-policy.ts, independent public HTTPS ZIP + SHA-256 + zlib.decompressFile + download progress + confirmBootHealthy auto-rollback + manual rollback, public publish script scripts/publish-harmony-web-ota.mjs, rebuild ha_ui.wasm, publish public OTA, and bump HarmonyOS client to 0.1.25 (versionCode 26).\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-public-zip-ota\",\"files\":[\"crates/ha-ui/src/chips/dual_layer_settings_chip.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/ui-ota-policy.test.mjs clients/harmony/tests/publish-web-ota.test.mjs clients/harmony/tests/endpoint.test.mjs tests/ui/harmony-client-contract.mjs\"}",
+        "version": 1
+      },
+      "version": 45
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 44
+  "version": 45
 }
