@@ -774,22 +774,45 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .await
             .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e.to_string()))?;
 
-        if exec_plan.schedule_atomic_compaction {
-            let next_hint: String = goal.chars().take(160).collect();
-            drop(ctx.rt.upsert_goal_update_pending_atomic_save(
-                &tid,
-                goal_id.clone(),
-                title.clone(),
-                (!next_hint.trim().is_empty()).then_some(next_hint),
-            ));
-        }
-
         let project_id = updated
             .snapshot
             .project_id
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| ctx.caller_project_id());
+        // Board-native goal update: record on the Scoped Board without forcing cold compaction.
+        // Compaction remains strictly physical-window-pressure-driven or explicit checkpoint.save.
+        let board_root = updated
+            .snapshot
+            .parent_task_id
+            .as_deref()
+            .or(Some(tid.as_str()));
+        let goal_id_tag = goal_id.as_deref().unwrap_or("goal:root");
+        let goal_status_tag = goal_status.as_deref().unwrap_or("active");
+        let board_text = format!(
+            "[目标更新 {goal_id_tag} · {goal_status_tag} · {}] {goal}",
+            exec_plan.effective_mode.as_str()
+        );
+        if let Err(err) = ctx.rt.post_scoped_board_message(
+            crate::swarm_board::ScopedBoardPostInput {
+                project_id,
+                root_task_id: board_root,
+                ticket_id: updated.snapshot.ticket_id.as_deref(),
+                from_task_id: Some(&tid),
+                from_name: &updated.snapshot.title,
+                from_role: ctx.holder,
+                kind: "post",
+                text: &board_text,
+                explicit_mentions: &[],
+                issuer: Some(ctx.holder),
+                goal: Some(&goal),
+                outcome: Some(goal_status_tag),
+                is_cross_project_ticket: false,
+                wake_targets: false,
+            },
+        ) {
+            eprintln!("[task.update_goal] scoped board post failed task={tid}: {err}");
+        }
         let inflight_tasks = ctx.rt.collect_project_inflight_tasks(&tid, project_id);
         let inflight_ids: Vec<String> = inflight_tasks.iter().map(|t| t.task_id.clone()).collect();
         let (exec_jobs, browser_sessions) =
@@ -805,9 +828,6 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             &browser_sessions,
         );
         if let Some(obj) = receipt.as_object_mut() {
-            if exec_plan.schedule_atomic_compaction {
-                obj.insert("atomicCompactionScheduled".into(), Value::Bool(true));
-            }
             if exec_plan.demoted_unconfirmed_replace {
                 obj.insert("demotedToAppend".into(), Value::Bool(true));
             }
