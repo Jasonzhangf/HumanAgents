@@ -62,6 +62,7 @@ pub(crate) fn read_last_seq_from_tail(path: &Path) -> StoreResult<u64> {
 fn fold_journal_line<F>(
     snap: &mut mini_config::entities::TaskSnapshot,
     saw_any: &mut bool,
+    saw_exec_activity: &mut bool,
     line_no: u64,
     trimmed: &str,
     folder: &F,
@@ -72,6 +73,9 @@ fn fold_journal_line<F>(
         return;
     }
     if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
+        if EXEC_ACTIVITY_KINDS.contains(&kind) {
+            *saw_exec_activity = true;
+        }
         if SKIP_FOLD_KINDS.contains(&kind) {
             *saw_any = true;
             if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
@@ -91,6 +95,9 @@ fn fold_journal_line<F>(
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
         if let Ok(entry) = value_to_journal_entry(val, line_no) {
             *saw_any = true;
+            if EXEC_ACTIVITY_KINDS.contains(&entry.kind.as_str()) {
+                *saw_exec_activity = true;
+            }
             if !entry.ts.is_empty() {
                 if snap.created_at.is_empty() {
                     snap.created_at = entry.ts.clone();
@@ -199,6 +206,18 @@ const SKIP_FOLD_KINDS: &[&str] = &[
     "model.text",
     "checkpoint.prompt_presented",
     "checkpoint",
+];
+
+/// Execution-progress event kinds proving a truncated-tail journal was actively running
+/// when no explicit lifecycle close/wait event appears in the trailing 256 KB slice.
+const EXEC_ACTIVITY_KINDS: &[&str] = &[
+    "model.text",
+    "model.reasoning",
+    "tool.call",
+    "tool.result",
+    "checkpoint",
+    "checkpoint.prompt_presented",
+    "turn.started",
 ];
 
 /// Convert one parsed JSON `Value` into a lenient `JournalEntry`.
@@ -622,6 +641,7 @@ impl JsonlStore {
                 .len();
             let mut snap = blank_snap(task_id);
             let mut saw_any = false;
+            let mut saw_exec_activity = false;
             if file_len <= JOURNAL_TAIL_FOLD_BYTES {
                 let mut reader = BufReader::with_capacity(64 * 1024, file);
                 let mut line = String::with_capacity(1024);
@@ -636,7 +656,7 @@ impl JsonlStore {
                     }
                     line_no = line_no.saturating_add(1);
                     let trimmed = line.trim_end_matches(&['\r', '\n'][..]).trim();
-                    fold_journal_line(&mut snap, &mut saw_any, line_no, trimmed, &folder);
+                    fold_journal_line(&mut snap, &mut saw_any, &mut saw_exec_activity, line_no, trimmed, &folder);
                 }
                 return Ok(saw_any.then_some(snap));
             }
@@ -651,13 +671,33 @@ impl JsonlStore {
             fold_journal_line(
                 &mut snap,
                 &mut saw_any,
+                &mut saw_exec_activity,
                 1,
                 head_str.trim_end_matches(&['\r', '\n'][..]).trim(),
                 &folder,
             );
             let (tail_text, _, _) = read_tail_string(&journal_path, JOURNAL_TAIL_FOLD_BYTES)?;
             for (idx, raw) in tail_text.lines().enumerate() {
-                fold_journal_line(&mut snap, &mut saw_any, (idx + 2) as u64, raw.trim(), &folder);
+                fold_journal_line(
+                    &mut snap,
+                    &mut saw_any,
+                    &mut saw_exec_activity,
+                    (idx + 2) as u64,
+                    raw.trim(),
+                    &folder,
+                );
+            }
+            let is_archived = snap
+                .extra
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if snap.status == mini_config::entities::TaskStatus::Created
+                && !is_archived
+                && saw_exec_activity
+            {
+                snap.status = mini_config::entities::TaskStatus::Running;
+                snap.stage = mini_config::entities::TaskStage::Executing;
             }
             return Ok(saw_any.then_some(snap));
         }
@@ -856,5 +896,68 @@ mod tests {
         assert_eq!(tail_entries.len(), 5);
         assert_eq!(tail_entries.last().unwrap().seq, 182);
         fs::remove_dir_all(&root).expect("cleanup wal tail test dir");
+    }
+
+    #[test]
+    fn giant_journal_truncated_tail_with_exec_activity_infers_running() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "wal-infer-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).expect("mkdir root");
+        let store = JsonlStore::new(&root);
+
+        let tid_run = "task-giant-running";
+        fs::create_dir_all(root.join("tasks").join(tid_run)).expect("mkdir");
+        let mut run_content = format!(
+            "{}\n",
+            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Live Giant"}})
+        );
+        let pad = "z".repeat(2048);
+        for seq in 2..=180u64 {
+            run_content.push_str(&format!(
+                "{}\n",
+                json!({"seq":seq,"ts":"2026-12-01T01:00:00Z","kind":"model.text","data":{"text":pad}})
+            ));
+        }
+        fs::write(store.journal_path(tid_run), run_content).expect("write running giant");
+
+        let rebuilt_run = store
+            .rebuild_task_snapshot_from_journal(tid_run, |_snap, _entry| {})
+            .expect("rebuild")
+            .expect("some");
+        assert_eq!(rebuilt_run.status, mini_config::entities::TaskStatus::Running);
+        assert_eq!(rebuilt_run.stage, mini_config::entities::TaskStage::Executing);
+
+        let tid_closed = "task-giant-closed";
+        fs::create_dir_all(root.join("tasks").join(tid_closed)).expect("mkdir");
+        let mut closed_content = format!(
+            "{}\n",
+            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Closed Giant"}})
+        );
+        for seq in 2..=180u64 {
+            closed_content.push_str(&format!(
+                "{}\n",
+                json!({"seq":seq,"ts":"2026-12-01T01:00:00Z","kind":"tool.result","data":{"output":pad}})
+            ));
+        }
+        closed_content.push_str(&format!(
+            "{}\n",
+            json!({"seq":181,"ts":"2026-12-01T02:00:00Z","kind":"task.closed","data":{"outcome":"succeeded"}})
+        ));
+        fs::write(store.journal_path(tid_closed), closed_content).expect("write closed giant");
+
+        let rebuilt_closed = store
+            .rebuild_task_snapshot_from_journal(tid_closed, |snap, entry| {
+                if entry.kind == "task.closed" {
+                    snap.status = mini_config::entities::TaskStatus::Succeeded;
+                    snap.stage = mini_config::entities::TaskStage::Closed;
+                }
+            })
+            .expect("rebuild")
+            .expect("some");
+        assert_eq!(rebuilt_closed.status, mini_config::entities::TaskStatus::Succeeded);
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }

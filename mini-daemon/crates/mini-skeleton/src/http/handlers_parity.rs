@@ -214,25 +214,271 @@ pub async fn update_artifact(AxumPath(file): AxumPath<String>) -> (StatusCode, J
     )
 }
 
-// ---- Agents ----
+// ---- Interactive UI Chat Submit & Agents ----
+
+fn truncate_title(raw: &str, max_chars: usize) -> String {
+    let first_line = raw.lines().next().unwrap_or(raw).trim();
+    let mut chars = first_line.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else if head.is_empty() {
+        "New Task".to_string()
+    } else {
+        head
+    }
+}
+
+/// Async UI/CLI `POST /api/chat` handler matching legacy `ha-server`:
+/// persists `chat.message` WAL envelope, steers active task when `mode == "steer"`,
+/// otherwise enqueues a new `Queued` task and wakes `queue_pump` immediately.
+pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode, Json<Value>) {
+    let text = body
+        .get("input")
+        .or_else(|| body.get("text"))
+        .or_else(|| body.get("message"))
+        .or_else(|| body.get("prompt"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let has_images = body
+        .get("images")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if text.is_empty() && !has_images {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "input or images is required" })),
+        );
+    }
+    let agent_key = body
+        .get("agentKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("global:ceo")
+        .to_string();
+    let session_id = body
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_string();
+    let project_id = body
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            agent_key
+                .split(':')
+                .next()
+                .filter(|p| !p.is_empty() && *p != "global")
+                .map(ToOwned::to_owned)
+        });
+    let scope = mini_config::EventScope::from_project_agent(project_id.as_deref(), Some(&agent_key));
+    let explicit_tid = body
+        .get("taskId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or("");
+
+    if let Err(err) = rt
+        .store
+        .append_chat_message_envelope(&agent_key, &session_id, "user", &text, explicit_tid)
+    {
+        crate::util::log_warn("ui chat append user envelope", err);
+    }
+    if let Err(err) = rt.sse.publish(
+        "chat.message",
+        scope.clone(),
+        &json!({
+            "agentKey": agent_key,
+            "sessionId": session_id,
+            "role": "user",
+            "content": text,
+        }),
+    ) {
+        crate::util::log_warn("ui chat publish chat.message", err);
+    }
+
+    if mode == "steer" {
+        let target_tid = explicit_tid
+            .map(ToOwned::to_owned)
+            .filter(|tid| rt.scheduler.is_active(tid))
+            .or_else(|| {
+                let mut candidates: Vec<_> = rt
+                    .store
+                    .snapshot()
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        rt.scheduler.is_active(&t.task_id)
+                            && (t.current_owner == agent_key
+                                || t.extra
+                                    .get("agentKey")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|k| k == agent_key))
+                    })
+                    .cloned()
+                    .collect();
+                candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                candidates.into_iter().next().map(|t| t.task_id)
+            });
+        if let Some(active_tid) = target_tid {
+            let signaled = rt.scheduler.steer(&active_tid, &text);
+            if let Err(err) = rt.append_task_journal(
+                &active_tid,
+                "task.steered",
+                BTreeMap::from([("message".to_string(), json!(text))]),
+            ) {
+                crate::util::log_warn("ui chat steer append journal", err);
+            }
+            let ver = rt.bump_tasks_version();
+            if let Err(err) = rt.sse.publish(
+                "task.updated",
+                scope,
+                &json!({
+                    "taskId": active_tid,
+                    "agentKey": agent_key,
+                    "tasksVersion": ver,
+                }),
+            ) {
+                crate::util::log_warn("ui chat steer publish task.updated", err);
+            }
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "steered": true,
+                    "signaled": signaled,
+                    "taskId": active_tid,
+                    "agentKey": agent_key,
+                    "sessionId": session_id,
+                })),
+            );
+        }
+    }
+
+    let title = truncate_title(&text, 60);
+    let mut task = match rt.create_task(title, text, project_id, Some(agent_key.clone())) {
+        Ok(t) => t,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": err })),
+            );
+        }
+    };
+    task.extra
+        .insert("sessionId".to_string(), Value::String(session_id.clone()));
+    task.extra
+        .insert("agentKey".to_string(), Value::String(agent_key.clone()));
+    rt.store.update_task_in_memory(task.clone());
+    rt.sync_active_tasks_index();
+    let ver = rt.bump_tasks_version();
+    if let Err(err) = rt.sse.publish(
+        "task.updated",
+        scope,
+        &json!({
+            "taskId": task.task_id,
+            "status": task.status,
+            "stage": task.stage,
+            "ownerEpoch": task.owner_epoch,
+            "tasksVersion": ver,
+        }),
+    ) {
+        crate::util::log_warn("ui chat publish task.updated", err);
+    }
+    rt.queue_notify.notify_one();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "taskId": task.task_id,
+            "task": crate::projection::project_task_for_ui(&task),
+            "agentKey": agent_key,
+            "sessionId": session_id,
+        })),
+    )
+}
 
 pub async fn agent_state(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(key): AxumPath<String>,
+    Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
-    let tasks: Vec<_> = rt
-        .store
-        .snapshot()
+    let tasks_version = rt.tasks_version.load(std::sync::atomic::Ordering::SeqCst);
+    if q.get("sinceVersion").and_then(|s| s.parse::<u64>().ok()) == Some(tasks_version) {
+        return Json(json!({
+            "ok": true,
+            "unchanged": true,
+            "agentKey": key,
+            "tasksVersion": tasks_version,
+        }));
+    }
+    let completed_limit = q
+        .get("completedLimit")
+        .and_then(|s| s.parse::<usize>().ok());
+    let snap = rt.store.snapshot();
+    let mut own: Vec<_> = snap
         .tasks
         .values()
-        .filter(|t| t.current_owner == key)
+        .filter(|t| {
+            if crate::projection::is_task_archived(t) {
+                return false;
+            }
+            t.current_owner == key
+                || t.extra
+                    .get("agentKey")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k == key)
+        })
         .cloned()
+        .collect();
+    let completed_total = own
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                mini_config::TaskStatus::Succeeded
+                    | mini_config::TaskStatus::Stopped
+                    | mini_config::TaskStatus::Failed
+            )
+        })
+        .count();
+    if completed_limit == Some(0) {
+        own.retain(|t| {
+            !matches!(
+                t.status,
+                mini_config::TaskStatus::Succeeded
+                    | mini_config::TaskStatus::Stopped
+                    | mini_config::TaskStatus::Failed
+            )
+        });
+    }
+    own.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let projected: Vec<Value> = own
+        .iter()
+        .map(crate::projection::project_task_for_ui)
         .collect();
     Json(json!({
         "ok": true,
+        "unchanged": false,
         "agentKey": key,
-        "activeTasks": tasks.len(),
-        "tasks": tasks,
+        "tasksVersion": tasks_version,
+        "activeTasks": projected.len(),
+        "tasks": projected,
+        "approvals": [],
+        "completedTotal": completed_total,
+        "hasMoreCompleted": false,
+        "inbox": [],
+        "tickets": [],
+        "board": [],
         "chatQueue": rt.scheduler.list_chat_queue(Some(&key)),
     }))
 }
@@ -257,4 +503,92 @@ pub async fn agent_paths(
 ) -> Json<Value> {
     let ws: Vec<_> = rt.store.snapshot().workspaces.values().cloned().collect();
     Json(json!({ "ok": true, "agentKey": key, "workspaces": ws }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dag_executor::ProviderMode;
+    use crate::runtime::MiniRuntimeConfig;
+    use futures_util::StreamExt;
+
+    #[tokio::test]
+    async fn ui_chat_submit_agent_state_and_legacy_sse_wire_contract() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "sse-chat-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let cfg = MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        };
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+
+        let (st, Json(res)) = handle_ui_chat_submit(
+            &rt,
+            &json!({
+                "agentKey": "proj-u:explicit",
+                "sessionId": "main",
+                "input": "hello from ui"
+            }),
+        );
+        assert_eq!(st, StatusCode::OK);
+        let tid = res["taskId"].as_str().expect("taskId").to_string();
+        assert_eq!(res["task"]["status"], "queued");
+        assert_eq!(res["task"]["sessionId"], "main");
+        let chat = rt
+            .store
+            .read_chat_history_tail("proj-u:explicit", "main", 10, None, None, 64 * 1024)
+            .expect("chat tail");
+        assert_eq!(chat.messages.len(), 1);
+        assert_eq!(chat.messages[0]["data"]["content"], "hello from ui");
+
+        // `agent_state` returns projected tasks + tasksVersion and honors sinceVersion.
+        let Json(state1) = agent_state(
+            State(Arc::clone(&rt)),
+            AxumPath("proj-u:explicit".to_string()),
+            Query(BTreeMap::from([("completedLimit".to_string(), "0".to_string())])),
+        )
+        .await;
+        assert_eq!(state1["unchanged"], false);
+        let ver = state1["tasksVersion"].as_u64().expect("tasksVersion");
+        assert_eq!(state1["tasks"][0]["taskId"], tid);
+        assert_eq!(state1["tasks"][0]["boardLane"], "waiting");
+
+        let Json(state2) = agent_state(
+            State(Arc::clone(&rt)),
+            AxumPath("proj-u:explicit".to_string()),
+            Query(BTreeMap::from([("sinceVersion".to_string(), ver.to_string())])),
+        )
+        .await;
+        assert_eq!(state2["unchanged"], true);
+
+        // Legacy SSE emits `event: snapshot` on fresh connect and `event: update` for replayed frames.
+        let rt_ver = Arc::clone(&rt);
+        let sse_stream = crate::http::sse::build_legacy_sse_stream(
+            &rt.sse,
+            move || rt_ver.tasks_version.load(std::sync::atomic::Ordering::SeqCst),
+            "node-boot-1".to_string(),
+            &BTreeMap::new(),
+            &axum::http::HeaderMap::new(),
+        );
+        tokio::pin!(sse_stream);
+        let first = sse_stream.next().await.expect("first sse").expect("ok");
+        let first_dbg = format!("{first:?}");
+        assert!(first_dbg.contains("event: \"snapshot\"") || first_dbg.contains("snapshot"), "first={first_dbg}");
+        assert!(first_dbg.contains("node-boot-1"), "missing bootId: {first_dbg}");
+        let second = sse_stream.next().await.expect("second sse").expect("ok");
+        let second_dbg = format!("{second:?}");
+        assert!(second_dbg.contains("update"), "expected update event, got {second_dbg}");
+
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
 }
