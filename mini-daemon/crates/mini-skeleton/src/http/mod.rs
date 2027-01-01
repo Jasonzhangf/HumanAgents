@@ -1,5 +1,6 @@
 //! HTTP & SSE gateway module for `mini-skeleton`.
 
+pub mod compat_routes;
 pub mod handlers_core;
 pub mod handlers_parity;
 pub mod handlers_plugins;

@@ -553,19 +553,14 @@ impl JsonlStore {
     pub fn load_learned_permissions(&self) -> StoreResult<Vec<LearnedPermissionEntry>> { self.load_json_or_default(&self.learned_permissions_path()) }
     pub fn save_learned_permissions(&self, items: &[LearnedPermissionEntry]) -> StoreResult<()> { self.save_json_locked(&self.learned_permissions_path(), &items) }
 
-    /// Look up the latest WAL idempotency record for `tool_call_id` (Reconcile-Before-Act).
+    /// Look up the latest WAL idempotency record for `tool_call_id` (bounded tail + cache).
     pub fn find_tool_idempotency(&self, tool_call_id: &str) -> StoreResult<Option<ToolIdempotencyRecord>> {
-        let replay = self.read_jsonl_records::<ToolIdempotencyRecord>(&self.tool_idempotency_path())?;
-        Ok(replay
-            .records
-            .into_iter()
-            .rev()
-            .find(|r| r.tool_call_id == tool_call_id))
+        self.find_tool_idempotency_bounded(tool_call_id)
     }
 
-    /// Append a `tool_call_id` idempotency record to `tool-idempotency.jsonl`.
+    /// Append a `tool_call_id` idempotency record to `tool-idempotency.jsonl` (rotates at 16 MB).
     pub fn record_tool_idempotency(&self, rec: &ToolIdempotencyRecord) -> StoreResult<()> {
-        self.append_jsonl_record(&self.tool_idempotency_path(), rec)
+        self.record_tool_idempotency_with_limit(rec, crate::idempotency::TOOL_IDEMPOTENCY_MAX_BYTES)
     }
 
     // ---- Unified scoped board JSONL storage (`board/<scope>.jsonl` + legacy fallback) ----

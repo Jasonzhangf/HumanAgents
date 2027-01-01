@@ -266,13 +266,115 @@ pub(crate) fn update_task_live_progress(
 
 pub(crate) fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
     let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
-    if lower.contains("anthropic") {
+    if lower.contains("codex") {
+        "codex-responses"
+    } else if lower.contains("anthropic") {
         "anthropic-messages"
     } else if lower.contains("responses") {
         "openai-responses"
     } else {
         "openai-chat-completions"
     }
+}
+
+pub(crate) struct ResolvedAgyProvider {
+    pub(crate) provider_id: String,
+    pub(crate) model: String,
+}
+
+pub(crate) enum ResolvedBackendRoute {
+    Agy(ResolvedAgyProvider),
+    HttpChain(Vec<ResolvedHttpProvider>),
+}
+
+/// Inspect highest-priority enabled provider for `(project_id, role)` and route
+/// `kind == "agy"` directly to `plugin-agy`, otherwise build the HTTP failover chain.
+pub(crate) fn resolve_backend_route_from_config(
+    rt: &MiniRuntime,
+    project_id: Option<&str>,
+    role: &str,
+) -> ResolvedBackendRoute {
+    let cfg = rt.kernel_config.load();
+    let proj_ov = project_id.and_then(|p| cfg.project_provider_overrides.get(p));
+    let proj_role = proj_ov.and_then(|p| p.subagent_defaults.get(role));
+    let role_def = cfg.subagent_defaults.get(role);
+
+    let mut primary_candidates: Vec<(String, Option<String>)> = Vec::new();
+    let mut push_cand = |pid: Option<&String>, model: Option<&String>| {
+        if let Some(id) = pid.filter(|s| !s.is_empty()) {
+            primary_candidates.push((id.clone(), model.cloned()));
+        }
+    };
+    if let Some(pr) = proj_role {
+        push_cand(pr.provider.as_ref(), pr.model.as_ref());
+    }
+    if let Some(rd) = role_def {
+        push_cand(rd.provider.as_ref(), rd.model.as_ref());
+    }
+    if let Some(po) = proj_ov {
+        push_cand(po.default_provider.as_ref(), po.default_model.as_ref());
+    }
+    push_cand(cfg.default_provider_id.as_ref(), cfg.default_model_id.as_ref());
+
+    for (pid, model_hint) in primary_candidates {
+        let Some(entry) = cfg.provider_pool.get(&pid) else {
+            continue;
+        };
+        if !entry.enabled {
+            continue;
+        }
+        if entry.kind.eq_ignore_ascii_case("agy") {
+            let model = model_hint
+                .filter(|s| !s.is_empty())
+                .or_else(|| entry.model.clone().filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| "default".to_string());
+            return ResolvedBackendRoute::Agy(ResolvedAgyProvider {
+                provider_id: pid,
+                model,
+            });
+        }
+        if matches!(entry.kind.as_str(), "http" | "openai" | "anthropic" | "")
+            && entry.base_url.as_ref().is_some_and(|s| !s.is_empty())
+        {
+            break;
+        }
+    }
+    drop(cfg);
+    ResolvedBackendRoute::HttpChain(resolve_http_provider_chain_from_config(rt, project_id, role))
+}
+
+pub(crate) fn is_recoverable_provider_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("sse read failed")
+        || lower.contains("sse error")
+        || lower.contains("empty sse stream")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("error sending request")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("eof")
+        || lower.contains("http 429")
+        || lower.contains("http 500")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+        || lower.contains("plugin_unavailable")
+}
+
+pub(crate) async fn ensure_sidecar_plugin_loaded(rt: &MiniRuntime, plugin_id: &str) -> bool {
+    if rt.plugins.has_active_sidecar(plugin_id).await {
+        return true;
+    }
+    let Some(dir) = &rt.config.plugins_search_dir else {
+        return false;
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    rt.plugins.ensure_plugin_loaded(dir, &exe_dir, plugin_id).await
 }
 
 /// Resolve the ordered failover chain of configured HTTP providers for `(project_id, role)`.
@@ -572,6 +674,63 @@ pub(crate) fn commit_fold_checkpoint(
     }
 }
 
+pub(crate) fn deliver_assistant_chat_message(
+    rt: &MiniRuntime,
+    scope: &EventScope,
+    agent_key: &str,
+    session_id: &str,
+    task_id: &str,
+    content: &str,
+) {
+    if let Err(err) = rt
+        .store
+        .append_chat_message_envelope(agent_key, session_id, "assistant", content, Some(task_id))
+    {
+        log_warn("append final assistant chat message", err);
+    }
+    if let Err(err) = rt.sse.publish(
+        "chat.message",
+        scope.clone(),
+        &json!({
+            "agentKey": agent_key,
+            "sessionId": session_id,
+            "taskId": task_id,
+            "role": "assistant",
+            "content": content,
+        }),
+    ) {
+        log_warn("publish chat.message", err);
+    }
+}
+
+/// Deduplicate backend reasoning text and legacy `reasoning.delta` SSE emissions:
+/// only fold `events` deltas when `initial_reasoning` is empty, and only emit legacy
+/// SSE frames when `!streamed_live`.
+pub(crate) fn merge_reasoning_events(
+    mut reasoning_acc: String,
+    events: Option<&[Value]>,
+    streamed_live: bool,
+) -> (String, Vec<Value>) {
+    let should_accumulate = reasoning_acc.is_empty();
+    let mut legacy_deltas = Vec::new();
+    if let Some(list) = events {
+        for ev in list {
+            let ev_type = ev.get("type").and_then(Value::as_str);
+            if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
+                if should_accumulate {
+                    if let Some(d) = ev.get("delta").and_then(Value::as_str) {
+                        reasoning_acc.push_str(d);
+                    }
+                }
+                if !streamed_live {
+                    legacy_deltas.push(ev["delta"].clone());
+                }
+            }
+        }
+    }
+    (reasoning_acc, legacy_deltas)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,5 +900,64 @@ mod tests {
 
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn normalize_wire_protocol_distinguishes_codex_responses() {
+        assert_eq!(normalize_wire_protocol(Some("codex-responses")), "codex-responses");
+        assert_eq!(normalize_wire_protocol(Some("openai-responses")), "openai-responses");
+        assert_eq!(normalize_wire_protocol(Some("anthropic-messages")), "anthropic-messages");
+        assert_eq!(normalize_wire_protocol(None), "openai-chat-completions");
+    }
+
+    #[tokio::test]
+    async fn resolve_backend_route_routes_agy_kind_to_plugin_agy() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("mini-route-agy-{}", now_ms()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let mut cfg = crate::runtime::MiniRuntimeConfig::for_data_root(root.clone());
+        cfg.provider_mode = crate::dag_executor::ProviderMode::FakeEcho;
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+
+        let mut kcfg = mini_config::KernelConfigFile::default();
+        kcfg.default_provider_id = Some("agy-native".into());
+        kcfg.default_model_id = Some("gemini-pro".into());
+        kcfg.provider_pool.insert(
+            "agy-native".into(),
+            serde_json::from_value(json!({
+                "id": "agy-native",
+                "kind": "agy",
+                "enabled": true,
+                "model": "gemini-pro"
+            }))
+            .expect("parse ProviderPoolEntry"),
+        );
+        rt.kernel_config.store(std::sync::Arc::new(kcfg));
+        match resolve_backend_route_from_config(&rt, Some("demo"), "worker") {
+            ResolvedBackendRoute::Agy(a) => {
+                assert_eq!(a.provider_id, "agy-native");
+                assert_eq!(a.model, "gemini-pro");
+            }
+            ResolvedBackendRoute::HttpChain(_) => panic!("expected Agy route"),
+        }
+        rt.shutdown().await;
+        if let Err(e) = std::fs::remove_dir_all(&root) {
+            eprintln!("cleanup warning: {e}");
+        }
+    }
+
+    #[test]
+    fn merge_reasoning_events_avoids_doubling_and_skips_legacy_sse_when_streamed() {
+        let events = vec![
+            json!({ "type": "reasoning.delta", "delta": "think-" }),
+            json!({ "type": "reasoning_delta", "delta": "step" }),
+        ];
+        let (acc, sse) = merge_reasoning_events("think-step".to_string(), Some(&events), false);
+        assert_eq!(acc, "think-step");
+        assert_eq!(sse.len(), 2);
+
+        let (acc_live, sse_live) = merge_reasoning_events(String::new(), Some(&events), true);
+        assert_eq!(acc_live, "think-step");
+        assert!(sse_live.is_empty());
     }
 }

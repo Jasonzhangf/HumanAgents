@@ -90,6 +90,7 @@ pub struct MiniRuntime {
     pump_handle: Mutex<Option<JoinHandle<()>>>,
     lazy_handle: Mutex<Option<JoinHandle<()>>>,
     relay_handle: Mutex<Option<JoinHandle<()>>>,
+    cluster_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MiniRuntime {
@@ -165,6 +166,7 @@ impl MiniRuntime {
             pump_handle: Mutex::new(None),
             lazy_handle: Mutex::new(None),
             relay_handle: Mutex::new(None),
+            cluster_handle: Mutex::new(None),
         }))
     }
 
@@ -254,6 +256,11 @@ impl MiniRuntime {
                 let handle = crate::queue_pump::spawn_queue_pump(Arc::clone(self));
                 if let Ok(mut guard) = self.pump_handle.lock() {
                     *guard = Some(handle);
+                }
+                if let Some(ch) = crate::cluster::spawn_cluster_poll(Arc::clone(self)) {
+                    if let Ok(mut guard) = self.cluster_handle.lock() {
+                        *guard = Some(ch);
+                    }
                 }
                 self.queue_notify.notify_one();
             }
@@ -456,6 +463,11 @@ impl MiniRuntime {
             if let Ok(mut guard) = self.pump_handle.lock() {
                 *guard = Some(handle);
             }
+            if let Some(ch) = crate::cluster::spawn_cluster_poll(Arc::clone(self)) {
+                if let Ok(mut guard) = self.cluster_handle.lock() {
+                    *guard = Some(ch);
+                }
+            }
             self.queue_notify.notify_one();
         }
         Ok(())
@@ -481,6 +493,7 @@ impl MiniRuntime {
 
     pub fn set_gateway_port(&self, port: u16) {
         self.gateway_port.store(port, Ordering::Relaxed);
+        self.plugins.set_gateway_port(port);
     }
 
     pub fn set_relay_handle(&self, handle: JoinHandle<()>) {
@@ -492,6 +505,11 @@ impl MiniRuntime {
     pub fn abort_relay(&self) {
         self.zterm_relay_host_connected.store(false, Ordering::Relaxed);
         if let Ok(mut guard) = self.relay_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut guard) = self.cluster_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
             }
@@ -754,6 +772,11 @@ impl MiniRuntime {
     pub async fn shutdown(&self) {
         self.zterm_relay_host_connected.store(false, Ordering::Relaxed);
         if let Ok(mut guard) = self.relay_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut guard) = self.cluster_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
             }

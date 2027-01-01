@@ -11,9 +11,10 @@ use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
 use crate::turn_telemetry::{
     append_journal_kv, build_resumed_tail_recap, commit_fold_checkpoint,
-    compact_messages_and_commit_checkpoint, estimate_messages_tokens,
-    resolve_http_provider_chain_from_config, truncate_chars, update_task_live_progress,
-    BackendStepMeta, StepUsageTelemetry,
+    compact_messages_and_commit_checkpoint, deliver_assistant_chat_message,
+    ensure_sidecar_plugin_loaded, estimate_messages_tokens, is_recoverable_provider_error,
+    merge_reasoning_events, resolve_backend_route_from_config, truncate_chars,
+    update_task_live_progress, BackendStepMeta, ResolvedBackendRoute, StepUsageTelemetry,
 };
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
@@ -657,14 +658,26 @@ async fn invoke_backend_step(
     }
     let use_echo = rt.config.provider_mode == ProviderMode::FakeEcho
         || !req.scripted_steps.is_empty();
-    let provider_chain = if !use_echo {
-        resolve_http_provider_chain_from_config(rt, req.project_id.as_deref(), &req.role)
+    let (agy_target, provider_chain) = if !use_echo {
+        match resolve_backend_route_from_config(rt, req.project_id.as_deref(), &req.role) {
+            ResolvedBackendRoute::Agy(agy) => (Some(agy), Vec::new()),
+            ResolvedBackendRoute::HttpChain(chain) => (None, chain),
+        }
     } else {
-        Vec::new()
+        (None, Vec::new())
     };
 
-    // Never fall back to `plugin-pi`/`plugin-agy` when the role/project resolves to HTTP providers.
-    let routed_pid = if !provider_chain.is_empty() {
+    // Route `kind == "agy"` directly to `plugin-agy`; never fall back to HTTP or fake.
+    let routed_pid = if agy_target.is_some() {
+        if !ensure_sidecar_plugin_loaded(rt, "plugin-agy").await {
+            return Err(TurnExecError {
+                code: "PLUGIN_AGY_UNAVAILABLE",
+                plugin_id: Some("plugin-agy".to_string()),
+                message: "plugin-agy is not active for configured AGY provider".to_string(),
+            });
+        }
+        Some("plugin-agy".to_string())
+    } else if !provider_chain.is_empty() {
         if !rt.plugins.has_active_sidecar("plugin-http-llm").await {
             if !rt.ensure_http_llm_loaded().await {
                 return Err(TurnExecError {
@@ -748,6 +761,17 @@ async fn invoke_backend_step(
                     }
                 }
                 rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000));
+            } else if let Some(ref agy) = agy_target {
+                step_meta.provider_id = Some(agy.provider_id.clone());
+                step_meta.model = Some(agy.model.clone());
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("provider".to_string(), json!(agy.provider_id));
+                    obj.insert("model".to_string(), json!(agy.model));
+                    if let Some(ref ws) = req.workspace_root {
+                        obj.insert("cwd".to_string(), json!(ws.display().to_string()));
+                    }
+                }
+                rpc_timeout = Duration::from_secs(180);
             } else if pid == "plugin-http-llm" && use_echo {
                 step_meta.provider_id = Some("echo".to_string());
                 if let Some(obj) = params.as_object_mut() {
@@ -896,103 +920,4 @@ async fn invoke_backend_step(
         plugin_id: Some(pinned.bundle.reasoning_dag.default_backend_plugin.clone()),
         message: "no ExecutionBackend plugin loaded".to_string(),
     })
-}
-
-fn is_recoverable_provider_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("sse read failed")
-        || lower.contains("sse error")
-        || lower.contains("empty sse stream")
-        || lower.contains("timeout")
-        || lower.contains("timed out")
-        || lower.contains("error sending request")
-        || lower.contains("connection refused")
-        || lower.contains("connection reset")
-        || lower.contains("broken pipe")
-        || lower.contains("eof")
-        || lower.contains("http 429")
-        || lower.contains("http 500")
-        || lower.contains("http 502")
-        || lower.contains("http 503")
-        || lower.contains("http 504")
-        || lower.contains("plugin_unavailable")
-}
-
-fn deliver_assistant_chat_message(
-    rt: &MiniRuntime,
-    scope: &EventScope,
-    agent_key: &str,
-    session_id: &str,
-    task_id: &str,
-    content: &str,
-) {
-    if let Err(err) = rt
-        .store
-        .append_chat_message_envelope(agent_key, session_id, "assistant", content, Some(task_id))
-    {
-        log_warn("append final assistant chat message", err);
-    }
-    if let Err(err) = rt.sse.publish(
-        "chat.message",
-        scope.clone(),
-        &json!({
-            "agentKey": agent_key,
-            "sessionId": session_id,
-            "taskId": task_id,
-            "role": "assistant",
-            "content": content,
-        }),
-    ) {
-        log_warn("publish chat.message", err);
-    }
-}
-
-/// Deduplicate backend reasoning text and legacy `reasoning.delta` SSE emissions:
-/// only fold `events` deltas when `initial_reasoning` is empty, and only emit legacy
-/// SSE frames when `!streamed_live`.
-fn merge_reasoning_events(
-    mut reasoning_acc: String,
-    events: Option<&[Value]>,
-    streamed_live: bool,
-) -> (String, Vec<Value>) {
-    let should_accumulate = reasoning_acc.is_empty();
-    let mut legacy_deltas = Vec::new();
-    if let Some(list) = events {
-        for ev in list {
-            let ev_type = ev.get("type").and_then(Value::as_str);
-            if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
-                if should_accumulate {
-                    if let Some(d) = ev.get("delta").and_then(Value::as_str) {
-                        reasoning_acc.push_str(d);
-                    }
-                }
-                if !streamed_live {
-                    legacy_deltas.push(ev["delta"].clone());
-                }
-            }
-        }
-    }
-    (reasoning_acc, legacy_deltas)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn merge_reasoning_events_avoids_doubling_and_skips_legacy_sse_when_streamed() {
-        let events = vec![
-            json!({ "type": "reasoning.delta", "delta": "think-" }),
-            json!({ "type": "reasoning_delta", "delta": "step" }),
-        ];
-        // Populated initial reasoning must NOT be doubled by events.
-        let (acc, sse) = merge_reasoning_events("think-step".to_string(), Some(&events), false);
-        assert_eq!(acc, "think-step");
-        assert_eq!(sse.len(), 2);
-
-        // When streamed live, legacy SSE deltas are suppressed.
-        let (acc_live, sse_live) = merge_reasoning_events(String::new(), Some(&events), true);
-        assert_eq!(acc_live, "think-step");
-        assert!(sse_live.is_empty());
-    }
 }

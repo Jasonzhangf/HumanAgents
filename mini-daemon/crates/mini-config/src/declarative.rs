@@ -29,7 +29,7 @@ impl Default for ReasoningDagConfig {
             graph_id: "推理回合执行图".to_string(),
             graph_version: "1.0.0".to_string(),
             default_backend_plugin: "plugin-http-llm".to_string(),
-            fallback_backend_plugins: vec!["plugin-pi".to_string(), "plugin-agy".to_string()],
+            fallback_backend_plugins: vec!["plugin-agy".to_string()],
             compact_threshold_percent: 80,
             max_output_tokens: 8_192,
             extra: BTreeMap::new(),
