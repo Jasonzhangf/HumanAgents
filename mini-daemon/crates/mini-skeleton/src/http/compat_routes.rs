@@ -13,8 +13,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-async fn forward_task_op(
+async fn forward_resource_op(
     rt: Arc<MiniRuntime>,
+    resource: &'static str,
     id: String,
     op_name: &'static str,
     body: Option<Value>,
@@ -25,25 +26,7 @@ async fn forward_task_op(
     }
     op_query::handle_op(
         State(rt),
-        AxumPath(("task".to_string(), id)),
-        Json(payload),
-    )
-    .await
-}
-
-async fn forward_bug_op(
-    rt: Arc<MiniRuntime>,
-    id: String,
-    op_name: &'static str,
-    body: Option<Value>,
-) -> (StatusCode, Json<Value>) {
-    let mut payload = body.unwrap_or_else(|| json!({}));
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("op".to_string(), json!(op_name));
-    }
-    op_query::handle_op(
-        State(rt),
-        AxumPath(("bug".to_string(), id)),
+        AxumPath((resource.to_string(), id)),
         Json(payload),
     )
     .await
@@ -54,7 +37,7 @@ pub async fn task_close(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_task_op(rt, id, "task.close", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "task", id, "task.close", body.map(|Json(v)| v)).await
 }
 
 pub async fn task_reopen(
@@ -62,7 +45,7 @@ pub async fn task_reopen(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_task_op(rt, id, "task.reopen", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "task", id, "task.reopen", body.map(|Json(v)| v)).await
 }
 
 pub async fn task_resume(
@@ -70,7 +53,7 @@ pub async fn task_resume(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_task_op(rt, id, "task.resume", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "task", id, "task.resume", body.map(|Json(v)| v)).await
 }
 
 pub async fn task_stop(
@@ -78,7 +61,7 @@ pub async fn task_stop(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_task_op(rt, id, "task.stop", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "task", id, "task.stop", body.map(|Json(v)| v)).await
 }
 
 pub async fn task_audit_post(
@@ -86,7 +69,7 @@ pub async fn task_audit_post(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_task_op(rt, id, "task.audit", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "task", id, "task.audit", body.map(|Json(v)| v)).await
 }
 
 pub async fn task_approval_post(
@@ -94,56 +77,52 @@ pub async fn task_approval_post(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_task_op(rt, id, "task.approve", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "task", id, "task.approve", body.map(|Json(v)| v)).await
 }
 
-fn find_task_opt(rt: &MiniRuntime, id: &str) -> Option<TaskSnapshot> {
-    rt.store.snapshot().tasks.get(id).cloned()
+fn task_json_projection(
+    rt: &MiniRuntime,
+    id: &str,
+    build: impl FnOnce(TaskSnapshot) -> Value,
+) -> (StatusCode, Json<Value>) {
+    let Some(task) = rt.store.snapshot().tasks.get(id).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "TASK_NOT_FOUND", "taskId": id })),
+        );
+    };
+    (StatusCode::OK, Json(build(task)))
 }
 
 pub async fn task_audit_get(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(id): AxumPath<String>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(task) = find_task_opt(&rt, &id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "TASK_NOT_FOUND", "taskId": id })),
-        );
-    };
-    (
-        StatusCode::OK,
-        Json(json!({
+    task_json_projection(&rt, &id, |task| {
+        json!({
             "ok": true,
             "taskId": task.task_id,
             "status": task.status,
             "stage": task.stage,
             "reviewReceipts": task.review_receipts,
             "audit": task.extra.get("audit").cloned().unwrap_or(Value::Null),
-        })),
-    )
+        })
+    })
 }
 
 pub async fn task_approval_audit_get(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(id): AxumPath<String>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(task) = find_task_opt(&rt, &id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "TASK_NOT_FOUND", "taskId": id })),
-        );
-    };
-    (
-        StatusCode::OK,
-        Json(json!({
+    task_json_projection(&rt, &id, |task| {
+        json!({
             "ok": true,
             "taskId": task.task_id,
             "pendingApproval": task.pending_approval,
             "pendingAsk": task.pending_ask,
             "approvalAudit": task.extra.get("approvalAudit").cloned().unwrap_or_else(|| json!([])),
-        })),
-    )
+        })
+    })
 }
 
 pub async fn bug_reopen(
@@ -151,7 +130,7 @@ pub async fn bug_reopen(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_bug_op(rt, id, "bug.reopen", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "bug", id, "bug.reopen", body.map(|Json(v)| v)).await
 }
 
 pub async fn bug_update(
@@ -159,7 +138,7 @@ pub async fn bug_update(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<Value>>,
 ) -> (StatusCode, Json<Value>) {
-    forward_bug_op(rt, id, "bug.update", body.map(|Json(v)| v)).await
+    forward_resource_op(rt, "bug", id, "bug.update", body.map(|Json(v)| v)).await
 }
 
 pub async fn approval_matrix(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
