@@ -342,6 +342,7 @@ pub(crate) fn parse_session_summary_list(arr: &[Value]) -> Vec<ChatSessionSummar
             serde_json::from_value::<ChatSessionSummaryWire>(s.clone())
                 .ok()
                 .and_then(ChatSessionSummaryWire::into_summary)
+                .filter(|sum| !sum.session_id.trim().starts_with("task-"))
         })
         .collect()
 }
@@ -2298,9 +2299,14 @@ mod tests {
 
     #[test]
     fn parses_sessions_providers_and_agents_with_camel_and_snake_keys() {
-        let sessions = parse_session_summary_list(&[json!({
-            "session_id": "main", "sessionTitle": "  Main  ", "updated_at": " 2026-12-29T00:00:00Z "
-        })]);
+        let sessions = parse_session_summary_list(&[
+            json!({
+                "session_id": "main", "sessionTitle": "  Main  ", "updated_at": " 2026-12-29T00:00:00Z "
+            }),
+            json!({
+                "session_id": "task-f2a4936b2f194a1eb17d41f6b276fa55", "sessionTitle": "leaked task"
+            }),
+        ]);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].title, "Main");
         assert!(sessions[0].is_main);

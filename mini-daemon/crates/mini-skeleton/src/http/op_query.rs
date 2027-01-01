@@ -581,7 +581,13 @@ pub async fn handle_query(
             return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": items })));
         }
         ("task" | "tasks", "all" | "list") => {
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": snap.tasks.values().collect::<Vec<_>>() })));
+            let items: Vec<Value> = snap
+                .tasks
+                .values()
+                .filter(|t| !crate::projection::is_phantom_uncreated_task(t))
+                .map(crate::projection::project_task_for_ui_merged)
+                .collect();
+            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": items })));
         }
         ("bug" | "bugs", "all" | "list") => {
             return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": snap.bugs.values().collect::<Vec<_>>() })));

@@ -525,6 +525,7 @@ pub fn role_includes_persona_profile(role_id: &str) -> bool {
 /// `turn_settlement` and `context_assembly`).
 pub const TURN_END_TERMINAL_STATUSES: &[&str] = &[
     "completed",
+    "completion",
     "succeeded",
     "done",
     "ok",

@@ -177,8 +177,9 @@ pub async fn run_multi_turn_agent_with_permits(
     let system_prefix = assembled.system.full_text.clone();
     let prompt_cache_key = assembled.prompt_cache_key.clone();
     let mut messages = assembled.messages;
+    let canonical_session_id = crate::projection::canonical_chat_session_id(Some(&req.session_id));
     if req.record_user_chat {
-        if let Err(err) = rt.store.append_chat_message_envelope(&req.agent_key, &req.session_id, "user", &req.message, Some(&req.task_id)) {
+        if let Err(err) = rt.store.append_chat_message_envelope(&req.agent_key, &canonical_session_id, "user", &req.message, Some(&req.task_id)) {
             log_warn("append user chat message", err);
         }
     }
