@@ -888,6 +888,10 @@ dependencies = [
 name = "plugin-cua"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
+ "base64 0.22.1",
+ "core-foundation-sys",
+ "libc",
  "mini-config",
  "plugin-common",
  "serde",
@@ -936,11 +940,17 @@ dependencies = [
 name = "plugin-qqbot"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
  "mini-config",
  "plugin-common",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

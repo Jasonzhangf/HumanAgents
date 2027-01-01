@@ -407,12 +407,35 @@ pub struct ClusterStatusRecord {
     pub lease_epoch: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_ceo_node_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deserialize_peers_vec_or_map")]
     pub peers: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+fn deserialize_peers_vec_or_map<'de, D>(deserializer: D) -> Result<Vec<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    match val {
+        Value::Array(arr) => Ok(arr),
+        Value::Object(map) => Ok(map
+            .into_iter()
+            .map(|(k, mut v)| {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.entry("nodeId".to_string()).or_insert_with(|| Value::String(k));
+                }
+                v
+            })
+            .collect()),
+        Value::Null => Ok(Vec::new()),
+        other => Err(serde::de::Error::custom(format!(
+            "expected peers array or map, got {other}"
+        ))),
+    }
 }
 
 /// Machine vault secret entry persisted in `~/.humanagent/security/machine-vault.json`.
@@ -636,4 +659,24 @@ pub struct McpEventSubscription {
     pub poll_interval_ms: Option<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cluster_status_record_accepts_legacy_peers_map_and_array() {
+        let map_json = r#"{"localNodeId":"mac-studio","role":"active_ceo","leaseEpoch":1,"syncVersion":9,"peers":{"coder2":{"endpointUrl":"http://100.77.236.86:10086"},"hk-vps":{"nodeId":"hk-vps","endpointUrl":"http://100.96.89.87:10086"}}}"#;
+        let rec: ClusterStatusRecord = serde_json::from_str(map_json).expect("map parse");
+        assert_eq!(rec.local_node_id, "mac-studio");
+        assert_eq!(rec.peers.len(), 2);
+        assert!(rec.peers.iter().any(|p| p["nodeId"] == "coder2"));
+        assert!(rec.peers.iter().any(|p| p["nodeId"] == "hk-vps"));
+
+        let arr_json = r#"{"localNodeId":"mac-studio","role":"active_ceo","peers":[{"nodeId":"n1"}]}"#;
+        let rec2: ClusterStatusRecord = serde_json::from_str(arr_json).expect("arr parse");
+        assert_eq!(rec2.peers.len(), 1);
+        assert_eq!(rec2.peers[0]["nodeId"], "n1");
+    }
 }
