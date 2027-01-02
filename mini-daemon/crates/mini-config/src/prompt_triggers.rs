@@ -114,7 +114,7 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         ontology_object: "Review",
         applies_to_roles: &["reviewer"],
         when: "Verifying a multi-file delivery",
-        action: "Stay read-only, check Architecture / Charter & Gates / Completeness / Evidence in 1 pass, and end with `[done] PASS` or `REWORK_REQUIRED`.",
+        action: "Stay read-only, check Architecture / Charter & Gates / Completeness / Evidence in 1 pass, actively hunt and report every redundant flow, unnecessary validation, dead/ceremony wrapper, and duplicated/junk code site with `file:line`, reject with `REWORK_REQUIRED` until physically removed, and end with `[done] PASS` or `REWORK_REQUIRED`.",
     },
     PromptOntologyTriggerRow {
         trigger_id: "memory_l1_read_on_demand",
@@ -129,6 +129,13 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         applies_to_roles: &["ceo", "explicit", "tech_master"],
         when: "Learning a durable user preference, correction, or verified cross-turn decision",
         action: "Persist immediately via `ledger.op(op=\"memory.upsert\", ...)` with concise L1 summary, `#tags`, and L2 detail because non-interactive tasks/chats expire after 7 days.",
+    },
+    PromptOntologyTriggerRow {
+        trigger_id: "board_mention_collab",
+        ontology_object: "Board",
+        applies_to_roles: &["ceo", "explicit", "implicit", "worker", "reviewer", "tech_master"],
+        when: "Dispatching, handing off, replying, flagging a blocker, or returning a review verdict",
+        action: "Post on the Scoped Board tagging `@<target>` via `ledger.op(op=\"board.post\", kind=\"assign\"|\"handoff\"|\"progress\"|\"question\"|\"blocker\"|\"review_ok\", body=\"@<target> ...\")` (and inspect mentions via `ledger.op(op=\"board.list\")`).",
     },
 ];
 

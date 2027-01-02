@@ -674,5 +674,31 @@ mod tests {
                 "role `{mem_role}` missing L1-L2 tiered memory guidance"
             );
         }
+        let reviewer = compile_role_prompt("reviewer").expect("compile reviewer role");
+        assert!(
+            reviewer.contains("Junk Code, Redundant Flows & Unnecessary Validations"),
+            "reviewer prompt missing mandatory primary audit focus"
+        );
+        assert!(
+            reviewer.contains("STRICTLY FORBIDDEN from silently passing redundant flows"),
+            "reviewer prompt missing explicit anti-silent-pass prohibition"
+        );
+        assert!(
+            reviewer.contains("REWORK_REQUIRED")
+                && reviewer.contains("file:line")
+                && reviewer.contains("dead/ceremony wrapper"),
+            "reviewer prompt missing mandatory REWORK_REQUIRED/file:line/dead-wrapper enforcement"
+        );
+        for board_role in ["ceo", "explicit", "implicit", "worker", "reviewer", "tech_master"] {
+            let compiled = compile_role_prompt(board_role).expect("compile board-aware role");
+            assert!(
+                compiled.contains("[Board]"),
+                "role `{board_role}` missing [Board] Ontology trigger"
+            );
+            assert!(
+                compiled.contains("board.post"),
+                "role `{board_role}` missing board.post guidance"
+            );
+        }
     }
 }
