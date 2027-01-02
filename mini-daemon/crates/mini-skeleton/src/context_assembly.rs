@@ -24,8 +24,8 @@ pub const HISTORY_TITLE_CHARS: usize = 50;
 pub const DEFAULT_RETAIN_WATERMARK_PERCENT: usize = 45;
 pub const FOLD_EVENT: &str = "turn.compacted";
 
-const MAX_MEMORY_REF_CHARS: usize = 3_000;
-const MAX_PERSONA_REF_CHARS: usize = 2_000;
+pub(crate) const MAX_MEMORY_REF_CHARS: usize = 8_000;
+pub(crate) const MAX_PERSONA_REF_CHARS: usize = 4_000;
 
 /// Cached warm multi-turn conversation prefix retained across non-terminal turns
 /// below the 45% context watermark (matching legacy `finalize.rs`).
@@ -178,7 +178,7 @@ pub fn build_checkpoints_reference_message(
     }
 }
 
-fn load_checkpoints_for_context(rt: &MiniRuntime, task_id: &str, entries: &[JournalEntry]) -> Vec<CheckpointData> {
+pub(crate) fn load_checkpoints_for_context(rt: &MiniRuntime, task_id: &str, entries: &[JournalEntry]) -> Vec<CheckpointData> {
     if let Ok(list) = rt.store.list_checkpoints(task_id) {
         if !list.is_empty() {
             return list;
@@ -225,7 +225,7 @@ fn load_checkpoints_for_context(rt: &MiniRuntime, task_id: &str, entries: &[Jour
         .collect()
 }
 
-fn build_persona_and_user_reference_message(data_root: &Path, role: &str) -> Option<String> {
+pub(crate) fn build_persona_and_user_reference_message(data_root: &Path, role: &str) -> Option<String> {
     if !mini_config::role_includes_persona_profile(role) {
         return None;
     }
@@ -472,10 +472,32 @@ pub fn assemble_or_resume_turn_context(
         .rposition(|e| e.kind == "checkpoint")
         .map(|i| i + 1)
         .unwrap_or(0);
-    let mut user_parts = vec![req.message.clone()];
+    let mut user_parts = Vec::with_capacity(4);
     if let Some(ref dyn_agents) = system.dynamic_project_agents_tail {
         user_parts.push(dyn_agents.clone());
     }
+    if req.scripted_steps.is_empty() && crate::interactive_context::is_interactive_role(&req.role) {
+        if let Some(conv) = crate::interactive_context::build_recent_session_conversation_message(
+            rt,
+            &req.agent_key,
+            &req.session_id,
+            &req.message,
+            crate::interactive_context::MAX_RECENT_CONVERSATION_MSGS,
+            crate::interactive_context::MAX_RECENT_CONVERSATION_CHARS,
+        ) {
+            user_parts.push(conv);
+        }
+        if let Some(pstate) = crate::interactive_context::build_project_live_state_message(
+            rt,
+            &req.role,
+            req.project_id.as_deref(),
+            &req.task_id,
+            crate::interactive_context::MAX_PROJECT_LIVE_STATE_CHARS,
+        ) {
+            user_parts.push(pstate);
+        }
+    }
+    user_parts.push(req.message.clone());
     if !req.record_user_chat && req.scripted_steps.is_empty() {
         let tail_lines = format_journal_delta_lines(&entries[post_cp_start..]);
         if !tail_lines.is_empty() {

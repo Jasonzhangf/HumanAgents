@@ -15,6 +15,7 @@ pub mod dag_executor;
 pub mod declarative_host;
 pub mod host_ops;
 pub mod http;
+pub(crate) mod interactive_context;
 pub(crate) mod memory_ops;
 pub mod pause_control;
 pub mod plugin_host;

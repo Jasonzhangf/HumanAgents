@@ -7,4 +7,4 @@
 - Before returning `turn.end(status="completed", summary="...")`:
   - Commit/merge/ship as requested and clean up every writer worktree, temp dir, background process, and browser session you created.
   - State what changed, exact verify commands/results, and any remaining risks or open items.
-- Yield with `turn.end(status="handed_off", summary="...")` whenever live child tasks or timers are still running.
+- Yield with `turn.end(status="handed_off", summary="...")` whenever live child tasks or timers are still running. On `[Downstream Watchdog Snapshot]` wakes, inspect child deltas: keep waiting on active builds/tests, immediately review/close `ready_for_review` children, and steer or stop+respawn stalled/drifting workers dynamically.

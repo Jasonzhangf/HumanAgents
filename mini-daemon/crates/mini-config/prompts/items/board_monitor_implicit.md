@@ -8,3 +8,4 @@
   - Child stopped or failed -> inspect the error, steer once via `swarm.send(taskId="...", message="...", steer=true)`, or replace with a fresh `swarm.spawn(...)`.
   - Waiting on nothing -> dispatch the next unblocked task right away.
 - Do not send repeated alerts when nothing changed; keep reminders concise and cite the exact task ID and reason.
+- When woken by `[Downstream Watchdog Snapshot]`, compare every child's real delta since last check: keep waiting if actively building/testing; immediately review and close `ready_for_review` children so parent and child never deadlock; steer stalled/looping/drifting workers once via `swarm.send(steer=true)`, and if still stuck, `swarm.stop`, clean up resources, and respawn a focused named worker or adjust the plan.
