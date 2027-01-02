@@ -107,6 +107,112 @@ impl MiniRuntime {
         Ok(updated)
     }
 
+    /// Clamp a goal/session title to concise single-line text of at most 50 Unicode characters.
+    pub(crate) fn clamp_goal_title_50(raw_title: &str) -> String {
+        raw_title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(50)
+            .collect()
+    }
+
+    /// Atomically update a task's goal/title (WAL-before-memory) and rename the owning
+    /// interactive chat session in `chat-sessions.json` (`<= 50` chars), emitting
+    /// `task.updated` and `session.updated` SSE frames.
+    pub(crate) fn apply_task_goal_and_session_title(
+        &self,
+        task_id: &str,
+        agent_key: &str,
+        session_id: &str,
+        goal: &str,
+        raw_title: &str,
+        update_session_title: bool,
+    ) -> Result<TaskSnapshot, String> {
+        let existing = self
+            .ensure_task_loaded(task_id)?
+            .ok_or_else(|| format!("task not found: {task_id}"))?;
+        let clean_title = Self::clamp_goal_title_50(raw_title);
+        if clean_title.is_empty() {
+            return Err("UPDATE_GOAL_EMPTY_TITLE".to_string());
+        }
+        let clean_goal = goal.trim().to_string();
+        let effective_agent = if agent_key.trim().is_empty() {
+            existing.current_owner.as_str()
+        } else {
+            agent_key.trim()
+        };
+        let effective_sid = crate::projection::canonical_chat_session_id(
+            (!session_id.trim().is_empty())
+                .then_some(session_id.trim())
+                .or_else(|| existing.extra.get("sessionId").and_then(Value::as_str)),
+        );
+        let stamp = now_rfc3339();
+        let mut journal_data = BTreeMap::from([
+            ("title".to_string(), json!(clean_title)),
+            ("agentKey".to_string(), json!(effective_agent)),
+            ("sessionId".to_string(), json!(effective_sid)),
+            ("isNewRequirement".to_string(), json!(true)),
+        ]);
+        if !clean_goal.is_empty() {
+            journal_data.insert("goal".to_string(), json!(clean_goal));
+        }
+        self.store
+            .append_journal_entry(task_id, "task.goal_updated", journal_data)
+            .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:task.goal_updated:{e}"))?;
+        let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
+            t.title = clean_title.clone();
+            if !clean_goal.is_empty() {
+                t.directive = clean_goal.clone();
+                t.extra
+                    .insert("currentGoal".to_string(), json!(clean_goal));
+            }
+            t.updated_at = stamp.clone();
+        })?;
+        self.publish_task_updated_inline(&updated);
+        let should_rename_session =
+            update_session_title && !effective_sid.is_empty() && !effective_sid.starts_with("task-");
+        if should_rename_session {
+            let project_id = updated.project_id.as_deref().unwrap_or("global");
+            let role = effective_agent
+                .rsplit(':')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("explicit");
+            match self.store.upsert_chat_session_title_locked(
+                effective_agent,
+                &effective_sid,
+                project_id,
+                role,
+                &clean_title,
+                &stamp,
+            ) {
+                Ok(rec) => {
+                    if let Err(err) = self.sse.publish(
+                        "session.updated",
+                        EventScope::from_project_agent(
+                            updated.project_id.as_deref(),
+                            Some(effective_agent),
+                        ),
+                        &json!({
+                            "agentKey": effective_agent,
+                            "sessionId": rec.session_id,
+                            "title": rec.title,
+                            "taskId": task_id,
+                        }),
+                    ) {
+                        log_warn("publish session.updated sse", err);
+                    }
+                }
+                Err(err) => {
+                    log_warn("upsert chat session title", err);
+                }
+            }
+        }
+        Ok(updated)
+    }
+
     /// Single shared task op handler used by both `POST /api/op/task/{id}` and `ToolRuntimeHooks::task_op`.
     pub(crate) fn apply_task_op(
         &self,
@@ -142,6 +248,41 @@ impl MiniRuntime {
         .ok()
         .flatten()
         .map(|r| r.class);
+        if sub_op_class == Some(crate::g15_tables::TaskSubOpClass::UpdateGoal) {
+            let goal = args
+                .get("goal")
+                .or_else(|| args.get("directive"))
+                .or_else(|| args.get("summary"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(goal);
+            let agent_key = args
+                .get("agentKey")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| existing.extra.get("agentKey").and_then(Value::as_str))
+                .unwrap_or(&existing.current_owner);
+            let session_id = args
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let update_session_title = args
+                .get("updateSessionTitle")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return self.apply_task_goal_and_session_title(
+                task_id,
+                agent_key,
+                session_id,
+                goal,
+                title,
+                update_session_title,
+            );
+        }
         if sub_op_class == Some(crate::g15_tables::TaskSubOpClass::HumanApproval) {
             let decision = args
                 .get("decision")
@@ -468,11 +609,11 @@ impl MiniRuntime {
         } else {
             false
         };
-        let entry = self.append_task_journal(
-            target_task_id,
-            "task.steered",
-            BTreeMap::from([("message".to_string(), json!(message))]),
-        )?;
+        let mut steer_data = BTreeMap::from([("message".to_string(), json!(message))]);
+        if sender_agent_key.is_some_and(|k| k.eq_ignore_ascii_case("human")) {
+            steer_data.insert("isHumanOrigin".to_string(), json!(true));
+        }
+        let entry = self.append_task_journal(target_task_id, "task.steered", steer_data)?;
         let mut woke = false;
         let is_active = self.scheduler.is_active(target_task_id);
         let is_archived = crate::projection::is_task_archived(&existing);

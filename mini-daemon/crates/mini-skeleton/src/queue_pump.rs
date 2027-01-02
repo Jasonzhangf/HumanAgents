@@ -22,6 +22,7 @@ const RECONCILE_TICK_SECS: u64 = 2;
 const STALLED_RECONCILE_EVERY_TICKS: u64 = 5;
 pub(crate) const ZOMBIE_RUNNING_STALE_SECS: i64 = 10;
 pub(crate) const IDLE_WAITING_STALE_SECS: i64 = 60;
+pub(crate) const HANDED_OFF_POLL_SECS: i64 = 600;
 pub(crate) const RECOVERABLE_BLOCKED_STALE_SECS: i64 = 30;
 pub(crate) const MAX_AUTO_RECOVERY_WAVES: u64 = 3;
 

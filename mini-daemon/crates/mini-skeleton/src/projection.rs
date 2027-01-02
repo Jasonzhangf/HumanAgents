@@ -81,10 +81,31 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             task.pending_ask = None;
             task.pending_approval = None;
             task.extra.remove("pausedFreeze");
+            task.extra.remove("waitingReason");
+            task.extra.remove("waitDetail");
+            task.extra.remove("lastWatchdogWakeReason");
         }
         Some(crate::g15_tables::LegacyJournalKind::Waiting) => {
             mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::YieldWait);
             task.stage = TaskStage::WaitingUser;
+            if let Some(reason) = d
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                task.extra
+                    .insert("waitingReason".to_string(), Value::String(reason.to_string()));
+            }
+            if let Some(detail) = d
+                .get("waitDetail")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                task.extra
+                    .insert("waitDetail".to_string(), Value::String(detail.to_string()));
+            }
             if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
                 task.pending_ask = Some(pa);
             }
@@ -150,6 +171,9 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             task.stage = TaskStage::Closed;
             task.pending_ask = None;
             task.pending_approval = None;
+            task.extra.remove("waitingReason");
+            task.extra.remove("waitDetail");
+            task.extra.remove("lastWatchdogWakeReason");
         }
         Some(crate::g15_tables::LegacyJournalKind::Stopped) => {
             task.pending_ask = None;
@@ -169,6 +193,22 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             task.pending_ask = None;
             task.pending_approval = None;
             task.extra.remove("pausedFreeze");
+            task.extra.remove("waitingReason");
+            task.extra.remove("waitDetail");
+            task.extra.remove("lastWatchdogWakeReason");
+        }
+        Some(crate::g15_tables::LegacyJournalKind::GoalUpdated) => {
+            copy_str(d, "title", &mut task.title);
+            copy_str(d, "goal", &mut task.directive);
+            if let Some(g) = d
+                .get("goal")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                task.extra
+                    .insert("currentGoal".to_string(), Value::String(g.to_string()));
+            }
         }
         Some(crate::g15_tables::LegacyJournalKind::Steered) => {
             if task.directive.trim().is_empty() && !task.current_owner.trim().is_empty() {

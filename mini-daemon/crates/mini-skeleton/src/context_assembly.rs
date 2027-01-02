@@ -370,6 +370,64 @@ pub(crate) fn push_steer_note(data_root: &Path, messages: &mut Vec<ModelMessage>
     messages.push(user_msg(attach_inline_skills_if_mentioned(data_root, note)));
 }
 
+/// Build a deterministic tail-only goal triage slot appended after new human input
+/// (never mutating BP1–BP4 system prefixes) so interactive agents judge whether to
+/// update the task goal and rename the current chat session (`<= 50` chars).
+pub fn format_user_input_goal_triage_slot(
+    session_id: &str,
+    current_title: &str,
+    current_goal: &str,
+) -> String {
+    let title_preview = truncate_chars(current_title.trim(), 50);
+    let goal_preview = truncate_chars(current_goal.trim(), 160);
+    format!(
+        "[User Input Goal Triage Slot]\nsessionId: {session_id}\ncurrentTitle: {title_preview}\ncurrentGoal: {goal_preview}\nBefore executing: decide whether this new user input introduces a new requirement or changes the current task goal.\n- If NO: proceed directly.\n- If YES: update the task goal AND rename the current chat session by calling `task.op(op=\"update_goal\", goal=\"<new task goal>\", title=\"<concise title <= 50 chars>\")` (or emit `<goal_update title=\"<concise title <= 50 chars>\"><new task goal></goal_update>` in your first step)."
+    )
+}
+
+fn current_task_goal_preview(rt: &MiniRuntime, task_id: &str) -> (String, String) {
+    let snap = rt.store.snapshot();
+    if let Some(t) = snap.tasks.get(task_id) {
+        let g = t
+            .extra
+            .get("currentGoal")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&t.directive);
+        return (t.title.clone(), g.to_string());
+    }
+    (String::new(), String::new())
+}
+
+fn build_goal_triage_tail_for_task(
+    rt: &MiniRuntime,
+    req: &MultiTurnRequest,
+    delta_entries: &[JournalEntry],
+    is_cold_initial: bool,
+) -> Option<String> {
+    if !req.scripted_steps.is_empty() || !crate::interactive_context::is_interactive_role(&req.role)
+    {
+        return None;
+    }
+    let has_human_delta = delta_entries
+        .iter()
+        .any(|e| e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true));
+    let needs_slot = if is_cold_initial {
+        !delta_entries.iter().any(|e| e.kind == "task.goal_updated") || has_human_delta
+    } else {
+        has_human_delta
+    };
+    if !needs_slot {
+        return None;
+    }
+    let (cur_title, cur_goal) = current_task_goal_preview(rt, &req.task_id);
+    Some(format_user_input_goal_triage_slot(
+        &req.session_id,
+        &cur_title,
+        &cur_goal,
+    ))
+}
+
 /// Assemble a cold BP1–BP4 layered message context OR continue a warm `LiveTurnContext`
 /// when `role`, `system_prefix`, and `checkpoint_count` still match.
 pub fn assemble_or_resume_turn_context(
@@ -441,6 +499,9 @@ pub fn assemble_or_resume_turn_context(
                         "[Wakeup] Continue from current verified state and advance the next concrete step."
                             .to_string(),
                     );
+                }
+                if let Some(slot) = build_goal_triage_tail_for_task(rt, req, delta_entries, false) {
+                    tail_parts.push(slot);
                 }
                 if !tail_parts.is_empty() {
                     let combined =
@@ -523,6 +584,9 @@ pub fn assemble_or_resume_turn_context(
         if !tail_lines.is_empty() {
             user_parts.push(format!("[Prior Progress Recap]\n{}", tail_lines.join("\n")));
         }
+    }
+    if let Some(slot) = build_goal_triage_tail_for_task(rt, req, &entries, true) {
+        user_parts.push(slot);
     }
     let final_user =
         attach_inline_skills_if_mentioned(rt.data_root(), &user_parts.join("\n\n"));

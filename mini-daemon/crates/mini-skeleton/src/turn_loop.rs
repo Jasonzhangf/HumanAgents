@@ -311,8 +311,33 @@ pub async fn run_multi_turn_agent_with_permits(
             }
             out = res => out,
         };
-        let (reply_text, reasoning_text, tool_calls, used_backend, streamed_live, step_meta) =
+        let (raw_reply_text, reasoning_text, mut tool_calls, used_backend, streamed_live, step_meta) =
             step_res?;
+        let known_xml_map = mini_config::build_known_tool_wire_map_from_manifest();
+        let xml_ext = mini_config::extract_xml_tool_calls_from_text(&raw_reply_text, &known_xml_map);
+        for upd in &xml_ext.goal_updates {
+            let eff_title = if upd.title.trim().is_empty() {
+                "Updated Goal"
+            } else {
+                upd.title.as_str()
+            };
+            if let Err(err) = rt.apply_task_goal_and_session_title(
+                &req.task_id,
+                &req.agent_key,
+                &req.session_id,
+                &upd.goal,
+                eff_title,
+                true,
+            ) {
+                log_warn("apply inline goal_update slot", err);
+            }
+        }
+        for raw_tc in xml_ext.tool_calls {
+            if let Ok(tc) = serde_json::from_value::<mini_config::ModelToolCall>(raw_tc) {
+                tool_calls.push(tc);
+            }
+        }
+        let reply_text = xml_ext.cleaned_text;
         // Reset transient retry/recovery state once a step succeeds.
         if let Some(mut cur) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
             let had_error_state = cur.retry_count > 0
@@ -384,12 +409,15 @@ pub async fn run_multi_turn_agent_with_permits(
                     log_warn("publish model.text textDelta", err);
                 }
             }
-            if let Err(err) = rt.sse.publish(
-                "assistant.delta",
-                scope.clone(),
-                &json!({ "taskId": req.task_id, "step": step, "delta": reply_text }),
-            ) {
-                log_warn("publish assistant.delta", err);
+            let safe_delta = mini_config::sanitize_user_visible_text(&reply_text);
+            if !safe_delta.is_empty() {
+                if let Err(err) = rt.sse.publish(
+                    "assistant.delta",
+                    scope.clone(),
+                    &json!({ "taskId": req.task_id, "step": step, "delta": safe_delta }),
+                ) {
+                    log_warn("publish assistant.delta", err);
+                }
             }
             final_reply = reply_text.clone();
         }

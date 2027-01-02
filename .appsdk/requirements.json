@@ -1646,9 +1646,63 @@
         "version": 1
       },
       "version": 61
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "1. 字段解析出了问题导致字段泄露 2. 另外一个项目做到一半没有继续 3. 用户新输入后预留槽位让模型判断是否新需求、更新任务目标与50字以内标题并命名当前会话",
+          "role": "user",
+          "source": "user requests 2027-01-02 (XML tag leak fix, FIClash handed_off watchdog fix, user input goal triage slot & session rename)"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-xml-tool-recovery-handoff-goal-slot-v1-20270102",
+        "requirement_id": "humanagent-xml-tool-recovery-handoff-goal-slot",
+        "text": "Recover and sanitize leaked XML pseudo-tool tags (<user__reply>, <turn__end>, <invoke>, <tool_call>, <goal_update>) across mini-config, plugin-http-llm SSE/non-stream, and mini-skeleton turn_loop/delivery; protect explicit handed_off waiting tasks from 60s idle wake and zero-action poll auto-close while waking idle waits with explicit notes; add tail-only [User Input Goal Triage Slot] (zero BP1-BP4 drift) and atomic task.op(update_goal) / <goal_update> updating task goal/title (<=50 chars) and chat-sessions.json title with session.updated SSE.\nappsdk-feature: {\"feature_id\":\"FEAT-xml-tool-recovery-handoff-goal-slot\",\"files\":[\"mini-daemon/crates/mini-config/src/lib.rs\",\"mini-daemon/crates/mini-config/src/xml_tool_codec.rs\",\"mini-daemon/crates/mini-config/prompts/items/role_explicit.md\",\"mini-daemon/crates/mini-config/prompts/items/user_relation_explicit_ceo.md\",\"mini-daemon/crates/mini-store/src/aux_ledgers.rs\",\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/projection.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_watchdog.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks_runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_schemas.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_settlement.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_telemetry.rs\",\"mini-daemon/plugins/plugin-http-llm/src/client.rs\",\"mini-daemon/plugins/plugin-http-llm/src/sse_parser.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "1. 字段解析出了问题导致字段泄露 2. 另外一个项目做到一半没有继续 3. 用户新输入后预留槽位让模型判断是否新需求、更新任务目标与50字以内标题并命名当前会话",
+          "role": "user",
+          "source": "user requests 2027-01-02 (XML tag leak fix, FIClash handed_off watchdog fix, user input goal triage slot & session rename)"
+        },
+        "requirement_id": "humanagent-xml-tool-recovery-handoff-goal-slot",
+        "status": "active",
+        "text": "Recover and sanitize leaked XML pseudo-tool tags (<user__reply>, <turn__end>, <invoke>, <tool_call>, <goal_update>) across mini-config, plugin-http-llm SSE/non-stream, and mini-skeleton turn_loop/delivery; protect explicit handed_off waiting tasks from 60s idle wake and zero-action poll auto-close while waking idle waits with explicit notes; add tail-only [User Input Goal Triage Slot] (zero BP1-BP4 drift) and atomic task.op(update_goal) / <goal_update> updating task goal/title (<=50 chars) and chat-sessions.json title with session.updated SSE.\nappsdk-feature: {\"feature_id\":\"FEAT-xml-tool-recovery-handoff-goal-slot\",\"files\":[\"mini-daemon/crates/mini-config/src/lib.rs\",\"mini-daemon/crates/mini-config/src/xml_tool_codec.rs\",\"mini-daemon/crates/mini-config/prompts/items/role_explicit.md\",\"mini-daemon/crates/mini-config/prompts/items/user_relation_explicit_ceo.md\",\"mini-daemon/crates/mini-store/src/aux_ledgers.rs\",\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/projection.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_watchdog.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks_runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_schemas.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_settlement.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_telemetry.rs\",\"mini-daemon/plugins/plugin-http-llm/src/client.rs\",\"mini-daemon/plugins/plugin-http-llm/src/sse_parser.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace\"}",
+        "version": 1
+      },
+      "version": 62
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "1. 字段解析出了问题导致字段泄露 2. 另外一个项目做到一半没有继续 3. 用户新输入后预留槽位让模型判断是否新需求、更新任务目标与50字以内标题并命名当前会话",
+          "role": "user",
+          "source": "user requests 2027-01-02 (match --lib --bins --tests acceptance_cmd convention)"
+        },
+        "base_version": 1,
+        "operation": "replace",
+        "project_id": "humanagent",
+        "request_id": "humanagent-xml-tool-recovery-handoff-goal-slot-v2-20270102",
+        "requirement_id": "humanagent-xml-tool-recovery-handoff-goal-slot",
+        "text": "Recover and sanitize leaked XML pseudo-tool tags (<user__reply>, <turn__end>, <invoke>, <tool_call>, <goal_update>) across mini-config, plugin-http-llm SSE/non-stream, and mini-skeleton turn_loop/delivery; protect explicit handed_off waiting tasks from 60s idle wake and zero-action poll auto-close while waking idle waits with explicit notes; add tail-only [User Input Goal Triage Slot] (zero BP1-BP4 drift) and atomic task.op(update_goal) / <goal_update> updating task goal/title (<=50 chars) and chat-sessions.json title with session.updated SSE.\nappsdk-feature: {\"feature_id\":\"FEAT-xml-tool-recovery-handoff-goal-slot\",\"files\":[\"mini-daemon/crates/mini-config/src/lib.rs\",\"mini-daemon/crates/mini-config/src/xml_tool_codec.rs\",\"mini-daemon/crates/mini-config/prompts/items/role_explicit.md\",\"mini-daemon/crates/mini-config/prompts/items/user_relation_explicit_ceo.md\",\"mini-daemon/crates/mini-store/src/aux_ledgers.rs\",\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/projection.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_watchdog.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks_runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_schemas.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_settlement.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_telemetry.rs\",\"mini-daemon/plugins/plugin-http-llm/src/client.rs\",\"mini-daemon/plugins/plugin-http-llm/src/sse_parser.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "1. 字段解析出了问题导致字段泄露 2. 另外一个项目做到一半没有继续 3. 用户新输入后预留槽位让模型判断是否新需求、更新任务目标与50字以内标题并命名当前会话",
+          "role": "user",
+          "source": "user requests 2027-01-02 (match --lib --bins --tests acceptance_cmd convention)"
+        },
+        "requirement_id": "humanagent-xml-tool-recovery-handoff-goal-slot",
+        "status": "active",
+        "text": "Recover and sanitize leaked XML pseudo-tool tags (<user__reply>, <turn__end>, <invoke>, <tool_call>, <goal_update>) across mini-config, plugin-http-llm SSE/non-stream, and mini-skeleton turn_loop/delivery; protect explicit handed_off waiting tasks from 60s idle wake and zero-action poll auto-close while waking idle waits with explicit notes; add tail-only [User Input Goal Triage Slot] (zero BP1-BP4 drift) and atomic task.op(update_goal) / <goal_update> updating task goal/title (<=50 chars) and chat-sessions.json title with session.updated SSE.\nappsdk-feature: {\"feature_id\":\"FEAT-xml-tool-recovery-handoff-goal-slot\",\"files\":[\"mini-daemon/crates/mini-config/src/lib.rs\",\"mini-daemon/crates/mini-config/src/xml_tool_codec.rs\",\"mini-daemon/crates/mini-config/prompts/items/role_explicit.md\",\"mini-daemon/crates/mini-config/prompts/items/user_relation_explicit_ceo.md\",\"mini-daemon/crates/mini-store/src/aux_ledgers.rs\",\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/projection.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_watchdog.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_hooks_runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/tool_schemas.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_settlement.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_telemetry.rs\",\"mini-daemon/plugins/plugin-http-llm/src/client.rs\",\"mini-daemon/plugins/plugin-http-llm/src/sse_parser.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests\"}",
+        "version": 2
+      },
+      "version": 63
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 61
+  "version": 63
 }

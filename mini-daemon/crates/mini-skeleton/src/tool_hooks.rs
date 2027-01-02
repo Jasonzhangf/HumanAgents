@@ -387,6 +387,8 @@ impl ToolRuntimeHooks for MiniRuntime {
         present: bool,
         title: Option<&str>,
     ) -> Result<Value, String> {
+        let clean_text = mini_config::sanitize_user_visible_text(text);
+        let text = clean_text.as_str();
         let session_id = crate::projection::canonical_chat_session_id(
             self.store
                 .snapshot()

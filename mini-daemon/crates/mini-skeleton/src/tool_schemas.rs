@@ -193,10 +193,13 @@ pub fn tool_parameters_schema(name: &str) -> Value {
         Some(T::TaskOp) => json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "description": "Task operation (status, enqueue, start, wait, review, complete, stop, fail, plan)." },
+                "op": { "type": "string", "description": "Task operation (status, enqueue, start, wait, review, complete, stop, fail, plan, update_goal)." },
                 "taskId": { "type": "string", "description": "Target task ID (defaults to current task)." },
                 "status": { "type": "string", "description": "Optional target status." },
-                "summary": { "type": "string", "description": "Optional status/closeout summary." }
+                "summary": { "type": "string", "description": "Optional status/closeout summary." },
+                "goal": { "type": "string", "description": "New task goal/directive when op is update_goal." },
+                "title": { "type": "string", "description": "Concise task and session title (<= 50 chars) when op is update_goal." },
+                "updateSessionTitle": { "type": "boolean", "description": "Defaults to true: also renames the current interactive chat session title." }
             },
             "required": ["op"]
         }),
