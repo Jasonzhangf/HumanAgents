@@ -7,6 +7,7 @@
 
 mod stdio_client;
 
+use appsdk_table_engine::find_rule;
 use mini_config::{PluginKind, PluginRiskTier};
 use plugin_common::{
     atomic_write_json_file, build_meta, http_post_json_plain, is_hermetic_mode, now_ms, opt_str,
@@ -111,6 +112,80 @@ fn ensure_server_enabled(id: &str, cfg: &Value) -> Result<(), RpcServiceError> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubMutationKind {
+    Delete,
+    Pause,
+    Resume,
+}
+
+// @table:protocols object=SubMutationEntry module=plugin_mcp dir=in
+const MCP_SUB_MUTATION_TABLE: &[(&str, SubMutationKind)] = &[
+    ("mcp.subscription_delete", SubMutationKind::Delete),
+    ("mcp.subscription_pause", SubMutationKind::Pause),
+    ("mcp.subscription_resume", SubMutationKind::Resume),
+];
+
+fn resolve_server_id<'a>(params: &'a Value, hermetic: bool) -> Result<&'a str, RpcServiceError> {
+    if let Some(id) = opt_str(params, "server").or_else(|| opt_str(params, "name")) {
+        return Ok(id);
+    }
+    if hermetic {
+        return Ok("loopback-demo");
+    }
+    Err(RpcServiceError::invalid_params("missing `server` or `name` parameter"))
+}
+
+fn check_http_mcp_status(url: &str, status: u16, body: &str) -> Result<Value, RpcServiceError> {
+    if status == 0 || status >= 400 {
+        return Err(RpcServiceError::internal(format!(
+            "MCP HTTP {url} returned status {status}: {body}"
+        )));
+    }
+    Ok(serde_json::from_str(body).unwrap_or_else(|_| json!({ "raw": body })))
+}
+
+fn apply_subscription_mutation(
+    data_root: &Path,
+    kind: SubMutationKind,
+    id: &str,
+) -> Result<Value, RpcServiceError> {
+    let path = mcp_subs_path(data_root);
+    let mut subs: Vec<Value> = read_json_file_or_default(&path)?;
+    match kind {
+        SubMutationKind::Delete => {
+            let before = subs.len();
+            subs.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
+            let removed = subs.len() < before;
+            if !removed {
+                return Err(RpcServiceError::new(
+                    -32004,
+                    format!("MCP subscription not found: {id}"),
+                ));
+            }
+            atomic_write_json_file(&path, &subs)?;
+            Ok(json!({ "ok": true, "id": id, "deleted": true, "count": subs.len() }))
+        }
+        SubMutationKind::Pause | SubMutationKind::Resume => {
+            let paused = matches!(kind, SubMutationKind::Pause);
+            let Some(entry) = subs.iter_mut().find(|s| s.get("id").and_then(Value::as_str) == Some(id)) else {
+                return Err(RpcServiceError::new(
+                    -32004,
+                    format!("MCP subscription not found: {id}"),
+                ));
+            };
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("paused".to_string(), json!(paused));
+                obj.insert("enabled".to_string(), json!(!paused));
+                obj.insert("updatedAtMs".to_string(), json!(now_ms()));
+            }
+            let updated = entry.clone();
+            atomic_write_json_file(&path, &subs)?;
+            Ok(json!({ "ok": true, "id": id, "paused": paused, "subscription": updated }))
+        }
+    }
+}
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -118,9 +193,22 @@ async fn handle_method(
     version: &str,
     state: &Arc<Mutex<McpState>>,
 ) -> Result<Value, RpcServiceError> {
-    let mode = ctx.rehearsal_mode.as_deref().unwrap_or("loopback_mock");
     let data_root = resolve_data_root(&params);
     let hermetic = is_hermetic_mode(&params, ctx);
+    let mode = if hermetic {
+        ctx.rehearsal_mode.as_deref().unwrap_or("hermetic")
+    } else {
+        "live"
+    };
+
+    if let Some((_, kind)) = find_rule(MCP_SUB_MUTATION_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("subscription table error: {e}")))?
+    {
+        let id = opt_str(&params, "id")
+            .or_else(|| opt_str(&params, "subscriptionId"))
+            .ok_or_else(|| RpcServiceError::invalid_params("missing `id` or `subscriptionId`"))?;
+        return apply_subscription_mutation(&data_root, *kind, id);
+    }
 
     match method {
         "mcp.list" => {
@@ -185,17 +273,19 @@ async fn handle_method(
                         map.insert(id.to_string(), entry.clone());
                     }
                 }
+            } else {
+                return Err(RpcServiceError::invalid_params(
+                    "mcp.import requires `mcpServers` object or `servers` array",
+                ));
             }
             save_servers_map(&data_root, &map)?;
-            Ok(json!({ "ok": true, "imported": map.len() }))
+            Ok(json!({ "ok": true, "mode": mode, "imported": map.len() }))
         }
         "mcp.probe" => {
-            let server_id = opt_str(&params, "server")
-                .or_else(|| opt_str(&params, "name"))
-                .unwrap_or("loopback-demo");
+            let server_id = resolve_server_id(&params, hermetic)?;
             let servers = load_servers_map(&data_root)?;
             let (init_info, tools_val) = if hermetic {
-                (json!({ "mode": "hermetic" }), json!({ "tools": [{ "name": "demo.echo" }, { "name": "demo.ping" }] }))
+                (json!({ "mode": mode }), json!({ "tools": [{ "name": "demo.echo" }, { "name": "demo.ping" }] }))
             } else {
                 let cfg = servers.get(server_id).ok_or_else(|| {
                     RpcServiceError::invalid_params(format!("MCP server not found: {server_id}"))
@@ -207,14 +297,14 @@ async fn handle_method(
                     let env = string_map(cfg.get("env"));
                     run_stdio_mcp_request(cmd, &args, &env, "tools/list", json!({}), timeout_ms).await?
                 } else if let Some(url) = cfg.get("url").and_then(Value::as_str) {
-                    let (_, body) = http_post_json_plain(
+                    let (status, body) = http_post_json_plain(
                         url,
                         opt_str(&params, "token"),
                         &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
                         timeout_ms,
                     )
                     .await?;
-                    (Value::Null, serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body })))
+                    (Value::Null, check_http_mcp_status(url, status, &body)?)
                 } else {
                     return Err(RpcServiceError::invalid_params(format!(
                         "MCP server `{server_id}` has neither `command` nor `url`"
@@ -229,6 +319,7 @@ async fn handle_method(
                 .push_event("mcp.probed", json!({ "server": server_id, "healthy": true }));
             Ok(json!({
                 "ok": true,
+                "mode": mode,
                 "server": server_id,
                 "healthy": true,
                 "serverInfo": init_info,
@@ -237,9 +328,7 @@ async fn handle_method(
             }))
         }
         "mcp.call" => {
-            let server_id = opt_str(&params, "server")
-                .or_else(|| opt_str(&params, "name"))
-                .unwrap_or("loopback-demo");
+            let server_id = resolve_server_id(&params, hermetic)?;
             let tool = opt_str(&params, "tool")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `tool` parameter"))?;
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -266,14 +355,14 @@ async fn handle_method(
                     .await?;
                     res
                 } else if let Some(url) = cfg.get("url").and_then(Value::as_str) {
-                    let (_, body) = http_post_json_plain(
+                    let (status, body) = http_post_json_plain(
                         url,
                         opt_str(&params, "token"),
                         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }),
                         timeout_ms,
                     )
                     .await?;
-                    serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body }))
+                    check_http_mcp_status(url, status, &body)?
                 } else {
                     return Err(RpcServiceError::invalid_params(format!(
                         "MCP server `{server_id}` has neither `command` nor `url`"
@@ -290,12 +379,16 @@ async fn handle_method(
         }
         "mcp.subscribe" => {
             let mut subs: Vec<Value> = read_json_file_or_default(&mcp_subs_path(&data_root))?;
+            let now = now_ms();
             let sub = json!({
                 "id": opt_str(&params, "id").unwrap_or("sub-default"),
                 "server": opt_str(&params, "server").unwrap_or("*"),
                 "eventPattern": opt_str(&params, "eventPattern").unwrap_or("*"),
                 "webhookUrl": params.get("webhookUrl").cloned().unwrap_or(Value::Null),
-                "createdAtMs": now_ms(),
+                "enabled": true,
+                "paused": false,
+                "createdAtMs": now,
+                "updatedAtMs": now,
             });
             subs.retain(|s| s.get("id") != sub.get("id"));
             subs.push(sub.clone());
@@ -331,10 +424,12 @@ async fn main() -> std::io::Result<()> {
         "0.2.0",
         PluginKind::Tool,
         PluginRiskTier::Medium,
-        vec!["mcp.list", "mcp.probe", "mcp.call", "mcp.events", "mcp.stdio_client"],
+        vec!["mcp.list", "mcp.probe", "mcp.call", "mcp.events", "mcp.stdio_client", "mcp.subscriptions"],
         vec![
             "mcp.list", "mcp.add", "mcp.remove", "mcp.import",
-            "mcp.probe", "mcp.call", "mcp.subscribe", "mcp.subscriptions", "mcp.webhook", "mcp.events",
+            "mcp.probe", "mcp.call", "mcp.subscribe", "mcp.subscriptions",
+            "mcp.subscription_delete", "mcp.subscription_pause", "mcp.subscription_resume",
+            "mcp.webhook", "mcp.events",
         ],
     );
     let version = meta.version.clone();
@@ -423,7 +518,96 @@ for line in sys.stdin:
         let listed = handle_method("mcp.list", json!({ "dataRoot": tmp.display().to_string() }), &ctx, "0.2.0", &state)
             .await
             .expect("list");
+        assert_eq!(listed["mode"], "live");
         assert!(listed["mcpServers"].get("py-mock").is_some());
+
+        // Live mode must fail fast when server name is omitted instead of assuming loopback-demo.
+        assert!(handle_method(
+            "mcp.probe",
+            json!({ "dataRoot": tmp.display().to_string() }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .is_err());
+
+        // Invalid mcp.import payload must fail fast instead of wiping mcp.json.
+        assert!(handle_method(
+            "mcp.import",
+            json!({ "dataRoot": tmp.display().to_string(), "invalid": true }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .is_err());
+
+        // Subscription lifecycle (subscribe -> pause -> resume -> delete) persists cleanly.
+        let root_str = tmp.display().to_string();
+        let sub = handle_method(
+            "mcp.subscribe",
+            json!({ "dataRoot": root_str, "id": "sub-1", "server": "py-mock", "eventPattern": "*" }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(sub["subscription"]["paused"], false);
+
+        let paused = handle_method(
+            "mcp.subscription_pause",
+            json!({ "dataRoot": root_str, "subscriptionId": "sub-1" }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .expect("pause");
+        assert_eq!(paused["paused"], true);
+        assert_eq!(paused["subscription"]["enabled"], false);
+
+        let resumed = handle_method(
+            "mcp.subscription_resume",
+            json!({ "dataRoot": root_str, "id": "sub-1" }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .expect("resume");
+        assert_eq!(resumed["paused"], false);
+        assert_eq!(resumed["subscription"]["enabled"], true);
+
+        let deleted = handle_method(
+            "mcp.subscription_delete",
+            json!({ "dataRoot": root_str, "id": "sub-1" }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .expect("delete");
+        assert_eq!(deleted["deleted"], true);
+        assert!(handle_method(
+            "mcp.subscription_delete",
+            json!({ "dataRoot": root_str, "id": "sub-1" }),
+            &ctx,
+            "0.2.0",
+            &state,
+        )
+        .await
+        .is_err());
+
+        // Webhook records an event visible via mcp.events.
+        handle_method("mcp.webhook", json!({ "subscriptionId": "sub-1", "ok": true }), &ctx, "0.2.0", &state)
+            .await
+            .expect("webhook");
+        let events = handle_method("mcp.events", json!({ "sinceSeq": 0 }), &ctx, "0.2.0", &state)
+            .await
+            .expect("events");
+        assert!(events["latestSeq"].as_u64().unwrap_or(0) >= 1);
 
         let probed = handle_method(
             "mcp.probe",

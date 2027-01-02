@@ -39,7 +39,7 @@ pub fn post_hotkey(_combo: &KeyCombo) -> Result<(), String> {
 }
 
 pub fn list_windows(_limit: usize) -> Result<Vec<WindowInfo>, String> {
-    Ok(Vec::new())
+    Err("native window listing is only implemented on macOS".to_string())
 }
 
 pub fn read_ax_tree(_max_depth: usize, _max_nodes: usize) -> Result<AxNode, String> {

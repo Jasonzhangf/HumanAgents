@@ -89,9 +89,11 @@ pub fn is_hermetic_mode(params: &Value, ctx: &SidecarCallContext) -> bool {
         })
         || opt_str(params, "provider")
             .is_some_and(|p| p.eq_ignore_ascii_case("echo") || p.eq_ignore_ascii_case("fake"))
-        || std::env::var("HA_ECHO_MODE")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        || ["HA_ECHO_MODE", "HA_HERMETIC"].iter().any(|var| {
+            std::env::var(var)
+                .ok()
+                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        })
 }
 
 /// Resolve the active daemon data root (`params.dataRoot` -> `HA_DATA_ROOT` -> `MINI_DAEMON_DATA_DIR` -> `~/.humanagent`).

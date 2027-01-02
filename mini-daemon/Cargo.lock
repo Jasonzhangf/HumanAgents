@@ -915,6 +915,7 @@ dependencies = [
 name = "plugin-mcp"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "mini-config",
  "plugin-common",
  "serde",

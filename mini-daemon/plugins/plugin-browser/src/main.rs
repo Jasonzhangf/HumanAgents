@@ -107,7 +107,11 @@ async fn handle_method(
     reject_db_path(&params)?;
     let hermetic = is_hermetic_mode(&params, ctx);
     let timeout_ms = opt_u64(&params, "timeoutMs").unwrap_or(60_000);
-    let mode = ctx.rehearsal_mode.as_deref().unwrap_or("hermetic_loopback");
+    let mode = if hermetic {
+        ctx.rehearsal_mode.as_deref().unwrap_or("hermetic")
+    } else {
+        "live"
+    };
 
     match method {
         "browser.search" => {
@@ -283,27 +287,29 @@ async fn handle_method(
         }
         "browser.nodes" => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
-            if !hermetic {
-                if let Some(bin) = locate_local_bin("HA_NN_BIN", "nn") {
-                    let res = run_cli_json(
-                        &bin,
-                        &["browser".to_string(), "doctor".to_string(), json!({ "profileId": profile_id }).to_string()],
-                        timeout_ms,
-                    )
-                    .await?;
-                    return Ok(json!({
-                        "ok": res["ok"],
-                        "driver": "nn",
-                        "pluginVersion": version,
-                        "nodes": [{ "nodeId": "nn-browser", "profileId": profile_id, "status": if res["ok"].as_bool() == Some(true) { "ready" } else { "error" }, "detail": res["data"] }],
-                    }));
-                }
+            if hermetic {
+                return Ok(json!({
+                    "ok": true,
+                    "pluginVersion": version,
+                    "mode": mode,
+                    "nodes": [{ "nodeId": "browser-local-iso", "profileId": profile_id, "status": "ready" }],
+                }));
             }
+            let bin = locate_local_bin("HA_NN_BIN", "nn").ok_or_else(|| {
+                RpcServiceError::internal("`nn` CLI not found (set HA_NN_BIN or install ~/.local/bin/nn)")
+            })?;
+            let res = run_cli_json(
+                &bin,
+                &["browser".to_string(), "doctor".to_string(), json!({ "profileId": profile_id }).to_string()],
+                timeout_ms,
+            )
+            .await?;
             Ok(json!({
-                "ok": true,
-                "pluginVersion": version,
+                "ok": res["ok"],
+                "driver": "nn",
                 "mode": mode,
-                "nodes": [{ "nodeId": "browser-local-iso", "profileId": profile_id, "status": "ready" }],
+                "pluginVersion": version,
+                "nodes": [{ "nodeId": "nn-browser", "profileId": profile_id, "status": if res["ok"].as_bool() == Some(true) { "ready" } else { "error" }, "detail": res["data"] }],
             }))
         }
         "browser.op" => {
@@ -316,32 +322,61 @@ async fn handle_method(
             }
             Ok(json!({ "ok": true, "mode": mode, "profileId": profile_id, "op": op }))
         }
-        "browser.frame" => Ok(json!({
-            "ok": true,
-            "pluginVersion": version,
-            "mode": mode,
-            "profileId": validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?,
-            "mimeType": "image/png",
-            "width": 1,
-            "height": 1,
-            "dataBase64": HERMETIC_FRAME_PNG_B64,
-        })),
-        "browser.input" => Ok(json!({
-            "ok": true,
-            "pluginVersion": version,
-            "mode": mode,
-            "profileId": validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?,
-            "kind": opt_str(&params, "kind").unwrap_or("click"),
-            "dispatched": true,
-        })),
-        "browser.takeover_intent" => Ok(json!({
-            "ok": true,
-            "pluginVersion": version,
-            "mode": mode,
-            "profileId": validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?,
-            "reason": opt_str(&params, "reason").unwrap_or("human_takeover_requested"),
-            "status": "pending_human",
-        })),
+        "browser.frame" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
+            if !hermetic {
+                return Err(RpcServiceError::new(
+                    -32030,
+                    "NOT_SUPPORTED_ON_HOST: live browser frame streaming is unavailable without a frame backend",
+                ));
+            }
+            Ok(json!({
+                "ok": true,
+                "pluginVersion": version,
+                "mode": mode,
+                "profileId": profile_id,
+                "mimeType": "image/png",
+                "width": 1,
+                "height": 1,
+                "dataBase64": HERMETIC_FRAME_PNG_B64,
+            }))
+        }
+        "browser.input" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
+            let kind = opt_str(&params, "kind").unwrap_or("click");
+            if !hermetic {
+                let mut payload = params.clone();
+                payload["profileId"] = json!(profile_id);
+                payload["kind"] = json!(kind);
+                return run_nn_browser_op("input", &payload, timeout_ms).await;
+            }
+            Ok(json!({
+                "ok": true,
+                "pluginVersion": version,
+                "mode": mode,
+                "profileId": profile_id,
+                "kind": kind,
+                "dispatched": true,
+            }))
+        }
+        "browser.takeover_intent" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
+            let reason = opt_str(&params, "reason").unwrap_or("human_takeover_requested");
+            if !hermetic {
+                let mut payload = params.clone();
+                payload["profileId"] = json!(profile_id);
+                payload["reason"] = json!(reason);
+                return run_nn_browser_op("takeover_intent", &payload, timeout_ms).await;
+            }
+            Ok(json!({
+                "ok": true,
+                "pluginVersion": version,
+                "mode": mode,
+                "profileId": profile_id,
+                "reason": reason,
+                "status": "pending_human",
+            }))
+        }
         other => Err(RpcServiceError::method_not_found("plugin-browser", other)),
     }
 }
@@ -489,6 +524,61 @@ print(json.dumps({"ok": True, "argv": sys.argv[1:]}))
         .await
         .expect("telemetry_summary");
         assert_eq!(tel["data"]["argv"], json!(["telemetry", "summary", "--since-hours", "24", "--caller", "humanagent"]));
+
+        // Live browser.frame must NOT leak hermetic 1x1 PNG stub.
+        let frame_err = handle_method("browser.frame", json!({ "profileId": "iso-search" }), &ctx, "0.2.0")
+            .await
+            .expect_err("live browser.frame must fail honestly");
+        assert!(frame_err.message.contains("NOT_SUPPORTED_ON_HOST"));
+
+        // Live browser.input and browser.takeover_intent forward to real nn CLI (not fake ok).
+        let input_res = handle_method(
+            "browser.input",
+            json!({ "profileId": "iso-search", "kind": "click", "x": 10, "y": 20 }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("browser.input forwarded");
+        assert_eq!(input_res["args"][1].as_str(), Some("input"));
+
+        let takeover_res = handle_method(
+            "browser.takeover_intent",
+            json!({ "profileId": "iso-search", "reason": "captcha" }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("browser.takeover_intent forwarded");
+        assert_eq!(takeover_res["args"][1].as_str(), Some("takeover_intent"));
+
+        // Hermetic mode still serves deterministic mock payloads with explicit mode label.
+        let hermetic_ctx = SidecarCallContext {
+            rehearsal_mode: Some("hermetic".to_string()),
+            drain: Arc::new(DrainController::default()),
+        };
+        let hermetic_frame = handle_method("browser.frame", json!({ "profileId": "iso-search" }), &hermetic_ctx, "0.2.0")
+            .await
+            .expect("hermetic frame");
+        assert_eq!(hermetic_frame["mode"], "hermetic");
+        assert_eq!(hermetic_frame["mimeType"], "image/png");
+
+        // Live browser.nodes must NOT leak browser-local-iso stub when nn binary is missing.
+        let orig_path = std::env::var_os("PATH");
+        let orig_home = std::env::var_os("HOME");
+        std::env::set_var("HA_NN_BIN", tmp.join("missing-nn"));
+        std::env::set_var("PATH", &tmp);
+        std::env::set_var("HOME", &tmp);
+        let nodes_err = handle_method("browser.nodes", json!({ "profileId": "iso-search" }), &ctx, "0.2.0").await;
+        assert!(nodes_err.is_err(), "live browser.nodes must error when nn is missing");
+        match orig_path {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        match orig_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
 
         std::env::remove_var("HA_NN_BIN");
         std::env::remove_var("HA_NN_BROWSER_BIN");

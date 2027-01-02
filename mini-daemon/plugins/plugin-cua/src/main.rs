@@ -5,6 +5,7 @@
 
 mod policy;
 mod types;
+mod vscreen_android;
 
 #[cfg(target_os = "macos")]
 #[path = "platform_macos.rs"]
@@ -102,6 +103,10 @@ async fn handle_method(
 ) -> Result<Value, RpcServiceError> {
     let method = resolve_method_alias(raw_method);
     let dry_run = is_dry_run(&params, ctx);
+
+    if let Some(route) = vscreen_android::lookup_route(method) {
+        return vscreen_android::handle_route(route, params, dry_run, platform::platform_name()).await;
+    }
 
     match method {
         "cua.capabilities" => {
@@ -328,21 +333,20 @@ async fn handle_method(
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    let mut caps: Vec<&'static str> = vec![
+        "cua.capabilities", "cua.accessibility_status", "cua.screen_info", "cua.screenshot",
+        "cua.click", "cua.move", "cua.scroll", "cua.type_text", "cua.hotkey",
+        "cua.window_list", "cua.ax_tree", "cua.grant_check",
+    ];
+    caps.extend(vscreen_android::advertised_methods());
+    let methods = caps.clone();
     let meta = build_meta(
         "plugin-cua",
         "0.2.0",
         PluginKind::Tool,
         PluginRiskTier::High,
-        vec![
-            "cua.capabilities", "cua.accessibility_status", "cua.screen_info", "cua.screenshot",
-            "cua.click", "cua.move", "cua.scroll", "cua.type_text", "cua.hotkey",
-            "cua.window_list", "cua.ax_tree", "cua.grant_check",
-        ],
-        vec![
-            "cua.capabilities", "cua.accessibility_status", "cua.screen_info", "cua.screenshot",
-            "cua.click", "cua.move", "cua.scroll", "cua.type_text", "cua.hotkey",
-            "cua.window_list", "cua.ax_tree", "cua.grant_check",
-        ],
+        caps,
+        methods,
     );
     let version = meta.version.clone();
     let svc = FnSidecarService::new(meta, move |method, params, ctx| {
