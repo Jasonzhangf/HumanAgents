@@ -193,8 +193,21 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
     // and queue_pump startup in the background without delaying HTTP bind.
     let boot_rt = Arc::clone(&rt);
     tokio::spawn(async move {
-        if let Err(err) = boot_rt.complete_deferred_boot(true).await {
-            log_warn("deferred boot failed", err);
+        const BACKOFF_MS: &[u64] = &[500, 1_000, 2_000, 5_000, 10_000, 15_000];
+        let mut attempt: usize = 0;
+        loop {
+            match boot_rt.complete_deferred_boot(true).await {
+                Ok(()) => break,
+                Err(err) => {
+                    let delay_ms = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+                    attempt = attempt.saturating_add(1);
+                    log_warn(
+                        "deferred boot failed (retrying)",
+                        format!("attempt={attempt} retry_in_ms={delay_ms} err={err}"),
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
+            }
         }
     });
 

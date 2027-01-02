@@ -412,11 +412,21 @@ impl JsonlStore {
                 candidates.push(id);
             }
         }
-        let newest = self.list_task_ids_by_mtime_desc()?;
-        for id in newest.into_iter().take(hot_limit) {
-            if seen.insert(id.clone()) {
-                candidates.push(id);
+        match self.list_task_ids_by_mtime_desc() {
+            Ok(newest) => {
+                for id in newest.into_iter().take(hot_limit) {
+                    if seen.insert(id.clone()) {
+                        candidates.push(id);
+                    }
+                }
             }
+            Err(err) if !candidates.is_empty() => {
+                eprintln!(
+                    "[mini-store][warn] list_task_ids_by_mtime_desc failed ({err}); booting with {} indexed active/protected task(s)",
+                    candidates.len()
+                );
+            }
+            Err(err) => return Err(err),
         }
         candidates.truncate(hot_limit.saturating_add(200).max(protected_ids.len()));
 
