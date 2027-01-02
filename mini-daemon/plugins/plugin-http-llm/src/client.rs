@@ -291,7 +291,7 @@ pub(crate) async fn invoke_remote_llm_inner(
     }
 
     if stream {
-        let mut state = SseStreamState::new(&resolved.protocol);
+        let mut state = SseStreamState::with_tool_map(&resolved.protocol, wire_to_internal.clone());
         let mut ttft_ms: Option<u64> = None;
         let first_delta_seen = std::sync::atomic::AtomicBool::new(false);
         let last_uds_notify_ms = std::sync::atomic::AtomicU64::new(0);
@@ -383,6 +383,7 @@ pub(crate) async fn invoke_remote_llm_inner(
             )));
         }
         decode_tool_names_in_response(&mut parsed, &wire_to_internal);
+        apply_xml_pseudo_tool_recovery(&mut parsed, &wire_to_internal);
         let duration_ms = started.elapsed().as_millis() as u64;
         parsed["ok"] = json!(true);
         parsed["provider"] = json!(resolved.provider);
@@ -482,7 +483,7 @@ pub(crate) async fn invoke_remote_llm_inner(
     decode_tool_calls_in_slice(&mut tool_calls, &wire_to_internal);
     let duration_ms = started.elapsed().as_millis() as u64;
     let usage = extract_non_stream_usage(&body, &resolved.protocol);
-    Ok(json!({
+    let mut out = json!({
         "ok": true,
         "provider": resolved.provider,
         "model": resolved.model,
@@ -496,7 +497,54 @@ pub(crate) async fn invoke_remote_llm_inner(
         "durationMs": duration_ms,
         "events": [{ "type": "assistant.delta", "delta": text }],
         "raw": body,
-    }))
+    });
+    apply_xml_pseudo_tool_recovery(&mut out, &wire_to_internal);
+    Ok(out)
+}
+
+fn apply_xml_pseudo_tool_recovery(
+    parsed: &mut Value,
+    wire_to_internal: &std::collections::BTreeMap<String, String>,
+) {
+    let raw_text = parsed
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !raw_text.contains('<') {
+        return;
+    }
+    let mut combined_map = mini_config::build_known_tool_wire_map_from_manifest();
+    for (k, v) in wire_to_internal {
+        combined_map.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    let extracted = mini_config::extract_xml_tool_calls_from_text(&raw_text, &combined_map);
+    if extracted.tool_calls.is_empty() && extracted.goal_updates.is_empty() {
+        return;
+    }
+    parsed["text"] = json!(extracted.cleaned_text);
+    if let Some(arr) = parsed.get_mut("toolCalls").and_then(Value::as_array_mut) {
+        arr.extend(extracted.tool_calls);
+        for (idx, upd) in extracted.goal_updates.iter().enumerate() {
+            arr.push(json!({
+                "id": format!("xmlgoal-{}", idx + 1),
+                "name": "task.op",
+                "arguments": {
+                    "op": "update_goal",
+                    "title": upd.title,
+                    "goal": upd.goal,
+                }
+            }));
+        }
+    }
+    if !extracted.goal_updates.is_empty() {
+        let updates: Vec<Value> = extracted
+            .goal_updates
+            .into_iter()
+            .map(|u| json!({ "title": u.title, "goal": u.goal }))
+            .collect();
+        parsed["goalUpdates"] = Value::Array(updates);
+    }
 }
 
 pub async fn discover_models(params: &Value) -> Result<Value, RpcServiceError> {

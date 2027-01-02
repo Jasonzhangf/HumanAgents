@@ -6,8 +6,8 @@ use crate::pause_control::{
 };
 use crate::projection::is_task_archived;
 use crate::queue_pump::{
-    append_lifecycle_event, publish_task_state, MAX_AUTO_RECOVERY_WAVES,
-    RECOVERABLE_BLOCKED_STALE_SECS, ZOMBIE_RUNNING_STALE_SECS, IDLE_WAITING_STALE_SECS,
+    append_lifecycle_event, publish_task_state, HANDED_OFF_POLL_SECS, IDLE_WAITING_STALE_SECS,
+    MAX_AUTO_RECOVERY_WAVES, RECOVERABLE_BLOCKED_STALE_SECS, ZOMBIE_RUNNING_STALE_SECS,
 };
 use crate::runtime::MiniRuntime;
 use crate::util::{now_ms, now_rfc3339};
@@ -177,9 +177,38 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             && !pending_timer_tids.contains(&task.task_id)
             && !running_exec_tids.contains(&task.task_id)
             && (!task.directive.trim().is_empty() || !task.title.trim().is_empty())
-            && age_secs > IDLE_WAITING_STALE_SECS
         {
-            Some("reconcile_idle_waiting")
+            let waiting_reason = task
+                .extra
+                .get("waitingReason")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let since_last_check_secs = task
+                .extra
+                .get("lastSupervisionWakeMs")
+                .and_then(Value::as_u64)
+                .map(|last_ms| now_epoch_ms.saturating_sub(last_ms) as i64 / 1000)
+                .unwrap_or(age_secs);
+            if crate::g15_tables::classify_waiting_reason(waiting_reason)
+                == Some(crate::g15_tables::WaitingReasonKind::ExplicitHandoff)
+            {
+                if age_secs > HANDED_OFF_POLL_SECS && since_last_check_secs > HANDED_OFF_POLL_SECS {
+                    watchdog_note = Some(format!(
+                        "[Watchdog Handoff Check] This task is explicitly waiting (`waitingReason={waiting_reason}`) for external/peer feedback. Check `ledger.op(op=\"board.list\")` first: if the external verdict or reply has arrived, immediately continue executing remaining unfinished phases; if still waiting, you MUST call `turn.end(status=\"handed_off\", summary=\"...\")` to stay waiting — never exit with plain-text status recap."
+                    ));
+                    Some("reconcile_handed_off_check")
+                } else {
+                    None
+                }
+            } else if age_secs > IDLE_WAITING_STALE_SECS {
+                watchdog_note = Some(
+                    "[Watchdog Idle Wake] All child tasks, timers, and background exec jobs have finished. Inspect the board (`ledger.op(op=\"board.list\")`) and child outcomes, then immediately continue advancing any unfinished phases of your task."
+                        .to_string(),
+                );
+                Some("reconcile_idle_waiting")
+            } else {
+                None
+            }
         } else if task.status == TaskStatus::ReadyForReview
             && task.pending_ask.is_none()
             && task.pending_approval.is_none()
@@ -238,6 +267,8 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
                 if watchdog_note.is_some() {
                     t.extra
                         .insert("lastSupervisionWakeMs".to_string(), json!(now_epoch_ms));
+                    t.extra
+                        .insert("lastWatchdogWakeReason".to_string(), json!(reason));
                 }
                 t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();

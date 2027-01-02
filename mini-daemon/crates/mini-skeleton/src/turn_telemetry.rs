@@ -509,10 +509,14 @@ pub(crate) fn deliver_assistant_chat_message(
     task_id: &str,
     content: &str,
 ) {
+    let clean = mini_config::sanitize_user_visible_text(content);
+    if clean.trim().is_empty() {
+        return;
+    }
     let session_id = crate::projection::canonical_chat_session_id(Some(session_id));
     if let Err(err) = rt
         .store
-        .append_chat_message_envelope(agent_key, &session_id, "assistant", content, Some(task_id))
+        .append_chat_message_envelope(agent_key, &session_id, "assistant", &clean, Some(task_id))
     {
         log_warn("append final assistant chat message", err);
     }
@@ -524,7 +528,7 @@ pub(crate) fn deliver_assistant_chat_message(
             "sessionId": session_id,
             "taskId": task_id,
             "role": "assistant",
-            "content": content,
+            "content": clean,
         }),
     ) {
         log_warn("publish chat.message", err);

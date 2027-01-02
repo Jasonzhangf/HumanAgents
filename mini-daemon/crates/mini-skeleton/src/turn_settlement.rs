@@ -471,13 +471,22 @@ pub async fn settle_dispatched_turn_ok(
             rt.queue_notify.notify_one();
             return;
         }
+        let wait_detail = crate::turn_telemetry::truncate_chars(&final_summary, 200);
         if let Err(err) = commit_transition_durable(
             rt,
             &mut latest,
             TaskEvent::YieldWait,
             "task.waiting",
-            BTreeMap::from([("reason".to_string(), json!(end_st))]),
-            |t| t.stage = TaskStage::WaitingUser,
+            BTreeMap::from([
+                ("reason".to_string(), json!(end_st)),
+                ("waitDetail".to_string(), json!(wait_detail)),
+            ]),
+            |t| {
+                t.stage = TaskStage::WaitingUser;
+                t.extra.insert("waitingReason".to_string(), json!(end_st));
+                t.extra.insert("waitDetail".to_string(), json!(wait_detail));
+                t.extra.remove("lastWatchdogWakeReason");
+            },
         ) {
             log_warn("turn_settlement non-clean wait rejected", err);
         }
@@ -523,12 +532,46 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
-    // 9. Substantive clean completion.
+    // 9. Guard against closing a handed_off task on a zero-action watchdog poll echo.
+    let woken_by_handoff_poll = latest
+        .extra
+        .get("lastWatchdogWakeReason")
+        .and_then(Value::as_str)
+        == Some("reconcile_handed_off_check");
+    if woken_by_handoff_poll && outcome.turn_end_status.is_none() && outcome.tool_calls_executed == 0
+    {
+        let kept_reason = latest
+            .extra
+            .get("waitingReason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("handed_off")
+            .to_string();
+        if let Err(err) = commit_transition_durable(
+            rt,
+            &mut latest,
+            TaskEvent::YieldWait,
+            "task.waiting",
+            BTreeMap::from([("reason".to_string(), json!(kept_reason))]),
+            |t| {
+                t.stage = TaskStage::WaitingUser;
+                t.extra
+                    .insert("waitingReason".to_string(), json!(kept_reason));
+                t.extra.remove("lastWatchdogWakeReason");
+            },
+        ) {
+            log_warn("turn_settlement handoff poll keep-waiting rejected", err);
+        }
+        return;
+    }
+
+    // 10. Substantive clean completion.
     if latest.extra.get("waitingReason").and_then(Value::as_str) == Some("waiting_children") {
         latest.extra.remove("waitDetail");
     }
     latest.extra.remove("waitingReason");
     latest.extra.remove("activeChildCount");
+    latest.extra.remove("lastWatchdogWakeReason");
     rt.store.update_task_in_memory(latest.clone());
     let parked_for_verifier = if !is_blocked_candidate_report {
         crate::swarm_closure::settle_swarm_completion_and_receipt(rt, &latest, &final_summary)

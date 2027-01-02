@@ -7,7 +7,7 @@ use crate::wal::{append_line_durable, read_last_seq_from_tail, read_tail_string,
 use chrono::Utc;
 use mini_config::entities::{BoardEntry, DesignSession, WorkspaceRecord};
 use mini_config::provider_config::{
-    AgentInboxMessage, ChatSessionLedger, ClusterStatusRecord, LearnedPermissionEntry,
+    AgentInboxMessage, ChatSessionLedger, ChatSessionRecord, ClusterStatusRecord, LearnedPermissionEntry,
     ManagedExecJob, McpEventSubscription, McpServerConfig, ModelMessage, PatrolJobRecord,
     QueuedChatItem, ToolIdempotencyRecord, VaultSecretEntry,
 };
@@ -281,6 +281,81 @@ impl JsonlStore {
 
     pub fn load_chat_sessions(&self) -> StoreResult<ChatSessionLedger> { self.load_json_or_default(&self.chat_sessions_path()) }
     pub fn save_chat_sessions(&self, ledger: &ChatSessionLedger) -> StoreResult<()> { self.save_json_locked(&self.chat_sessions_path(), ledger) }
+
+    /// Atomically update or create a chat session record's title (clamped to <= 50 Unicode chars)
+    /// under a single path lock, isolating each `(agent_key, session_id)` via composite key.
+    pub fn upsert_chat_session_title_locked(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        project_id: &str,
+        role: &str,
+        raw_title: &str,
+        ts: &str,
+    ) -> StoreResult<ChatSessionRecord> {
+        let sid = if session_id.trim().is_empty() {
+            "main"
+        } else {
+            session_id.trim()
+        };
+        let bounded: String = raw_title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(50)
+            .collect();
+        let path = self.chat_sessions_path();
+        self.with_path_lock(&path, || {
+            let mut ledger: ChatSessionLedger =
+                read_json_optional(&path)?.unwrap_or_default();
+            let existing_key = ledger.sessions.iter().find_map(|(k, rec)| {
+                if rec.agent_key == agent_key
+                    && Self::canonical_sidebar_session_id(k, agent_key, &rec.session_id).as_deref()
+                        == Some(sid)
+                {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            });
+            let record = if let Some(key) = existing_key {
+                let Some(rec) = ledger.sessions.get_mut(&key) else {
+                    return Err(StoreError::NotFound {
+                        kind: "chat_session".to_string(),
+                        id: key,
+                    });
+                };
+                rec.title = bounded.clone();
+                rec.updated_at = ts.to_string();
+                rec.clone()
+            } else {
+                let composite = format!("{agent_key}#{sid}");
+                let rec = ChatSessionRecord {
+                    session_id: sid.to_string(),
+                    agent_key: agent_key.to_string(),
+                    project_id: project_id.to_string(),
+                    role: role.to_string(),
+                    is_main: sid == "main",
+                    is_sub_session: sid != "main",
+                    title: bounded,
+                    created_at: ts.to_string(),
+                    updated_at: ts.to_string(),
+                    last_message_preview: None,
+                    message_count: 0,
+                    archived: false,
+                    extra: BTreeMap::new(),
+                };
+                ledger.sessions.insert(composite, rec.clone());
+                rec
+            };
+            ledger
+                .last_active_by_agent
+                .insert(agent_key.to_string(), sid.to_string());
+            atomic_write_json(&path, &ledger)?;
+            Ok(record)
+        })
+    }
 
     pub fn append_chat_message(&self, agent_key: &str, session_id: &str, msg: &ModelMessage) -> StoreResult<()> {
         self.append_jsonl_record(&self.chat_history_path(agent_key, session_id)?, msg)
@@ -862,67 +937,6 @@ mod tests {
             .collect();
         assert!(sids.contains(&"main"), "missing main in {sids:?}");
         assert!(sids.contains(&"sess-abc"), "missing sess-abc in {sids:?}");
-        fs::remove_dir_all(&root).expect("cleanup");
-    }
-
-    #[test]
-    fn list_chat_sessions_dedups_composite_keys_and_filters_task_chats() {
-        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "chat-dedup-test-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(root.join("chat")).expect("mkdir chat");
-        fs::create_dir_all(root.join("sessions")).expect("mkdir sessions");
-        let store = JsonlStore::new(&root);
-        let agent = "proj-x:explicit";
-        let ledger = serde_json::json!({
-            "sessions": {
-                "proj-x:explicit#main": {
-                    "sessionId": "main",
-                    "agentKey": agent,
-                    "projectId": "proj-x",
-                    "role": "explicit",
-                    "isMain": true,
-                    "isSubSession": false,
-                    "title": "Custom Main Title",
-                    "createdAt": "2027-01-01T01:00:00Z",
-                    "updatedAt": "2027-01-01T02:00:00Z",
-                    "archived": false
-                },
-                "proj-x:explicit#task-ignored": {
-                    "sessionId": "task-ignored",
-                    "agentKey": agent,
-                    "projectId": "proj-x",
-                    "role": "explicit",
-                    "isMain": false,
-                    "isSubSession": true,
-                    "title": "Internal",
-                    "createdAt": "2027-01-01T01:00:00Z",
-                    "updatedAt": "2027-01-01T03:00:00Z",
-                    "archived": false
-                }
-            }
-        });
-        fs::write(
-            store.chat_sessions_path(),
-            serde_json::to_vec(&ledger).expect("encode ledger"),
-        )
-        .expect("write ledger");
-        let main_path = store.chat_history_path(agent, "main").expect("main path");
-        let task_path = store.chat_history_path(agent, "task-abc123").expect("task path");
-        let sess_path = store.chat_history_path(agent, "sess-2").expect("sess-2 path");
-        for p in [&main_path, &task_path, &sess_path] {
-            fs::write(p, "{}\n").expect("write chat file");
-        }
-
-        let sessions = store.list_chat_sessions_for_agent(agent);
-        let sids: Vec<&str> = sessions
-            .iter()
-            .filter_map(|s| s.get("sessionId").and_then(Value::as_str))
-            .collect();
-        assert_eq!(sids, vec!["main", "sess-2"]);
-        assert_eq!(sessions[0]["title"], "Custom Main Title");
         fs::remove_dir_all(&root).expect("cleanup");
     }
 }

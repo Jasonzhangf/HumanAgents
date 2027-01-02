@@ -19,6 +19,7 @@ pub mod tables_board_ticket;
 pub mod tables_dispatch;
 pub mod tunables_sse;
 pub mod ui_schema;
+pub mod xml_tool_codec;
 
 pub use chip_registry::{lookup_chip, ChipRegistryRow, CHIP_REGISTRY};
 pub use ui_schema::build_ha_ui_schema_value;
@@ -68,4 +69,9 @@ pub use tables_dispatch::{
     PLUGIN_RPC_TIMEOUT_TABLE, RETENTION_JOURNAL_KIND_TABLE, RETENTION_TERMINAL_STATUS_TABLE,
     SCHEDULE_OP_METHOD_TABLE, SWARM_ROLE_CLASS_TABLE, USER_REPLY_TOOL_TABLE,
     ZTERM_EXEC_METHOD_TABLE,
+};
+pub use xml_tool_codec::{
+    build_known_tool_wire_map_from_manifest, extract_xml_tool_calls_from_text,
+    potential_xml_tool_holdback_start, sanitize_user_visible_text, split_safe_stream_prefix,
+    ExtractedGoalUpdate, XmlToolExtraction, MAX_PENDING_XML_TAG_BYTES,
 };

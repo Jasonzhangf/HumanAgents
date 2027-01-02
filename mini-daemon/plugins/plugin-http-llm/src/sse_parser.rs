@@ -72,6 +72,8 @@ fn finalize_tool_calls(map: BTreeMap<usize, ToolCallAcc>) -> Vec<Value> {
 pub struct SseStreamState {
     protocol: String,
     line_buf: Vec<u8>,
+    pending_tag_buf: String,
+    wire_to_internal: BTreeMap<String, String>,
     chunks: Vec<String>,
     events: Vec<Value>,
     text: String,
@@ -84,10 +86,20 @@ pub struct SseStreamState {
 }
 
 impl SseStreamState {
+    #[cfg(test)]
     pub fn new(protocol: impl Into<String>) -> Self {
+        Self::with_tool_map(protocol, mini_config::build_known_tool_wire_map_from_manifest())
+    }
+
+    pub fn with_tool_map(
+        protocol: impl Into<String>,
+        wire_to_internal: BTreeMap<String, String>,
+    ) -> Self {
         Self {
             protocol: protocol.into(),
             line_buf: Vec::new(),
+            pending_tag_buf: String::new(),
+            wire_to_internal,
             chunks: Vec::new(),
             events: Vec::new(),
             text: String::new(),
@@ -127,6 +139,17 @@ impl SseStreamState {
             let line = String::from_utf8_lossy(&tail);
             self.process_line(&line, on_delta);
         }
+        let leftover = mini_config::split_safe_stream_prefix(
+            &mut self.pending_tag_buf,
+            &self.wire_to_internal,
+            true,
+        );
+        if !leftover.is_empty() {
+            self.chunks.push(leftover.clone());
+            self.events
+                .push(json!({ "type": "assistant.delta", "delta": leftover }));
+            on_delta(json!({ "kind": "text", "delta": leftover }));
+        }
         let tool_calls = finalize_tool_calls(self.tool_map);
         json!({
             "text": self.text,
@@ -154,10 +177,21 @@ impl SseStreamState {
         }
         if is_text {
             self.text.push_str(delta);
-            self.chunks.push(delta.to_string());
-        } else {
-            self.reasoning.push_str(delta);
+            self.pending_tag_buf.push_str(delta);
+            let safe = mini_config::split_safe_stream_prefix(
+                &mut self.pending_tag_buf,
+                &self.wire_to_internal,
+                false,
+            );
+            if safe.is_empty() {
+                return;
+            }
+            self.chunks.push(safe.clone());
+            self.events.push(json!({ "type": event_type, "delta": safe }));
+            on_delta(json!({ "kind": kind, "delta": safe }));
+            return;
         }
+        self.reasoning.push_str(delta);
         self.events.push(json!({ "type": event_type, "delta": delta }));
         on_delta(json!({ "kind": kind, "delta": delta }));
     }
@@ -555,5 +589,55 @@ mod tests {
         assert_eq!(parsed["text"], "");
         assert_eq!(parsed["upstreamError"], "quota exceeded");
         assert_eq!(parsed["streamCompleted"], false);
+    }
+
+    #[test]
+    fn streaming_holdback_strips_chunked_xml_pseudo_tool_tag_without_leaking() {
+        let mut state = SseStreamState::new("openai-chat-completions");
+        let mut live_chunks = Vec::new();
+        let frames = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"前缀 \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<user\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"__reply text=\\\"你好\\\"\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"></user__reply>\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" 后缀\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ];
+        for f in frames {
+            state.push_bytes(f.as_bytes(), &mut |ev| {
+                if ev["kind"] == "text" {
+                    if let Some(d) = ev["delta"].as_str() {
+                        live_chunks.push(d.to_string());
+                    }
+                }
+            });
+        }
+        let parsed = state.finish(&mut |ev| {
+            if ev["kind"] == "text" {
+                if let Some(d) = ev["delta"].as_str() {
+                    live_chunks.push(d.to_string());
+                }
+            }
+        });
+        let emitted = live_chunks.join("");
+        assert!(!emitted.contains("<user__reply"), "leaked raw tag: {emitted}");
+        assert!(emitted.contains("前缀"));
+        assert!(emitted.contains("后缀"));
+        assert!(parsed["text"].as_str().unwrap_or("").contains("<user__reply"));
+    }
+
+    #[test]
+    fn streaming_plain_chinese_emits_immediately_without_buffering() {
+        let mut state = SseStreamState::new("openai-chat-completions");
+        let mut live = Vec::new();
+        state.push_bytes(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"普通中文文本直接输出\"}}]}\n\n".as_bytes(),
+            &mut |ev| {
+                if ev["kind"] == "text" {
+                    live.push(ev["delta"].as_str().unwrap_or("").to_string());
+                }
+            },
+        );
+        assert_eq!(live, vec!["普通中文文本直接输出".to_string()]);
     }
 }

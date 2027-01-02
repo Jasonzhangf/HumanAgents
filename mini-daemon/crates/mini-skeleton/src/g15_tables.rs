@@ -262,6 +262,7 @@ pub enum LegacyJournalKind {
     Steered,
     Handoff,
     Snapshot,
+    GoalUpdated,
 }
 
 // @table:decisions object=LegacyJournalKindRule module=g15_tables
@@ -286,6 +287,7 @@ pub const LEGACY_JOURNAL_KIND_TABLE: &[LegacyJournalKindRule] = &[
     LegacyJournalKindRule { kind: "task.steer", action: LegacyJournalKind::Steered, clears_pending_prompts: false },
     LegacyJournalKindRule { kind: "task.handoff", action: LegacyJournalKind::Handoff, clears_pending_prompts: false },
     LegacyJournalKindRule { kind: "task.snapshot", action: LegacyJournalKind::Snapshot, clears_pending_prompts: false },
+    LegacyJournalKindRule { kind: "task.goal_updated", action: LegacyJournalKind::GoalUpdated, clears_pending_prompts: false },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,6 +528,7 @@ pub enum TaskSubOpClass {
     Archive,
     Unarchive,
     SwitchModel,
+    UpdateGoal,
 }
 
 // @table:decisions object=TaskSubOpClassRule module=g15_tables
@@ -550,7 +553,42 @@ pub const TASK_SUB_OP_CLASS_TABLE: &[TaskSubOpClassRule] = &[
     TaskSubOpClassRule { sub_op: "archive", class: TaskSubOpClass::Archive, clears_pause_entries: false },
     TaskSubOpClassRule { sub_op: "unarchive", class: TaskSubOpClass::Unarchive, clears_pause_entries: false },
     TaskSubOpClassRule { sub_op: "switch_model", class: TaskSubOpClass::SwitchModel, clears_pause_entries: false },
+    TaskSubOpClassRule { sub_op: "update_goal", class: TaskSubOpClass::UpdateGoal, clears_pause_entries: false },
+    TaskSubOpClassRule { sub_op: "set_goal", class: TaskSubOpClass::UpdateGoal, clears_pause_entries: false },
+    TaskSubOpClassRule { sub_op: "rename", class: TaskSubOpClass::UpdateGoal, clears_pause_entries: false },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingReasonKind {
+    ExplicitHandoff,
+    IdleDependency,
+}
+
+// @table:decisions object=WaitingReasonRule module=g15_tables
+#[derive(Debug, Clone, Copy)]
+pub struct WaitingReasonRule {
+    pub reason: &'static str,
+    pub kind: WaitingReasonKind,
+}
+
+pub const WAITING_REASON_POLICY_TABLE: &[WaitingReasonRule] = &[
+    WaitingReasonRule { reason: "handed_off", kind: WaitingReasonKind::ExplicitHandoff },
+    WaitingReasonRule { reason: "waiting_external", kind: WaitingReasonKind::ExplicitHandoff },
+    WaitingReasonRule { reason: "waiting_review", kind: WaitingReasonKind::ExplicitHandoff },
+    WaitingReasonRule { reason: "waiting_peer", kind: WaitingReasonKind::ExplicitHandoff },
+    WaitingReasonRule { reason: "waiting_children", kind: WaitingReasonKind::IdleDependency },
+    WaitingReasonRule { reason: "waiting_timer", kind: WaitingReasonKind::IdleDependency },
+    WaitingReasonRule { reason: "waiting_managed_exec", kind: WaitingReasonKind::IdleDependency },
+];
+
+pub fn classify_waiting_reason(raw: &str) -> Option<WaitingReasonKind> {
+    appsdk_table_engine::find_rule(WAITING_REASON_POLICY_TABLE, |r| {
+        r.reason.eq_ignore_ascii_case(raw.trim())
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind)
+}
 
 pub const HARD_REJECT_DECISIONS: &[&str] = &["reject", "deny", "stop", "cancel"];
 
