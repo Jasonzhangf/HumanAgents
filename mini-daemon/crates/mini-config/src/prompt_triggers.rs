@@ -33,6 +33,13 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         action: "You are the sole responsible owner of your scope: look up facts yourself, pick the strongest default, and execute directly. Never invent missing approvers or ask the user.",
     },
     PromptOntologyTriggerRow {
+        trigger_id: "forbid_unnecessary_defensive_and_sha",
+        ontology_object: "Code",
+        applies_to_roles: &[],
+        when: "Considering adding a defensive check, fallback guard, or SHA/checksum/hash",
+        action: "Apply the single rule: if omitting it will not collapse or break the system, DO NOT add it. Unnecessary defensive code and non-protocol SHA/SHA-256 digests or fingerprints are strictly forbidden.",
+    },
+    PromptOntologyTriggerRow {
         trigger_id: "code_read_first",
         ontology_object: "Workspace",
         applies_to_roles: &[],

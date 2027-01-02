@@ -629,6 +629,21 @@ mod tests {
                 "role `{}` missing [Ownership] Ontology trigger",
                 role.role_id
             );
+            assert!(
+                compiled.contains("[Code]"),
+                "role `{}` missing [Code] Ontology trigger",
+                role.role_id
+            );
+            assert!(
+                compiled.contains("if omitting it will not collapse or break the system"),
+                "role `{}` missing bright-line defensive/SHA ban",
+                role.role_id
+            );
+            assert!(
+                compiled.contains("SHA"),
+                "role `{}` missing SHA ban",
+                role.role_id
+            );
             if matches!(role.role_id, "explicit" | "ceo") {
                 assert!(
                     compiled.contains("Wake-Up Drive Loop"),

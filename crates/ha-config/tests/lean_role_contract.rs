@@ -178,10 +178,24 @@ fn builtin_prompts_enforce_core_first_and_no_defensive_programming() {
         "no defensive validation",
         "low-probability edge cases",
         "did not ask for",
+        "if omitting it will not collapse or break the system",
+        "SHA",
     ] {
         assert!(
             core.contains(required),
             "core_identity.md must state `{required}`"
+        );
+    }
+
+    let discipline = std::fs::read_to_string(manifest_dir.join("prompts/items/engineering_discipline.md"))
+        .expect("read engineering_discipline.md");
+    for required in [
+        "defensive bloat",
+        "SHA",
+    ] {
+        assert!(
+            discipline.contains(required),
+            "engineering_discipline.md must state `{required}`"
         );
     }
 
