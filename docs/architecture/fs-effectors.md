@@ -16,4 +16,4 @@ to justify why the write does not belong to a store/IO shell instead.
 | `mini-daemon/crates/mini-skeleton/src/plugin_host/upgrade.rs` | 6 |
 | `mini-daemon/crates/mini-skeleton/src/plugin_host/wasm_host.rs` | 1 |
 | `mini-daemon/crates/mini-skeleton/src/runtime.rs` | 2 |
-| `mini-daemon/crates/mini-skeleton/src/tools.rs` | 1 |
+| `mini-daemon/crates/mini-skeleton/src/tools_exec_fs.rs` | 1 |

@@ -337,6 +337,14 @@ pub fn record_review_receipt(
     Ok(receipt)
 }
 
+fn is_verifier_role(role: &str) -> bool {
+    let lower = role.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(mini_config::SWARM_ROLE_CLASS_TABLE, |(r, _)| *r == lower)
+        .ok()
+        .flatten()
+        .is_some_and(|(_, cls)| *cls == mini_config::SwarmRoleClass::Verifier)
+}
+
 fn is_verifier_task(task: &TaskSnapshot, has_verdict: bool) -> bool {
     if has_verdict {
         return true;
@@ -345,13 +353,11 @@ fn is_verifier_task(task: &TaskSnapshot, has_verdict: bool) -> bool {
         .extra
         .get("subagentRole")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .is_some_and(|r| r.eq_ignore_ascii_case("reviewer") || r.eq_ignore_ascii_case("verifier"));
+        .is_some_and(is_verifier_role);
     if role_match {
         return true;
     }
-    let owner_role = short_role(&task.current_owner);
-    owner_role.eq_ignore_ascii_case("reviewer") || owner_role.eq_ignore_ascii_case("verifier")
+    is_verifier_role(short_role(&task.current_owner))
 }
 
 fn resolve_live_verifier(

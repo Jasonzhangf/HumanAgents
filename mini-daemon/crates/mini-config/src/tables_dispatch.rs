@@ -515,6 +515,127 @@ pub const NN_CODE_OP_TABLE: &[NnCodeOpSpec] = &[
     nn_code_op("diff_impact", "diff-impact", None, false),
 ];
 
+// @table:decisions id=mini_config.plugin_rpc_timeout object=PluginRpcTimeout
+pub const PLUGIN_RPC_TIMEOUT_TABLE: &[(&str, u64)] = &[
+    ("plugin-zterm", 120),
+    ("plugin-browser", 90),
+    ("plugin-mcp", 60),
+    ("plugin-cua", 60),
+];
+
+// @table:protocols id=mini_config.schedule_op_methods direction=req_out protocol=patrol_rpc
+pub const SCHEDULE_OP_METHOD_TABLE: &[(&str, &str)] = &[
+    ("timers.create", "timers.create"),
+    ("timer.create", "timers.create"),
+    ("timers.cancel", "timers.cancel"),
+    ("timer.cancel", "timers.cancel"),
+    ("timers.list", "timers.list"),
+    ("timer.list", "timers.list"),
+    ("timers.due_check", "timers.due_check"),
+    ("timer.due_check", "timers.due_check"),
+    ("patrol.status", "patrol.status"),
+    ("status", "patrol.status"),
+    ("patrol.list", "patrol.list"),
+    ("list", "patrol.list"),
+    ("patrol.create", "patrol.create"),
+    ("create", "patrol.create"),
+    ("patrol.update", "patrol.update"),
+    ("update", "patrol.update"),
+    ("patrol.toggle", "patrol.toggle"),
+    ("toggle", "patrol.toggle"),
+    ("patrol.delete", "patrol.delete"),
+    ("delete", "patrol.delete"),
+    ("patrol.trigger_now", "patrol.trigger_now"),
+    ("patrol.trigger", "patrol.trigger_now"),
+    ("trigger", "patrol.trigger_now"),
+    ("trigger_now", "patrol.trigger_now"),
+    ("patrol.emit", "patrol.emit"),
+    ("emit", "patrol.emit"),
+    ("patrol.receive", "patrol.receive"),
+    ("receive", "patrol.receive"),
+];
+
+// @table:protocols id=mini_config.zterm_exec_methods direction=req_out protocol=zterm_rpc
+pub const ZTERM_EXEC_METHOD_TABLE: &[(&str, &str)] = &[
+    ("zterm.exec", "zterm.exec"),
+    ("exec", "zterm.exec"),
+    ("zterm.status", "zterm.status"),
+    ("zterm.devices", "zterm.devices"),
+    ("devices", "zterm.devices"),
+    ("zterm.sessions", "zterm.sessions"),
+    ("sessions", "zterm.sessions"),
+    ("zterm.create_session", "zterm.create_session"),
+    ("create_session", "zterm.create_session"),
+    ("zterm.close_session", "zterm.close_session"),
+    ("close_session", "zterm.close_session"),
+    ("zterm.hub_upload", "zterm.hub_upload"),
+    ("hub_upload", "zterm.hub_upload"),
+    ("zterm.deliver", "zterm.hub_upload"),
+    ("deliver", "zterm.hub_upload"),
+    ("zterm.hub_download", "zterm.hub_download"),
+    ("hub_download", "zterm.hub_download"),
+    ("zterm.hub_pull", "zterm.hub_download"),
+    ("hub_pull", "zterm.hub_download"),
+];
+
+// @table:protocols id=mini_config.local_exec_query_ops direction=req_in protocol=local_exec_query
+pub const LOCAL_EXEC_QUERY_OP_TABLE: &[(&str, &str)] = &[
+    ("status", "exec.query"),
+    ("list", "exec.query"),
+    ("jobs", "exec.query"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SwarmRoleClass {
+    Verifier,
+    Worker,
+    Lead,
+}
+
+// @table:decisions id=mini_config.swarm_role_class object=SwarmRoleClass
+pub const SWARM_ROLE_CLASS_TABLE: &[(&str, SwarmRoleClass)] = &[
+    ("reviewer", SwarmRoleClass::Verifier),
+    ("verifier", SwarmRoleClass::Verifier),
+    ("worker", SwarmRoleClass::Worker),
+    ("explicit", SwarmRoleClass::Lead),
+    ("implicit", SwarmRoleClass::Lead),
+];
+
+// @table:decisions id=mini_config.user_reply_tool object=UserReplyTool
+pub const USER_REPLY_TOOL_TABLE: &[(&str, bool)] = &[
+    ("user.reply", false),
+    ("user.present", true),
+];
+
+// @table:decisions id=mini_config.retention_terminal_status object=RetentionTerminalStatus
+pub const RETENTION_TERMINAL_STATUS_TABLE: &[(&str, bool)] = &[
+    ("succeeded", true),
+    ("stopped", true),
+    ("failed", true),
+    ("created", false),
+    ("queued", false),
+    ("running", false),
+    ("waiting", false),
+    ("blocked", false),
+    ("ready_for_review", false),
+];
+
+// @table:decisions id=mini_config.retention_journal_kind object=RetentionJournalKind
+pub const RETENTION_JOURNAL_KIND_TABLE: &[(&str, bool)] = &[
+    ("task.closed", true),
+    ("task.stopped", true),
+    ("task.failed", true),
+    ("task.completed", true),
+    ("task.archived", true),
+    ("task.created", false),
+    ("task.queued", false),
+    ("task.started", false),
+    ("task.running", false),
+    ("task.waiting", false),
+    ("task.reopened", false),
+    ("task.resumed", false),
+];
+
 /// Look up a `journal.jsonl` event projection rule uniquely via `appsdk_table_engine::find_rule`.
 pub fn lookup_task_journal_event(kind: &str) -> Result<Option<&'static TaskJournalEventRule>, &'static str> {
     appsdk_table_engine::find_rule(TASK_JOURNAL_EVENT_TABLE, |row| row.kind == kind)

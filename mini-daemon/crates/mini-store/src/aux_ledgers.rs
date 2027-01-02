@@ -78,7 +78,8 @@ fn sanitize_board_scope(scope_key: &str) -> String {
             }
         })
         .collect();
-    if clean.is_empty() || clean == "." || clean == ".." {
+    const INVALID_SEGMENTS: &[&str] = &["", ".", ".."];
+    if INVALID_SEGMENTS.contains(&clean.as_str()) {
         "default".to_string()
     } else {
         clean
@@ -247,14 +248,11 @@ impl JsonlStore {
                     .unwrap_or("")
                     .to_string();
                 if !id.is_empty() {
+                    const WORKSPACE_KNOWN_FIELDS: &[&str] =
+                        &["id", "projectId", "name", "cwd", "path", "createdAt"];
                     let extra = obj
                         .iter()
-                        .filter(|(k, _)| {
-                            !matches!(
-                                k.as_str(),
-                                "id" | "projectId" | "name" | "cwd" | "path" | "createdAt"
-                            )
-                        })
+                        .filter(|(k, _)| !WORKSPACE_KNOWN_FIELDS.contains(&k.as_str()))
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
                     out.push(WorkspaceRecord {

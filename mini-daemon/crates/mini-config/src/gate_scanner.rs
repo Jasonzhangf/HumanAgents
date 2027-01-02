@@ -9,6 +9,7 @@
 //! 3. Zero silent error discards (`let _ =`)
 //! 4. Zero manual table scans (`_TABLE.iter().find`, `_TABLE.iter().any`, etc.)
 //! 5. Zero hand-written control flow (`if`, `match`, `for`, `while`) when enabled (`mini-operators/src/`)
+//! 6. G15 monotone per-file ratchet for hand-written multi-string branches (`matches!`, `match`, `||` chains)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ pub struct GateConfig {
     pub max_file_loc: usize,
     pub max_total_prod_loc: Option<usize>,
     pub enforce_zero_control_flow: bool,
+    pub g15_ratchet: &'static [(&'static str, usize)],
 }
 
 impl GateConfig {
@@ -29,6 +31,7 @@ impl GateConfig {
             max_file_loc: 1_000,
             max_total_prod_loc: None,
             enforce_zero_control_flow: false,
+            g15_ratchet: &[],
         }
     }
 
@@ -38,6 +41,7 @@ impl GateConfig {
             max_file_loc: 1_000,
             max_total_prod_loc: None,
             enforce_zero_control_flow: true,
+            g15_ratchet: &[],
         }
     }
 
@@ -47,7 +51,13 @@ impl GateConfig {
             max_file_loc: 1_000,
             max_total_prod_loc: Some(300),
             enforce_zero_control_flow: false,
+            g15_ratchet: &[],
         }
+    }
+
+    pub const fn with_g15_ratchet(mut self, ratchet: &'static [(&'static str, usize)]) -> Self {
+        self.g15_ratchet = ratchet;
+        self
     }
 }
 
@@ -350,6 +360,202 @@ fn detect_control_flow_keyword(line: &str) -> Option<&'static str> {
     None
 }
 
+fn strip_comments_and_tests_preserve_strings(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut pending_test = false;
+    let mut test_depth: Option<i32> = None;
+    let mut depth: i32 = 0;
+    let mut block_depth: usize = 0;
+    for raw in src.lines() {
+        let mut line = String::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        let mut in_str = false;
+        let mut escaped = false;
+        while i < bytes.len() {
+            if block_depth > 0 {
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    block_depth += 1;
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    block_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if in_str {
+                let ch = raw[i..].chars().next().unwrap_or(' ');
+                line.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                i += ch.len_utf8();
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth = 1;
+                i += 2;
+                continue;
+            }
+            let ch = raw[i..].chars().next().unwrap_or(' ');
+            if ch == '"' {
+                in_str = true;
+            }
+            line.push(ch);
+            i += ch.len_utf8();
+        }
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with("#[cfg(test)]") {
+            pending_test = true;
+        }
+        let opens = line.bytes().filter(|b| *b == b'{').count() as i32;
+        let closes = line.bytes().filter(|b| *b == b'}').count() as i32;
+        if let Some(d) = test_depth {
+            depth += opens - closes;
+            if depth <= d {
+                test_depth = None;
+            }
+            continue;
+        }
+        if pending_test {
+            if opens > 0 {
+                test_depth = Some(depth);
+                depth += opens - closes;
+                pending_test = false;
+                if depth <= test_depth.unwrap_or(0) {
+                    test_depth = None;
+                }
+            }
+            continue;
+        }
+        depth += opens - closes;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+fn count_string_literals(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut count = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            count += 1;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    count
+}
+
+fn is_string_match_arm(trimmed: &str) -> bool {
+    if !trimmed.starts_with('"') {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let rest = trimmed[i + 1..].trim_start();
+            return rest.starts_with('|') || rest.starts_with("=>");
+        }
+        i += 1;
+    }
+    false
+}
+
+fn count_str_eq_checks(s: &str) -> usize {
+    s.matches("== \"").count() + s.matches("eq_ignore_ascii_case(\"").count()
+}
+
+pub(crate) fn detect_g15_multi_string_branch_lines(lines: &[&str]) -> Vec<usize> {
+    let mut hits = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let s = line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if let Some(pos) = s.find("matches!(") {
+            let mut win = s[pos + "matches!(".len()..].to_string();
+            for next in lines.iter().skip(idx + 1).take(3) {
+                if win.contains(')') {
+                    break;
+                }
+                win.push(' ');
+                win.push_str(next.trim());
+            }
+            let inner = win.split(')').next().unwrap_or("");
+            if let Some((_, pat)) = inner.split_once(',') {
+                if count_string_literals(pat) >= 2 {
+                    hits.push(idx + 1);
+                    continue;
+                }
+            }
+        }
+        if (s.contains("== \"") || s.contains("eq_ignore_ascii_case(\""))
+            && (s.starts_with("if ")
+                || s.starts_with("} else if ")
+                || s.starts_with("let ")
+                || s.starts_with("return "))
+        {
+            let next = lines.get(idx + 1).map(|l| l.trim()).unwrap_or("");
+            let win = if s.contains("||") || next.starts_with("||") {
+                format!("{s} {next}")
+            } else {
+                String::new()
+            };
+            if !win.is_empty() && count_str_eq_checks(&win) >= 2 {
+                hits.push(idx + 1);
+                continue;
+            }
+        }
+        if s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|t| t == "match")
+        {
+            let mut arms = 0usize;
+            for follow in lines.iter().skip(idx + 1).take(40) {
+                let fs = follow.trim();
+                if fs.starts_with('}') {
+                    break;
+                }
+                if is_string_match_arm(fs) {
+                    arms += 1;
+                }
+            }
+            if arms >= 2 {
+                hits.push(idx + 1);
+            }
+        }
+    }
+    hits
+}
+
 /// Scan `src_dir` and return all gate violations.
 pub fn scan_crate(src_dir: &Path, cfg: &GateConfig) -> Vec<GateViolation> {
     let mut files = Vec::new();
@@ -376,6 +582,35 @@ pub fn scan_crate(src_dir: &Path, cfg: &GateConfig) -> Vec<GateViolation> {
         let prod = strip_comments_strings_and_tests(&raw);
         let lines: Vec<&str> = prod.lines().collect();
         total_prod_loc += lines.len();
+
+        let rel = file
+            .strip_prefix(src_dir)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel != "gate_scanner.rs" && !rel.ends_with("_tests.rs") {
+            let g15_src = strip_comments_and_tests_preserve_strings(&raw);
+            let g15_lines: Vec<&str> = g15_src.lines().collect();
+            let g15_hits = detect_g15_multi_string_branch_lines(&g15_lines);
+            let allowed = cfg
+                .g15_ratchet
+                .iter()
+                .find(|(p, _)| *p == rel)
+                .map(|(_, n)| *n)
+                .unwrap_or(0);
+            if g15_hits.len() > allowed {
+                violations.push(GateViolation {
+                    file: file.clone(),
+                    line: g15_hits.first().copied().unwrap_or(1),
+                    rule: "G15_HANDWRITTEN_STRING_BRANCH",
+                    detail: format!(
+                        "{rel}: {} multi-string branch(es) exceed G15 ratchet limit {allowed} (lines {:?})",
+                        g15_hits.len(),
+                        g15_hits
+                    ),
+                });
+            }
+        }
 
         for (idx, line) in lines.iter().enumerate() {
             let line_no = idx + 1;
@@ -542,5 +777,19 @@ mod inner_tests {
         assert!(contains_manual_table_scan(&sample, 3));
         assert!(contains_prod_panic(sample[4]));
         assert!(contains_prod_allow(sample[5]));
+    }
+
+    #[test]
+    fn detects_g15_multi_string_branches() {
+        let sample = [
+            "if matches!(op, \"a\" | \"b\") {",
+            "if name == \"x\" || name == \"y\" {",
+            "match kind {",
+            "    \"one\" => 1,",
+            "    \"two\" => 2,",
+            "    _ => 0,",
+            "}",
+        ];
+        assert_eq!(detect_g15_multi_string_branch_lines(&sample), vec![1, 2, 3]);
     }
 }

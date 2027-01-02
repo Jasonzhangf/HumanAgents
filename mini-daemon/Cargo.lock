@@ -794,6 +794,7 @@ dependencies = [
 name = "mini-store"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "bytes",
  "chrono",
  "mini-config",

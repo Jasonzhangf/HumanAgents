@@ -8,6 +8,8 @@ pub mod config_loader;
 pub mod error;
 pub(crate) mod idempotency;
 pub mod ledger;
+mod ledger_cold;
+pub mod ledger_snapshot;
 pub mod memory_store;
 pub mod retention;
 pub mod wal;
