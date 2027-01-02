@@ -6,6 +6,7 @@
 
 mod anthropic_cache;
 mod client;
+mod client_helpers;
 mod codex_oauth;
 mod echo;
 mod sse_parser;

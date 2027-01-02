@@ -167,12 +167,27 @@ pub fn offload_terminal_task_dir(
     Ok(true)
 }
 
+fn lookup_bool_rule(table: &[(&str, bool)], key: &str) -> Option<bool> {
+    appsdk_table_engine::find_rule(table, |(k, _)| *k == key)
+        .ok()
+        .flatten()
+        .map(|(_, val)| *val)
+}
+
+fn status_is_terminal(status: &str) -> Option<bool> {
+    lookup_bool_rule(mini_config::RETENTION_TERMINAL_STATUS_TABLE, status)
+}
+
+fn journal_kind_is_terminal(kind: &str) -> Option<bool> {
+    lookup_bool_rule(mini_config::RETENTION_JOURNAL_KIND_TABLE, kind)
+}
+
 fn task_dir_is_terminal(task_dir: &Path) -> bool {
     let snap_path = task_dir.join("snapshot.json");
     if let Ok(raw) = fs::read_to_string(&snap_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(status) = val.get("status").and_then(Value::as_str) {
-                return matches!(status, "succeeded" | "stopped" | "failed");
+                return status_is_terminal(status).unwrap_or(false);
             }
         }
     }
@@ -188,11 +203,8 @@ fn task_dir_is_terminal(task_dir: &Path) -> bool {
             continue;
         }
         if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
-            if matches!(kind, "task.closed" | "task.stopped" | "task.failed" | "task.completed" | "task.archived") {
-                return true;
-            }
-            if matches!(kind, "task.created" | "task.queued" | "task.started" | "task.running" | "task.waiting" | "task.reopened" | "task.resumed") {
-                return false;
+            if let Some(terminal) = journal_kind_is_terminal(kind) {
+                return terminal;
             }
             if kind == "checkpoint" {
                 if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
@@ -202,7 +214,7 @@ fn task_dir_is_terminal(task_dir: &Path) -> bool {
                         .or_else(|| map.get("status").or_else(|| map.get("outcome")))
                         .and_then(Value::as_str);
                     if let Some(s) = st {
-                        return matches!(s, "succeeded" | "stopped" | "failed");
+                        return status_is_terminal(s).unwrap_or(false);
                     }
                 }
             }

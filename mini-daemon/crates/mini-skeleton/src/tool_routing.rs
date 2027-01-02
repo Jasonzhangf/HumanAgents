@@ -3,7 +3,10 @@
 
 use crate::plugin_host::PluginHost;
 use crate::tools::{ToolDispatchResult, ToolExecContext};
-use mini_config::{NnCodeOpSpec, NN_CODE_OP_TABLE};
+use mini_config::{
+    NnCodeOpSpec, LOCAL_EXEC_QUERY_OP_TABLE, NN_CODE_OP_TABLE, PLUGIN_RPC_TIMEOUT_TABLE,
+    SCHEDULE_OP_METHOD_TABLE, ZTERM_EXEC_METHOD_TABLE,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::time::Duration;
@@ -16,12 +19,11 @@ pub(crate) fn resolve_plugin_rpc_timeout(plugin_id: &str, params: &Value) -> Dur
     if let Some(ms) = params.get("timeoutMs").and_then(Value::as_u64).filter(|ms| *ms > 0) {
         return Duration::from_millis(ms.clamp(MIN_RPC_TIMEOUT_MS, MAX_RPC_TIMEOUT_MS));
     }
-    let default_secs = match plugin_id {
-        "plugin-zterm" => 120,
-        "plugin-browser" => 90,
-        "plugin-mcp" | "plugin-cua" => 60,
-        _ => 30,
-    };
+    let default_secs = appsdk_table_engine::find_rule(PLUGIN_RPC_TIMEOUT_TABLE, |(id, _)| *id == plugin_id)
+        .ok()
+        .flatten()
+        .map(|(_, s)| *s)
+        .unwrap_or(30);
     Duration::from_secs(default_secs)
 }
 
@@ -39,43 +41,22 @@ pub(crate) async fn forward_tool_plugin(
     }
 }
 
+fn lookup_method_alias(table: &[(&str, &'static str)], raw_op: &str) -> Option<&'static str> {
+    let key = raw_op.trim();
+    appsdk_table_engine::find_rule(table, |(k, _)| *k == key)
+        .ok()
+        .flatten()
+        .map(|(_, m)| *m)
+}
+
 /// Map `schedule.op` `op` names (canonical + short aliases) to `plugin-patrol` RPC methods.
 pub(crate) fn resolve_schedule_method(raw_op: &str) -> Option<&'static str> {
-    match raw_op.trim() {
-        "timers.create" | "timer.create" => Some("timers.create"),
-        "timers.cancel" | "timer.cancel" => Some("timers.cancel"),
-        "timers.list" | "timer.list" => Some("timers.list"),
-        "timers.due_check" | "timer.due_check" => Some("timers.due_check"),
-        "patrol.status" | "status" => Some("patrol.status"),
-        "patrol.list" | "list" => Some("patrol.list"),
-        "patrol.create" | "create" => Some("patrol.create"),
-        "patrol.update" | "update" => Some("patrol.update"),
-        "patrol.toggle" | "toggle" => Some("patrol.toggle"),
-        "patrol.delete" | "delete" => Some("patrol.delete"),
-        "patrol.trigger_now" | "patrol.trigger" | "trigger" | "trigger_now" => {
-            Some("patrol.trigger_now")
-        }
-        "patrol.emit" | "emit" => Some("patrol.emit"),
-        "patrol.receive" | "receive" => Some("patrol.receive"),
-        _ => None,
-    }
+    lookup_method_alias(SCHEDULE_OP_METHOD_TABLE, raw_op)
 }
 
 /// Map remote `exec.op` `op` names (canonical + short aliases) to `plugin-zterm` RPC methods.
 pub(crate) fn resolve_zterm_exec_method(raw_op: &str) -> Option<&'static str> {
-    match raw_op.trim() {
-        "zterm.exec" | "exec" => Some("zterm.exec"),
-        "zterm.status" => Some("zterm.status"),
-        "zterm.devices" | "devices" => Some("zterm.devices"),
-        "zterm.sessions" | "sessions" => Some("zterm.sessions"),
-        "zterm.create_session" | "create_session" => Some("zterm.create_session"),
-        "zterm.close_session" | "close_session" => Some("zterm.close_session"),
-        "zterm.hub_upload" | "hub_upload" | "zterm.deliver" | "deliver" => Some("zterm.hub_upload"),
-        "zterm.hub_download" | "hub_download" | "zterm.hub_pull" | "hub_pull" => {
-            Some("zterm.hub_download")
-        }
-        _ => None,
-    }
+    lookup_method_alias(ZTERM_EXEC_METHOD_TABLE, raw_op)
 }
 
 /// Route `schedule.op` to the matching `plugin-patrol` method, auto-injecting `taskId`/`projectId`.
@@ -135,7 +116,12 @@ pub(crate) async fn exec_managed_or_zterm_op(
     ctx: &ToolExecContext,
 ) -> ToolDispatchResult {
     let raw_op = args.get("op").and_then(Value::as_str).unwrap_or("list");
-    if matches!(raw_op.trim(), "status" | "list" | "jobs") {
+    let key = raw_op.trim();
+    if appsdk_table_engine::find_rule(LOCAL_EXEC_QUERY_OP_TABLE, |(k, _)| *k == key)
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return query_local_exec_jobs(args, ctx);
     }
     let Some(method) = resolve_zterm_exec_method(raw_op) else {

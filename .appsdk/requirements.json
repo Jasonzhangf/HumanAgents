@@ -1484,9 +1484,36 @@
         "version": 1
       },
       "version": 55
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "继续执行：拆解临界大文件并接入 G15 单向棘轮",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-gov-mini-daemon-phase3a-20270102",
+        "requirement_id": "humanagent-gov-mini-daemon-phase3a",
+        "text": "Split all 10 critical mini-daemon files >= 940 LOC into cohesive submodules below 700 LOC, table-ize the first wave of G15 multi-string branches, and wire compile-time G15 monotone per-file ratchets across all 14 build.rs files.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-mini-daemon-phase3a\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/swarm_closure.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "继续执行：拆解临界大文件并接入 G15 单向棘轮",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "requirement_id": "humanagent-gov-mini-daemon-phase3a",
+        "status": "active",
+        "text": "Split all 10 critical mini-daemon files >= 940 LOC into cohesive submodules below 700 LOC, table-ize the first wave of G15 multi-string branches, and wire compile-time G15 monotone per-file ratchets across all 14 build.rs files.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-mini-daemon-phase3a\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/swarm_closure.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests --quiet\"}",
+        "version": 1
+      },
+      "version": 56
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 55
+  "version": 56
 }
