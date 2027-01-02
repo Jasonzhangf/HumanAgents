@@ -72,13 +72,34 @@ async fn ota_release_artifacts_notify_pull_upgrade_and_updates_traversal() {
     let r = client.post(format!("{base}/api/daemon/update/pull")).send().await.expect("pull empty");
     assert_eq!(r.status(), StatusCode::CONFLICT);
 
-    // Notify with missing version -> 400.
+    // Notify with missing or traversal version -> 400.
     let r = client
         .post(format!("{base}/api/daemon/update/notify"))
         .json(&json!({}))
         .send()
         .await
         .expect("notify bad");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = client
+        .post(format!("{base}/api/daemon/update/notify"))
+        .json(&json!({ "version": "../bad" }))
+        .send()
+        .await
+        .expect("notify traversal");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = client
+        .post(format!("{base}/api/daemon/update/pull"))
+        .json(&json!({ "version": "../bad" }))
+        .send()
+        .await
+        .expect("pull traversal");
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = client
+        .post(format!("{base}/api/daemon/upgrade"))
+        .body("{bad")
+        .send()
+        .await
+        .expect("upgrade bad json");
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 
     // Notify with valid version, pull without artifact -> 404.
@@ -386,20 +407,21 @@ async fn mcp_subscriptions_crud_and_cua_routes_and_safety_guard_and_query_501() 
         .expect("json");
     assert_eq!(sg_init["hostRedlineEnforced"], true);
 
-    let sg_bad = client
-        .put(format!("{base}/api/safety-guard"))
-        .json(&json!({ "mode": "off" }))
-        .send()
-        .await
-        .expect("sg bad");
-    assert_eq!(sg_bad.status(), StatusCode::BAD_REQUEST);
-    let sg_bad2 = client
-        .put(format!("{base}/api/safety-guard"))
-        .json(&json!({ "hostRedlineEnforced": false }))
-        .send()
-        .await
-        .expect("sg bad2");
-    assert_eq!(sg_bad2.status(), StatusCode::BAD_REQUEST);
+    for bad_patch in [
+        json!({ "mode": "off" }),
+        json!({ "mode": "OFF" }),
+        json!({ "mode": "Disabled" }),
+        json!({ "enabled": false }),
+        json!({ "hostRedlineEnforced": false }),
+    ] {
+        let sg_bad = client
+            .put(format!("{base}/api/safety-guard"))
+            .json(&bad_patch)
+            .send()
+            .await
+            .expect("sg bad");
+        assert_eq!(sg_bad.status(), StatusCode::BAD_REQUEST, "expected 400 for {bad_patch}");
+    }
 
     let sg_ok: Value = client
         .put(format!("{base}/api/safety-guard"))

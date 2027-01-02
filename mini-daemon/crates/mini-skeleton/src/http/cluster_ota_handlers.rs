@@ -516,8 +516,11 @@ pub async fn daemon_update_notify(
     State(rt): State<Arc<MiniRuntime>>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(version) = crate::tools::first_non_empty_str(&body, &["version", "releaseId"]) else {
+    let Some(raw_version) = crate::tools::first_non_empty_str(&body, &["version", "releaseId"]) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "MISSING_VERSION" })));
+    };
+    let Ok(version) = validate_safe_id(raw_version, "version") else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "INVALID_VERSION" })));
     };
     let notification = json!({
         "version": version,
@@ -561,8 +564,11 @@ pub async fn daemon_update_pull(
                 .and_then(|n| n.get("version").and_then(Value::as_str))
                 .map(str::to_string)
         });
-    let Some(version) = version.filter(|s| !s.trim().is_empty()) else {
+    let Some(raw_version) = version.filter(|s| !s.trim().is_empty()) else {
         return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "NO_UPDATE_AVAILABLE" })));
+    };
+    let Ok(version) = validate_safe_id(&raw_version, "version") else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "INVALID_VERSION" })));
     };
     let source_url = crate::tools::first_non_empty_str(&parsed, &["sourceUrl"])
         .map(str::to_string)
@@ -622,10 +628,15 @@ pub async fn daemon_upgrade(
     let confirm = if body.is_empty() {
         false
     } else {
-        serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| v.get("confirm").and_then(Value::as_bool))
-            .unwrap_or(false)
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(v) => v.get("confirm").and_then(Value::as_bool).unwrap_or(false),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": format!("INVALID_JSON_BODY: {e}") })),
+                );
+            }
+        }
     };
     execute_local_upgrade(&rt, confirm)
 }

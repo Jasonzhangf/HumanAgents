@@ -559,18 +559,6 @@ pub async fn list_providers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     }))
 }
 
-pub async fn providers_health(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    super::cluster_ota_handlers::providers_health(State(rt)).await
-}
-
-pub async fn stats_usage(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    super::cluster_ota_handlers::stats_usage(State(rt)).await
-}
-
-pub async fn system_metrics(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    super::cluster_ota_handlers::system_metrics(State(rt)).await
-}
-
 pub async fn ui_schema() -> Json<Value> {
     let mut schema = mini_config::build_ha_ui_schema_value();
     if let Some(obj) = schema.as_object_mut() {
@@ -629,10 +617,6 @@ pub async fn meta_info(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 
 pub async fn nodes_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     Json(super::legacy_compat::build_nodes_json(&rt))
-}
-
-pub async fn cluster_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    crate::cluster::get_cluster_status(State(rt)).await
 }
 
 pub async fn acp_handler(

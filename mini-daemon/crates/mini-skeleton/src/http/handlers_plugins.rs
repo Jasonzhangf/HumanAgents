@@ -575,13 +575,7 @@ fn default_safety_guard_config() -> Value {
     })
 }
 
-pub async fn safety_guard_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    let settings = super::op_kernel_handlers::load_settings_obj(&rt);
-    let mut cfg = settings
-        .get("safetyGuard")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(default_safety_guard_config);
+fn normalize_safety_guard(cfg: &mut Value) {
     if let Some(obj) = cfg.as_object_mut() {
         obj.insert("ok".to_string(), json!(true));
         obj.insert("hostRedlineEnforced".to_string(), json!(true));
@@ -589,6 +583,16 @@ pub async fn safety_guard_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Val
         obj.entry("mode".to_string())
             .or_insert_with(|| json!("host_redline_only"));
     }
+}
+
+pub async fn safety_guard_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
+    let settings = super::op_kernel_handlers::load_settings_obj(&rt);
+    let mut cfg = settings
+        .get("safetyGuard")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(default_safety_guard_config);
+    normalize_safety_guard(&mut cfg);
     Json(cfg)
 }
 
@@ -602,14 +606,12 @@ pub async fn safety_guard_update(
             Json(json!({ "ok": false, "error": "SAFETY_GUARD_BODY_MUST_BE_OBJECT" })),
         );
     };
-    let disables_redline = patch
-        .get("hostRedlineEnforced")
-        .and_then(Value::as_bool)
-        == Some(false)
+    let disables_redline = patch.get("hostRedlineEnforced").and_then(Value::as_bool) == Some(false)
+        || patch.get("enabled").and_then(Value::as_bool) == Some(false)
         || patch
             .get("mode")
             .and_then(Value::as_str)
-            .is_some_and(|m| DISALLOWED_SAFETY_MODES.contains(&m.trim()));
+            .is_some_and(|m| DISALLOWED_SAFETY_MODES.contains(&m.trim().to_ascii_lowercase().as_str()));
     if disables_redline {
         return (
             StatusCode::BAD_REQUEST,
@@ -632,10 +634,10 @@ pub async fn safety_guard_update(
                 obj.insert(k.clone(), v.clone());
             }
         }
-        obj.insert("hostRedlineEnforced".to_string(), json!(true));
-        obj.entry("enabled".to_string()).or_insert_with(|| json!(true));
-        obj.entry("mode".to_string())
-            .or_insert_with(|| json!("host_redline_only"));
+    }
+    normalize_safety_guard(&mut next);
+    if let Some(obj) = next.as_object_mut() {
+        obj.remove("ok");
     }
     settings.insert("safetyGuard".to_string(), next.clone());
     if let Err(e) = rt.store.save_runtime_settings(&Value::Object(settings)) {
@@ -644,9 +646,7 @@ pub async fn safety_guard_update(
             Json(json!({ "ok": false, "error": e.to_string() })),
         );
     }
-    if let Some(obj) = next.as_object_mut() {
-        obj.insert("ok".to_string(), json!(true));
-    }
+    normalize_safety_guard(&mut next);
     (StatusCode::OK, Json(next))
 }
 
