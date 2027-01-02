@@ -393,25 +393,29 @@ async fn dispatch_kernel_op(
         Some(KernelResource::ApprovalInbox) => {
             let target_task = body.get("taskId").and_then(Value::as_str).unwrap_or(id);
             if let Some(existing) = rt.store.snapshot().tasks.get(target_task).cloned() {
+                let is_terminal = matches!(
+                    existing.status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                );
+                let (ev, journal_kind) = if is_terminal {
+                    (TaskEvent::Reopen, "task.reopened")
+                } else {
+                    (TaskEvent::Resume, "task.queued")
+                };
                 let updated = rt
-                    .store
-                    .cas_update_task(target_task, existing.owner_epoch, |t| {
-                        t.pending_ask = None;
-                        t.pending_approval = None;
-                        let ev = if matches!(
-                            t.status,
-                            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                        ) {
-                            TaskEvent::Reopen
-                        } else {
-                            TaskEvent::Resume
-                        };
-                        if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, ev) {
-                            crate::util::log_warn("approval_inbox fsm task transition rejected", err);
-                        }
-                        t.stage = TaskStage::Dispatching;
-                    })
-                    .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+                    .try_transition_task_cas_durable(
+                        target_task,
+                        existing.owner_epoch,
+                        ev,
+                        journal_kind,
+                        BTreeMap::from([("reason".to_string(), json!("approval_inbox"))]),
+                        |t| {
+                            t.pending_ask = None;
+                            t.pending_approval = None;
+                            t.stage = TaskStage::Dispatching;
+                        },
+                    )
+                    .map_err(|e| (StatusCode::CONFLICT, e))?;
                 Ok(json!({ "ok": true, "op": op_key, "task": updated }))
             } else {
                 Ok(json!({ "ok": true, "op": op_key, "id": id }))

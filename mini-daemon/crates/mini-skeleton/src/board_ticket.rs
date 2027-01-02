@@ -641,7 +641,7 @@ pub fn apply_ticket_op(
     body: &Value,
 ) -> Result<Value, String> {
     let ts = now_rfc3339();
-    let mut ticket = rt
+    let ticket = rt
         .store
         .get_ticket(ticket_id)
         .map_err(|e| e.to_string())?
@@ -721,7 +721,10 @@ pub fn apply_ticket_op(
         },
     )?;
 
-    ticket.status = outcome.to;
+    let mut ticket = TicketRecord {
+        status: outcome.to,
+        ..ticket
+    };
     ticket.advisory = outcome.advisory.map(ToOwned::to_owned);
     if let Some(res) = body.get("resolution").and_then(Value::as_str) {
         ticket.resolution = Some(res.to_string());

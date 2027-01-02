@@ -341,17 +341,45 @@ pub async fn execute_reasoning_turn(
                 (h, format!("backend={backend_used} reply_bytes={}", reply.len()))
             }
             Some(crate::g15_tables::ReasoningDagOp::AdjudicateToolMask) => {
+                let normalized_role = crate::g15_tables::normalize_runtime_role(&req.role);
                 let role_allowed = pinned
                     .bundle
                     .role_prompts
-                    .get(&req.role)
+                    .get(normalized_role)
                     .map(|r| r.allowed_tools.clone())
                     .unwrap_or_default();
                 let mut denied = 0usize;
                 for tc in &req.tool_calls {
                     let known = TOOL_SCHEMA_V2_MANIFEST.iter().any(|t| t.name == tc.name);
-                    let permitted =
-                        known && (role_allowed.is_empty() || role_allowed.contains(&tc.name));
+                    let mask_ok = known && !role_allowed.is_empty() && role_allowed.contains(&tc.name);
+                    let matrix_ok = if mask_ok {
+                        let has_row = appsdk_table_engine::find_rule(
+                            mini_config::PERMISSION_MATRIX,
+                            |row| row.actor == normalized_role && row.channel == "tool" && row.target == tc.name,
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some();
+                        if has_row {
+                            let wire = mini_operators::PermissionWire::new(
+                                normalized_role,
+                                "tool",
+                                &tc.name,
+                                false,
+                                false,
+                            );
+                            mini_operators::perm_authorize_matrix(
+                                &mini_operators::DEFAULT_PERMISSION_POLICY,
+                                wire,
+                            )
+                            .is_ok()
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    };
+                    let permitted = mask_ok && matrix_ok;
                     if permitted {
                         approved_tools.push(tc.clone());
                     } else {

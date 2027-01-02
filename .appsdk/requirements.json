@@ -1538,9 +1538,63 @@
         "version": 1
       },
       "version": 57
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "Register FEAT-w12-p0-compliance-durability for Wave 1 & 2 mini-skeleton P0 compliance + durability fixes and enable G_NO_WILD_STATUS_WRITE in mini-skeleton/build.rs",
+          "role": "user",
+          "source": "swarm coordinator instruction #167 (2027-01-02)"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-w12-p0-compliance-durability-20270102",
+        "requirement_id": "humanagent-w12-p0-compliance-durability",
+        "text": "Wave 1 & 2 mini-skeleton P0 compliance + durability fixes: fail-closed FSM + WAL-before-memory, role normalization + fail-closed tool mask + PERMISSION_MATRIX + intakePaused + explicit agentAllowedPaths, pre-flight in_flight tool idempotency + dangling tool.call recovery, hot-boot hydration + crash_count persistence, and enable G_NO_WILD_STATUS_WRITE.\nappsdk-feature: {\"feature_id\":\"FEAT-w12-p0-compliance-durability\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/boot_recovery.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p mini-skeleton --lib --bins --tests --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "Register FEAT-w12-p0-compliance-durability for Wave 1 & 2 mini-skeleton P0 compliance + durability fixes and enable G_NO_WILD_STATUS_WRITE in mini-skeleton/build.rs",
+          "role": "user",
+          "source": "swarm coordinator instruction #167 (2027-01-02)"
+        },
+        "requirement_id": "humanagent-w12-p0-compliance-durability",
+        "status": "active",
+        "text": "Wave 1 & 2 mini-skeleton P0 compliance + durability fixes: fail-closed FSM + WAL-before-memory, role normalization + fail-closed tool mask + PERMISSION_MATRIX + intakePaused + explicit agentAllowedPaths, pre-flight in_flight tool idempotency + dangling tool.call recovery, hot-boot hydration + crash_count persistence, and enable G_NO_WILD_STATUS_WRITE.\nappsdk-feature: {\"feature_id\":\"FEAT-w12-p0-compliance-durability\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/boot_recovery.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p mini-skeleton --lib --bins --tests --quiet\"}",
+        "version": 1
+      },
+      "version": 58
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "Include board_ticket.rs in FEAT-w12-p0-compliance-durability (required for G_NO_WILD_STATUS_WRITE enabled per coordinator #167)",
+          "role": "user",
+          "source": "swarm coordinator instruction #167 (2027-01-02)"
+        },
+        "base_version": 1,
+        "operation": "replace",
+        "project_id": "humanagent",
+        "request_id": "humanagent-w12-p0-compliance-durability-v2-20270102",
+        "requirement_id": "humanagent-w12-p0-compliance-durability",
+        "text": "Wave 1 & 2 mini-skeleton P0 compliance + durability fixes: fail-closed FSM + WAL-before-memory, role normalization + fail-closed tool mask + PERMISSION_MATRIX + intakePaused + explicit agentAllowedPaths, pre-flight in_flight tool idempotency + dangling tool.call recovery, hot-boot hydration + crash_count persistence, and enable G_NO_WILD_STATUS_WRITE (replacing direct ticket.status = outcome.to with struct update in board_ticket.rs).\nappsdk-feature: {\"feature_id\":\"FEAT-w12-p0-compliance-durability\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/boot_recovery.rs\",\"mini-daemon/crates/mini-skeleton/src/board_ticket.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p mini-skeleton --lib --bins --tests --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "Include board_ticket.rs in FEAT-w12-p0-compliance-durability (required for G_NO_WILD_STATUS_WRITE enabled per coordinator #167)",
+          "role": "user",
+          "source": "swarm coordinator instruction #167 (2027-01-02)"
+        },
+        "requirement_id": "humanagent-w12-p0-compliance-durability",
+        "status": "active",
+        "text": "Wave 1 & 2 mini-skeleton P0 compliance + durability fixes: fail-closed FSM + WAL-before-memory, role normalization + fail-closed tool mask + PERMISSION_MATRIX + intakePaused + explicit agentAllowedPaths, pre-flight in_flight tool idempotency + dangling tool.call recovery, hot-boot hydration + crash_count persistence, and enable G_NO_WILD_STATUS_WRITE (replacing direct ticket.status = outcome.to with struct update in board_ticket.rs).\nappsdk-feature: {\"feature_id\":\"FEAT-w12-p0-compliance-durability\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/runtime.rs\",\"mini-daemon/crates/mini-skeleton/src/queue_pump.rs\",\"mini-daemon/crates/mini-skeleton/src/turn_loop.rs\",\"mini-daemon/crates/mini-skeleton/src/boot_recovery.rs\",\"mini-daemon/crates/mini-skeleton/src/board_ticket.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p mini-skeleton --lib --bins --tests --quiet\"}",
+        "version": 2
+      },
+      "version": 59
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 57
+  "version": 59
 }

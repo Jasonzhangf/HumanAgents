@@ -194,11 +194,11 @@ pub async fn execute_tool_v2(
     .flatten()
     .map(|r| r.kind);
     match kind {
-        Some(T::ReadFile) => exec_read_file(args, &ctx.workspace_root),
-        Some(T::ReadImage) => exec_read_image(args, &ctx.workspace_root),
-        Some(T::WriteFile) => exec_write_file(args, &ctx.workspace_root),
-        Some(T::EditFile) => exec_edit_file(args, &ctx.workspace_root),
-        Some(T::FsOp) => exec_fs_op(args, &ctx.workspace_root),
+        Some(T::ReadFile) => exec_read_file(args, ctx),
+        Some(T::ReadImage) => exec_read_image(args, ctx),
+        Some(T::WriteFile) => exec_write_file(args, ctx),
+        Some(T::EditFile) => exec_edit_file(args, ctx),
+        Some(T::FsOp) => exec_fs_op(args, ctx),
         Some(T::ExecCommand) => exec_managed_command(args, ctx).await,
         Some(T::ExecOp) => crate::tool_routing::exec_managed_or_zterm_op(args, ctx).await,
         Some(T::ScheduleOp) => crate::tool_routing::exec_schedule_op(args, ctx).await,

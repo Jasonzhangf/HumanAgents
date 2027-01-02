@@ -193,8 +193,8 @@ async fn swarm_spawn_emits_duplicate_owner_and_worktree_advisories_and_cleanup_a
     let second_id = second["task"]["taskId"].as_str().expect("second id").to_string();
     for op in ["close", "stop", "archive"] {
         let mut t = rt.store.snapshot().tasks[&second_id].clone();
-        t.status = TaskStatus::Waiting;
-        t.stage = TaskStage::WaitingUser;
+        t.status = TaskStatus::ReadyForReview;
+        t.stage = TaskStage::ReadyForReview;
         t.extra.remove("lastLifecycleAdvisory");
         rt.store.update_task_in_memory(t);
 

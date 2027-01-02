@@ -296,7 +296,13 @@ pub fn attach_inline_skills_if_mentioned(data_root: &Path, text: &str) -> String
     }
 }
 
-fn format_journal_delta_lines(entries: &[JournalEntry]) -> Vec<String> {
+pub fn format_journal_delta_lines(entries: &[JournalEntry]) -> Vec<String> {
+    let completed_call_ids: std::collections::BTreeSet<&str> = entries
+        .iter()
+        .filter(|e| e.kind == "tool.result")
+        .filter_map(|e| e.data.get("callId").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut lines = Vec::new();
     for e in entries {
         let fmt = appsdk_table_engine::find_rule(
@@ -307,6 +313,15 @@ fn format_journal_delta_lines(entries: &[JournalEntry]) -> Vec<String> {
         .flatten()
         .map(|r| r.format);
         match fmt {
+            Some(crate::g15_tables::JournalDeltaFormat::ToolCall) => {
+                let call_id = e.data.get("callId").and_then(Value::as_str).unwrap_or("");
+                if !call_id.is_empty() && !completed_call_ids.contains(call_id) {
+                    let name = e.data.get("name").and_then(Value::as_str).unwrap_or("tool");
+                    lines.push(format!(
+                        "[tool:{name} status=interrupted_in_flight callId={call_id}] verify prior side effects before repeating"
+                    ));
+                }
+            }
             Some(crate::g15_tables::JournalDeltaFormat::ToolResult) => {
                 let name = e.data.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let ok = e.data.get("ok").and_then(Value::as_bool).unwrap_or(true);

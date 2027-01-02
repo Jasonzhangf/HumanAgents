@@ -146,33 +146,28 @@ impl MiniRuntime {
                 continue;
             }
             let stamp = now_rfc3339();
-            let updated = match self.cas_update_task_with_retry(tid, existing.owner_epoch, |t| {
-                if let Err(err) =
-                    mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Stop)
-                {
-                    crate::util::log_warn("fsm task transition rejected", err);
-                }
-                t.stage = TaskStage::Dispatching;
-                t.updated_at = stamp.clone();
-                t.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
-            }) {
-                Ok(u) => u,
-                Err(err) => {
-                    log_warn(&format!("stop_task_ids_for_pause cas {tid}"), err);
-                    continue;
-                }
-            };
-            if let Err(err) = self.store.append_journal_entry(
+            let updated = match self.try_transition_task_cas_durable(
                 tid,
+                existing.owner_epoch,
+                TaskEvent::Stop,
                 "task.stopped",
                 BTreeMap::from([
                     ("reason".to_string(), json!(reason)),
                     ("paused".to_string(), json!(true)),
                     ("stage".to_string(), json!("dispatching")),
                 ]),
+                |t| {
+                    t.stage = TaskStage::Dispatching;
+                    t.updated_at = stamp.clone();
+                    t.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
+                },
             ) {
-                log_warn(&format!("append task.stopped for {tid}"), err);
-            }
+                Ok(u) => u,
+                Err(err) => {
+                    log_warn(&format!("stop_task_ids_for_pause durable stop {tid}"), err);
+                    continue;
+                }
+            };
             self.publish_task_updated_inline(&updated);
             stopped.push(tid.clone());
         }
@@ -241,28 +236,10 @@ impl MiniRuntime {
                 existing.status,
                 TaskStatus::Stopped | TaskStatus::Succeeded | TaskStatus::Failed
             );
-            let stamp = now_rfc3339();
-            let updated = match self.cas_update_task_with_retry(&tid, existing.owner_epoch, |t| {
-                let ev = if matches!(
-                    t.status,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                ) {
-                    TaskEvent::Reopen
-                } else {
-                    TaskEvent::Resume
-                };
-                if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, ev) {
-                    crate::util::log_warn("fsm task transition rejected", err);
-                }
-                t.stage = TaskStage::Dispatching;
-                t.updated_at = stamp.clone();
-                t.extra.remove("pausedFreeze");
-            }) {
-                Ok(u) => u,
-                Err(err) => {
-                    log_warn(&format!("resume cas update {tid}"), err);
-                    continue;
-                }
+            let ev = if was_stopped {
+                TaskEvent::Reopen
+            } else {
+                TaskEvent::Resume
             };
             let (ev_kind, ev_data) = if was_stopped {
                 (
@@ -278,9 +255,25 @@ impl MiniRuntime {
                     BTreeMap::from([("reason".to_string(), json!(reason))]),
                 )
             };
-            if let Err(err) = self.store.append_journal_entry(&tid, ev_kind, ev_data) {
-                log_warn(&format!("append {ev_kind} for {tid}"), err);
-            }
+            let stamp = now_rfc3339();
+            let updated = match self.try_transition_task_cas_durable(
+                &tid,
+                existing.owner_epoch,
+                ev,
+                ev_kind,
+                ev_data,
+                |t| {
+                    t.stage = TaskStage::Dispatching;
+                    t.updated_at = stamp.clone();
+                    t.extra.remove("pausedFreeze");
+                },
+            ) {
+                Ok(u) => u,
+                Err(err) => {
+                    log_warn(&format!("resume durable transition {tid}"), err);
+                    continue;
+                }
+            };
             if let Ok(mut guard) = self.resumed_task_ids.lock() {
                 guard.insert(tid.clone());
             }

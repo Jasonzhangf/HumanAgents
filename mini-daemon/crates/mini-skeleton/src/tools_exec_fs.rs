@@ -16,12 +16,52 @@ use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
-pub(crate) fn exec_read_file(args: &Value, ws: &Path) -> ToolDispatchResult {
+/// Enforce hard-blocked credential paths unconditionally, and enforce `scope_path_allowed`
+/// against `[workspace_root, ...allowed_paths]` whenever the agent has explicit non-empty
+/// `agentAllowedPaths` configured in `runtime-settings.json`.
+fn check_path_access(target: &Path, ctx: &ToolExecContext) -> Result<(), &'static str> {
+    check_path_safety(target)?;
+    let settings_path = ctx.data_root.join("runtime-settings.json");
+    let Ok(raw) = fs::read_to_string(&settings_path) else {
+        return Ok(());
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let allowed: Vec<String> = val
+        .get("agentAllowedPaths")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get(&ctx.agent_key))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    let mut prefixes = Vec::with_capacity(1 + allowed.len());
+    prefixes.push(ctx.workspace_root.to_string_lossy().to_string());
+    prefixes.extend(allowed);
+    let prefix_refs: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+    let target_str = target.to_string_lossy();
+    if mini_operators::scope_path_allowed(&target_str, &prefix_refs) {
+        Ok(())
+    } else {
+        Err("AGENT_ALLOWED_PATHS_DENIED")
+    }
+}
+
+pub(crate) fn exec_read_file(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
     let Some(rel) = args.get("path").and_then(Value::as_str) else {
         return ToolDispatchResult::err(json!({ "error": "missing `path`" }));
     };
-    let target = resolve_ws_path(ws, rel);
-    if let Err(code) = check_path_safety(&target) {
+    let target = resolve_ws_path(&ctx.workspace_root, rel);
+    if let Err(code) = check_path_access(&target, ctx) {
         return ToolDispatchResult::err(json!({ "error": code, "path": target.display().to_string() }));
     }
     match fs::read_to_string(&target) {
@@ -48,12 +88,12 @@ pub(crate) fn exec_read_file(args: &Value, ws: &Path) -> ToolDispatchResult {
     }
 }
 
-pub(crate) fn exec_read_image(args: &Value, ws: &Path) -> ToolDispatchResult {
+pub(crate) fn exec_read_image(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
     let Some(rel) = args.get("path").and_then(Value::as_str) else {
         return ToolDispatchResult::err(json!({ "error": "missing `path`" }));
     };
-    let target = resolve_ws_path(ws, rel);
-    if let Err(code) = check_path_safety(&target) {
+    let target = resolve_ws_path(&ctx.workspace_root, rel);
+    if let Err(code) = check_path_access(&target, ctx) {
         return ToolDispatchResult::err(json!({ "error": code }));
     }
     match fs::read(&target) {
@@ -72,15 +112,15 @@ pub(crate) fn exec_read_image(args: &Value, ws: &Path) -> ToolDispatchResult {
     }
 }
 
-pub(crate) fn exec_write_file(args: &Value, ws: &Path) -> ToolDispatchResult {
+pub(crate) fn exec_write_file(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
     let (Some(rel), Some(content)) = (
         args.get("path").and_then(Value::as_str),
         args.get("content").and_then(Value::as_str),
     ) else {
         return ToolDispatchResult::err(json!({ "error": "missing `path` or `content`" }));
     };
-    let target = resolve_ws_path(ws, rel);
-    if let Err(code) = check_path_safety(&target) {
+    let target = resolve_ws_path(&ctx.workspace_root, rel);
+    if let Err(code) = check_path_access(&target, ctx) {
         return ToolDispatchResult::err(json!({ "error": code }));
     }
     match atomic_write_bytes(&target, content.as_bytes()) {
@@ -89,7 +129,7 @@ pub(crate) fn exec_write_file(args: &Value, ws: &Path) -> ToolDispatchResult {
     }
 }
 
-pub(crate) fn exec_edit_file(args: &Value, ws: &Path) -> ToolDispatchResult {
+pub(crate) fn exec_edit_file(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
     let (Some(rel), Some(old_str), Some(new_str)) = (
         first_non_empty_str(args, &["path"]),
         first_non_empty_str(args, &["target", "old"]),
@@ -101,8 +141,8 @@ pub(crate) fn exec_edit_file(args: &Value, ws: &Path) -> ToolDispatchResult {
     ) else {
         return ToolDispatchResult::err(json!({ "error": "missing `path`, `target`, or `replacement`" }));
     };
-    let target = resolve_ws_path(ws, rel);
-    if let Err(code) = check_path_safety(&target) {
+    let target = resolve_ws_path(&ctx.workspace_root, rel);
+    if let Err(code) = check_path_access(&target, ctx) {
         return ToolDispatchResult::err(json!({ "error": code }));
     }
     let raw = match fs::read_to_string(&target) {
@@ -119,10 +159,10 @@ pub(crate) fn exec_edit_file(args: &Value, ws: &Path) -> ToolDispatchResult {
     }
 }
 
-pub(crate) fn exec_fs_op(args: &Value, ws: &Path) -> ToolDispatchResult {
+pub(crate) fn exec_fs_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
     let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
-    let target = resolve_ws_path(ws, rel);
-    if let Err(code) = check_path_safety(&target) {
+    let target = resolve_ws_path(&ctx.workspace_root, rel);
+    if let Err(code) = check_path_access(&target, ctx) {
         return ToolDispatchResult::err(json!({ "error": code }));
     }
     let op = args.get("op").and_then(Value::as_str).unwrap_or("list");

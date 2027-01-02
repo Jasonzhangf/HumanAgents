@@ -170,6 +170,13 @@ async fn close_offloads_to_cold_dir_and_retention_http_protects_active_and_inter
         .expect("create closing");
     let live_dir = tmp.0.join("tasks").join(&closing.task_id);
     assert!(live_dir.is_dir());
+    rt.store
+        .cas_update_task(&closing.task_id, closing.owner_epoch, |t| {
+            mini_operators::try_apply_task_event(&mut t.status, mini_config::TaskEvent::Dispatch)
+                .expect("dispatch closing task");
+            t.stage = mini_config::TaskStage::Executing;
+        })
+        .expect("advance closing task to running");
     let _closed = ToolRuntimeHooks::task_op(&*rt, &closing.task_id, "close", &json!({})).expect("close");
     assert!(!live_dir.exists(), "closed task should offload from live");
     assert!(cold.0.join(&closing.task_id).is_dir(), "closed task should land in cold dir");
@@ -224,6 +231,14 @@ async fn close_offloads_to_cold_dir_and_retention_http_protects_active_and_inter
     let t2 = rt_bad
         .create_task("Keep Live".into(), "work".into(), Some("p1".into()), Some("p1:worker".into()))
         .expect("create t2");
+    rt_bad
+        .store
+        .cas_update_task(&t2.task_id, t2.owner_epoch, |t| {
+            mini_operators::try_apply_task_event(&mut t.status, mini_config::TaskEvent::Dispatch)
+                .expect("dispatch t2");
+            t.stage = mini_config::TaskStage::Executing;
+        })
+        .expect("advance t2 to running");
     let _c2 = ToolRuntimeHooks::task_op(&*rt_bad, &t2.task_id, "close", &json!({})).expect("close must not fail");
     assert!(rt_bad.data_root().join("tasks").join(&t2.task_id).is_dir());
 

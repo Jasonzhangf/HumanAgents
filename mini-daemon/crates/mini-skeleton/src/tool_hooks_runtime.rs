@@ -47,6 +47,70 @@ impl MiniRuntime {
         }
     }
 
+    /// Validate FSM transition and append WAL BEFORE updating in-memory snapshot.
+    /// Aborts immediately on illegal transition or WAL write failure without mutating memory.
+    pub(crate) fn try_apply_mem_durable<F>(
+        store: &mini_store::JsonlStore,
+        task: &TaskSnapshot,
+        event: TaskEvent,
+        journal_kind: &str,
+        journal_data: BTreeMap<String, Value>,
+        mutate: F,
+    ) -> Result<TaskSnapshot, String>
+    where
+        F: FnOnce(&mut TaskSnapshot),
+    {
+        let mut next = task.clone();
+        mini_operators::try_apply_task_event(&mut next.status, event)
+            .map_err(|e| format!("FSM_TRANSITION_REJECTED:{}:{event:?}:{e}", task.task_id))?;
+        mutate(&mut next);
+        store
+            .append_journal_entry(&task.task_id, journal_kind, journal_data)
+            .map_err(|e| format!("WAL_APPEND_FAILED:{}:{journal_kind}:{e}", task.task_id))?;
+        store.update_task_in_memory(next.clone());
+        Ok(next)
+    }
+
+    /// Validate FSM transition and append WAL BEFORE updating `snapshot.json` and memory via CAS.
+    /// Aborts immediately on illegal transition or WAL write failure without mutating stage, epoch, memory, or SSE.
+    pub(crate) fn try_transition_task_cas_durable<F>(
+        &self,
+        task_id: &str,
+        expected_epoch: u64,
+        event: TaskEvent,
+        journal_kind: &str,
+        mut journal_data: BTreeMap<String, Value>,
+        mutate: F,
+    ) -> Result<TaskSnapshot, String>
+    where
+        F: Fn(&mut TaskSnapshot),
+    {
+        let existing = self
+            .ensure_task_loaded(task_id)?
+            .ok_or_else(|| format!("task not found: {task_id}"))?;
+        let mut preview = existing.clone();
+        mini_operators::try_apply_task_event(&mut preview.status, event)
+            .map_err(|e| format!("FSM_TRANSITION_REJECTED:{task_id}:{event:?}:{e}"))?;
+        mutate(&mut preview);
+        journal_data
+            .entry("status".to_string())
+            .or_insert_with(|| json!(preview.status));
+        self.store
+            .append_journal_entry(task_id, journal_kind, journal_data)
+            .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:{journal_kind}:{e}"))?;
+        let mut fsm_err: Option<&'static str> = None;
+        let updated = self.cas_update_task_with_retry(task_id, expected_epoch, |t| {
+            match mini_operators::try_apply_task_event(&mut t.status, event) {
+                Ok(_) => mutate(t),
+                Err(err) => fsm_err = Some(err),
+            }
+        })?;
+        if let Some(err) = fsm_err {
+            return Err(format!("FSM_TRANSITION_REJECTED:{task_id}:{event:?}:{err}"));
+        }
+        Ok(updated)
+    }
+
     /// Single shared task op handler used by both `POST /api/op/task/{id}` and `ToolRuntimeHooks::task_op`.
     pub(crate) fn apply_task_op(
         &self,
@@ -127,77 +191,83 @@ impl MiniRuntime {
                     || note_lower.contains("stop")
                     || note_lower.contains("cancel"));
             let stamp = now_rfc3339();
-            if is_hard_reject {
-                let _signaled = self.scheduler.stop(task_id, note.as_deref().unwrap_or("rejected"));
+            let ev = if is_hard_reject {
+                TaskEvent::Stop
             } else {
-                self.clear_task_from_pause_entries(task_id);
-            }
-            let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
-                t.pending_ask = None;
-                t.pending_approval = None;
-                t.extra.insert("lastHumanDecision".to_string(), json!(decision));
-                if let Some(ref n) = note {
-                    t.extra.insert("lastHumanNote".to_string(), json!(n));
-                }
-                if is_hard_reject {
-                    if let Err(err) =
-                        mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Stop)
-                    {
-                        crate::util::log_warn("fsm task transition rejected", err);
-                    }
-                    t.stage = TaskStage::Closed;
-                } else {
-                    if let Err(err) =
-                        mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Resume)
-                    {
-                        crate::util::log_warn("fsm task transition rejected", err);
-                    }
-                    t.stage = TaskStage::Dispatching;
-                }
-                t.updated_at = stamp.clone();
-            })?;
+                TaskEvent::Resume
+            };
+            let mut preview_status = existing.status;
+            mini_operators::try_apply_task_event(&mut preview_status, ev)
+                .map_err(|e| format!("FSM_TRANSITION_REJECTED:{task_id}:{ev:?}:{e}"))?;
             if is_hard_reject {
-                if let Err(err) = self.store.append_journal_entry(
-                    task_id,
-                    "task.stopped",
-                    BTreeMap::from([
-                        ("op".to_string(), json!(sub_op)),
-                        ("decision".to_string(), json!(decision)),
-                        ("actor".to_string(), json!(actor)),
-                        ("reason".to_string(), json!(note.unwrap_or_else(|| "rejected by human".to_string()))),
-                    ]),
-                ) {
-                    log_warn("append approval task.stopped journal", err);
-                }
+                self.store
+                    .append_journal_entry(
+                        task_id,
+                        "task.stopped",
+                        BTreeMap::from([
+                            ("op".to_string(), json!(sub_op)),
+                            ("decision".to_string(), json!(decision)),
+                            ("actor".to_string(), json!(actor)),
+                            ("reason".to_string(), json!(note.clone().unwrap_or_else(|| "rejected by human".to_string()))),
+                        ]),
+                    )
+                    .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:task.stopped:{e}"))?;
+                let _signaled = self.scheduler.stop(task_id, note.as_deref().unwrap_or("rejected"));
             } else {
                 let input_text = match note {
                     Some(ref n) => format!("[Human {decision}] {n}"),
                     None => format!("[Human {decision}] Proceed."),
                 };
-                if let Err(err) = self.store.append_journal_entry(
-                    task_id,
-                    "task.input",
-                    BTreeMap::from([
-                        ("source".to_string(), json!("answer")),
-                        ("isHumanOrigin".to_string(), json!(true)),
-                        ("decision".to_string(), json!(decision)),
-                        ("actor".to_string(), json!(actor)),
-                        ("text".to_string(), json!(input_text)),
-                    ]),
-                ) {
-                    log_warn("append approval task.input journal", err);
+                self.store
+                    .append_journal_entry(
+                        task_id,
+                        "task.input",
+                        BTreeMap::from([
+                            ("source".to_string(), json!("answer")),
+                            ("isHumanOrigin".to_string(), json!(true)),
+                            ("decision".to_string(), json!(decision)),
+                            ("actor".to_string(), json!(actor)),
+                            ("text".to_string(), json!(input_text)),
+                        ]),
+                    )
+                    .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:task.input:{e}"))?;
+                self.store
+                    .append_journal_entry(
+                        task_id,
+                        "task.queued",
+                        BTreeMap::from([
+                            ("reason".to_string(), json!("human_approval")),
+                            ("op".to_string(), json!(sub_op)),
+                            ("decision".to_string(), json!(decision)),
+                        ]),
+                    )
+                    .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:task.queued:{e}"))?;
+                self.clear_task_from_pause_entries(task_id);
+            }
+            let mut fsm_err: Option<&'static str> = None;
+            let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
+                match mini_operators::try_apply_task_event(&mut t.status, ev) {
+                    Ok(_) => {
+                        t.pending_ask = None;
+                        t.pending_approval = None;
+                        t.extra.insert("lastHumanDecision".to_string(), json!(decision));
+                        if let Some(ref n) = note {
+                            t.extra.insert("lastHumanNote".to_string(), json!(n));
+                        }
+                        t.stage = if is_hard_reject {
+                            TaskStage::Closed
+                        } else {
+                            TaskStage::Dispatching
+                        };
+                        t.updated_at = stamp.clone();
+                    }
+                    Err(err) => fsm_err = Some(err),
                 }
-                if let Err(err) = self.store.append_journal_entry(
-                    task_id,
-                    "task.queued",
-                    BTreeMap::from([
-                        ("reason".to_string(), json!("human_approval")),
-                        ("op".to_string(), json!(sub_op)),
-                        ("decision".to_string(), json!(decision)),
-                    ]),
-                ) {
-                    log_warn("append approval task.queued journal", err);
-                }
+            })?;
+            if let Some(err) = fsm_err {
+                return Err(format!("FSM_TRANSITION_REJECTED:{task_id}:{ev:?}:{err}"));
+            }
+            if !is_hard_reject {
                 if let Ok(mut guard) = self.resumed_task_ids.lock() {
                     guard.insert(task_id.to_string());
                 }
@@ -209,8 +279,53 @@ impl MiniRuntime {
             }
             return Ok(updated);
         }
+        let next_event = crate::g15_tables::parse_task_op_event(sub_op);
         let next_status = crate::tools::parse_task_status_hint(sub_op);
         let is_resume_like = sub_op_class == Some(crate::g15_tables::TaskSubOpClass::ResumeLike);
+        let owner_override = args.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
+        let model_override = args.get("model").and_then(Value::as_str).map(ToOwned::to_owned);
+        let provider_override = args
+            .get("providerId")
+            .or_else(|| args.get("provider"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let stamp = now_rfc3339();
+        let was_terminal = matches!(
+            existing.status,
+            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+        );
+        let projected_status = if let Some(ev) = next_event {
+            let mut st = existing.status;
+            mini_operators::try_apply_task_event(&mut st, ev)
+                .map_err(|e| format!("FSM_TRANSITION_REJECTED:{task_id}:{ev:?}:{e}"))?;
+            Some(st)
+        } else {
+            None
+        };
+        let journal_kind = if sub_op == "reopen"
+            || (was_terminal && projected_status == Some(TaskStatus::Queued))
+        {
+            "task.reopened"
+        } else {
+            match projected_status {
+                Some(TaskStatus::Queued) => "task.queued",
+                Some(TaskStatus::Waiting) => "task.waiting",
+                Some(TaskStatus::Succeeded) => "task.closed",
+                Some(TaskStatus::Stopped) => "task.stopped",
+                _ => "task.updated",
+            }
+        };
+        // WAL-before-memory: append lifecycle entry BEFORE mutating snapshot/memory or signaling scheduler.
+        self.store
+            .append_journal_entry(
+                task_id,
+                journal_kind,
+                BTreeMap::from([
+                    ("op".to_string(), json!(sub_op)),
+                    ("status".to_string(), json!(projected_status.unwrap_or(existing.status))),
+                ]),
+            )
+            .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:{journal_kind}:{e}"))?;
         if sub_op_class == Some(crate::g15_tables::TaskSubOpClass::Stop) {
             let reason = args
                 .get("reason")
@@ -220,15 +335,35 @@ impl MiniRuntime {
         } else if is_resume_like {
             self.clear_task_from_pause_entries(task_id);
         }
-        let owner_override = args.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
-        let model_override = args.get("model").and_then(Value::as_str).map(ToOwned::to_owned);
-        let provider_override = args
-            .get("providerId")
-            .or_else(|| args.get("provider"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let stamp = now_rfc3339();
+        let mut fsm_err: Option<&'static str> = None;
         let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
+            if let Some(ev) = next_event {
+                match mini_operators::try_apply_task_event(&mut t.status, ev) {
+                    Ok(st) => {
+                        t.stage = match st {
+                            TaskStatus::Queued => TaskStage::Dispatching,
+                            TaskStatus::Waiting => TaskStage::WaitingUser,
+                            TaskStatus::ReadyForReview => TaskStage::ReadyForReview,
+                            TaskStatus::Succeeded | TaskStatus::Failed => TaskStage::Closed,
+                            TaskStatus::Stopped => {
+                                if sub_op == "close" {
+                                    TaskStage::Closed
+                                } else if t.stage == TaskStage::Closed {
+                                    TaskStage::Dispatching
+                                } else {
+                                    t.stage
+                                }
+                            }
+                            TaskStatus::Blocked => TaskStage::BlockedEscalated,
+                            _ => t.stage,
+                        };
+                    }
+                    Err(err) => {
+                        fsm_err = Some(err);
+                        return;
+                    }
+                }
+            }
             match sub_op_class {
                 Some(crate::g15_tables::TaskSubOpClass::Archive) => {
                     t.extra.insert("archived".to_string(), json!(true));
@@ -255,26 +390,6 @@ impl MiniRuntime {
                 }
                 _ => {}
             }
-            if let Some(st) = next_status {
-                t.status = st;
-                t.stage = match st {
-                    TaskStatus::Queued => TaskStage::Dispatching,
-                    TaskStatus::Waiting => TaskStage::WaitingUser,
-                    TaskStatus::ReadyForReview => TaskStage::ReadyForReview,
-                    TaskStatus::Succeeded | TaskStatus::Failed => TaskStage::Closed,
-                    TaskStatus::Stopped => {
-                        if sub_op == "close" {
-                            TaskStage::Closed
-                        } else if t.stage == TaskStage::Closed {
-                            TaskStage::Dispatching
-                        } else {
-                            t.stage
-                        }
-                    }
-                    TaskStatus::Blocked => TaskStage::BlockedEscalated,
-                    _ => t.stage,
-                };
-            }
             if let Some(ref owner) = owner_override {
                 t.current_owner = owner.clone();
             }
@@ -285,32 +400,8 @@ impl MiniRuntime {
             }
             t.updated_at = stamp.clone();
         })?;
-        let was_terminal = matches!(
-            existing.status,
-            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-        );
-        let journal_kind = if sub_op == "reopen"
-            || (was_terminal && next_status == Some(TaskStatus::Queued))
-        {
-            "task.reopened"
-        } else {
-            match next_status {
-                Some(TaskStatus::Queued) => "task.queued",
-                Some(TaskStatus::Waiting) => "task.waiting",
-                Some(TaskStatus::Succeeded) => "task.closed",
-                Some(TaskStatus::Stopped) => "task.stopped",
-                _ => "task.updated",
-            }
-        };
-        if let Err(err) = self.store.append_journal_entry(
-            task_id,
-            journal_kind,
-            BTreeMap::from([
-                ("op".to_string(), json!(sub_op)),
-                ("status".to_string(), json!(updated.status)),
-            ]),
-        ) {
-            log_warn(&format!("append {journal_kind} journal"), err);
+        if let Some(err) = fsm_err {
+            return Err(format!("FSM_TRANSITION_REJECTED:{task_id}:{err}"));
         }
         if is_resume_like || next_status == Some(TaskStatus::Queued) {
             if let Ok(mut guard) = self.resumed_task_ids.lock() {
@@ -409,21 +500,21 @@ impl MiniRuntime {
         };
         if let Some((ev_kind, ev_reason)) = wake_kind {
             let msg_owned = message.to_string();
-            let updated = self.cas_update_task_with_retry(
+            let ev = if matches!(
+                existing.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            ) {
+                TaskEvent::Reopen
+            } else {
+                TaskEvent::Resume
+            };
+            let updated = self.try_transition_task_cas_durable(
                 target_task_id,
                 existing.owner_epoch,
+                ev,
+                ev_kind,
+                BTreeMap::from([("reason".to_string(), json!(ev_reason))]),
                 |t| {
-                    let ev = if matches!(
-                        t.status,
-                        TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                    ) {
-                        TaskEvent::Reopen
-                    } else {
-                        TaskEvent::Resume
-                    };
-                    if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, ev) {
-                        crate::util::log_warn("fsm task transition rejected", err);
-                    }
                     t.stage = TaskStage::Dispatching;
                     t.last_error = None;
                     if t.directive.trim().is_empty() && !msg_owned.trim().is_empty() {
@@ -431,13 +522,6 @@ impl MiniRuntime {
                     }
                 },
             )?;
-            if let Err(err) = self.store.append_journal_entry(
-                target_task_id,
-                ev_kind,
-                BTreeMap::from([("reason".to_string(), json!(ev_reason))]),
-            ) {
-                log_warn(&format!("append swarm.send {ev_kind}"), err);
-            }
             self.sync_active_tasks_index();
             self.publish_task_updated_inline(&updated);
             self.queue_notify.notify_one();
