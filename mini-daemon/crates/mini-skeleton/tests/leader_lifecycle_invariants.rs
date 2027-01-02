@@ -1,7 +1,7 @@
 //! Integration tests for Leader-outlives-Worker lifecycle invariants and UI projection visibility.
 
 use mini_config::{TaskStage, TaskStatus};
-use mini_skeleton::projection::build_ui_projection;
+use mini_skeleton::projection::{build_ui_projection, project_task_for_ui};
 use mini_skeleton::turn_loop::MultiTurnOutcome;
 use mini_skeleton::turn_settlement::settle_dispatched_turn_ok;
 use mini_skeleton::{MiniRuntime, MiniRuntimeConfig, ProviderMode, ToolRuntimeHooks};
@@ -281,4 +281,8 @@ async fn projection_marks_waiting_leader_with_inflight_child_as_reasoning() {
     assert!(!rt_ids.contains(&idle_wait.task_id.as_str()), "standalone waiting task stays idle: {rt_ids:?}");
     assert_eq!(proj["agents"]["proj-d:explicit"]["runtimeStatus"], "busy");
     assert_eq!(proj["agents"]["proj-d:other"]["runtimeStatus"], "idle");
+    let worker_ui = project_task_for_ui(&snap.tasks[&worker.task_id]);
+    let leader_ui = project_task_for_ui(&snap.tasks[&leader.task_id]);
+    assert_eq!(worker_ui["parentTaskId"], leader.task_id);
+    assert!(leader_ui["parentTaskId"].is_null());
 }

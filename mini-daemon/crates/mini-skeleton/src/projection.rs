@@ -470,8 +470,11 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         .unwrap_or_else(|| serde_json::to_value(&t.review_receipts).unwrap_or_else(|_| json!([])));
 
     let mut obj = Map::new();
-    let pairs: [(&str, Value); 61] = [
+    let pairs: [(&str, Value); 64] = [
         ("taskId", json!(t.task_id)),
+        ("parentTaskId", json!(t.parent_task_id)),
+        ("rootTaskId", t.extra.get("rootTaskId").cloned().unwrap_or(Value::Null)),
+        ("waitingReason", t.extra.get("waitingReason").cloned().unwrap_or(Value::Null)),
         ("title", json!(t.title)),
         ("directive", json!(t.directive)),
         ("status", json!(status_str(t.status))),
