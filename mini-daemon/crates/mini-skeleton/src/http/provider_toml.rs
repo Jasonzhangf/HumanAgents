@@ -294,8 +294,8 @@ pub(crate) fn handle_provider_kernel_op(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .unwrap_or_default();
 
-    match op_key {
-        "provider.upsert" => {
+    match super::op_dispatch_table::resolve_provider_kernel_op(op_key) {
+        Some(super::op_dispatch_table::ProviderKernelOp::Upsert) => {
             let src = body
                 .get("provider")
                 .and_then(Value::as_object)
@@ -350,7 +350,7 @@ pub(crate) fn handle_provider_kernel_op(
                 "providers": providers,
             }))
         }
-        "provider.delete" => {
+        Some(super::op_dispatch_table::ProviderKernelOp::Delete) => {
             let pid = body
                 .get("providerId")
                 .or_else(|| body.get("id"))
@@ -372,7 +372,7 @@ pub(crate) fn handle_provider_kernel_op(
                 "providers": providers,
             }))
         }
-        "provider.set_defaults" => {
+        Some(super::op_dispatch_table::ProviderKernelOp::SetDefaults) => {
             let Some(obj) = body.as_object() else {
                 return Err((StatusCode::BAD_REQUEST, "body must be an object".to_string()));
             };
@@ -481,7 +481,7 @@ pub(crate) fn handle_provider_kernel_op(
                 "subagentDefaults": cfg.subagent_defaults,
             }))
         }
-        _ => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+        None => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
     }
 }
 

@@ -199,13 +199,7 @@ pub async fn op_qqbot(
 }
 
 fn map_codex_oauth_method(op: &str) -> Option<&'static str> {
-    match op {
-        "codex_oauth_import" | "provider.codex_oauth_import" => Some("oauth.import_local"),
-        "codex_oauth_disconnect" | "provider.codex_oauth_disconnect" => Some("oauth.disconnect"),
-        "codex_oauth_status" | "provider.codex_oauth_status" => Some("oauth.status"),
-        "codex_oauth_refresh" | "provider.codex_oauth_refresh" => Some("oauth.refresh"),
-        _ => None,
-    }
+    super::op_dispatch_table::map_codex_oauth_method(op)
 }
 
 pub async fn op_provider(

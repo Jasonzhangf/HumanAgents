@@ -2,6 +2,11 @@
 //! (workspaces/projects, runtime settings, bedrock tunables, agent paths, nodes, storage,
 //! designs, bugs, memories, plugins, daemon controls, fs.open, system power mode).
 
+use super::op_dispatch_table::{
+    is_valid_busy_input_mode, resolve_design_op, resolve_misc_kernel_op, resolve_node_op,
+    resolve_runtime_settings_op, resolve_storage_op, resolve_workspace_project_op, DesignOp,
+    MiscKernelOp, NodeOp, RuntimeSettingsOp, StorageOp, WorkspaceProjectOp,
+};
 use crate::cluster;
 use crate::host_ops::probe_macos_permissions;
 use crate::runtime::MiniRuntime;
@@ -123,8 +128,8 @@ pub(crate) fn handle_workspace_project_op(
         reg_obj.insert("workspaces".to_string(), json!([]));
     }
 
-    match op_key {
-        "workspace.create" | "workspace.update" => {
+    match resolve_workspace_project_op(op_key) {
+        Some(WorkspaceProjectOp::UpsertWorkspace) => {
             let name = body.get("name").and_then(Value::as_str).unwrap_or(id);
             let cwd = body
                 .get("cwd")
@@ -166,7 +171,7 @@ pub(crate) fn handle_workspace_project_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "op": op_key, "workspace": rec }))
         }
-        "workspace.create_project" => {
+        Some(WorkspaceProjectOp::CreateProject) => {
             let proj_id = body
                 .get("projectId")
                 .and_then(Value::as_str)
@@ -218,7 +223,7 @@ pub(crate) fn handle_workspace_project_op(
             save_workspaces_registry(rt, &reg)?;
             Ok(json!({ "ok": true, "op": op_key, "workspaceId": id, "project": proj_entry }))
         }
-        "workspace.delete" => {
+        Some(WorkspaceProjectOp::DeleteWorkspace) => {
             let ws_arr = reg_obj
                 .get_mut("workspaces")
                 .and_then(Value::as_array_mut)
@@ -229,7 +234,7 @@ pub(crate) fn handle_workspace_project_op(
             save_workspaces_registry(rt, &reg)?;
             Ok(json!({ "ok": true, "op": op_key, "id": id, "removed": removed }))
         }
-        "project.update" => {
+        Some(WorkspaceProjectOp::UpdateProject) => {
             let src = body.as_object().ok_or_else(|| (StatusCode::BAD_REQUEST, "body must be object".to_string()))?;
             let allowed = [
                 "name",
@@ -287,7 +292,7 @@ pub(crate) fn handle_workspace_project_op(
             }
             Ok(json!({ "ok": true, "op": op_key, "projectId": id, "project": updated_entry }))
         }
-        "project.delete" => {
+        Some(WorkspaceProjectOp::DeleteProject) => {
             let mut removed = 0usize;
             if let Some(gp) = reg_obj.get_mut("globalProjects").and_then(Value::as_array_mut) {
                 let b = gp.len();
@@ -306,7 +311,7 @@ pub(crate) fn handle_workspace_project_op(
             save_workspaces_registry(rt, &reg)?;
             Ok(json!({ "ok": true, "op": op_key, "projectId": id, "removed": removed }))
         }
-        _ => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+        None => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
     }
 }
 
@@ -316,8 +321,8 @@ pub(crate) fn handle_runtime_settings_op(
     op_key: &str,
     body: &Value,
 ) -> Result<Option<Value>, (StatusCode, String)> {
-    match op_key {
-        "runtime.set_mode" => {
+    match resolve_runtime_settings_op(op_key) {
+        Some(RuntimeSettingsOp::SetMode) => {
             let mode = body
                 .get("mode")
                 .or_else(|| body.get("sandboxMode"))
@@ -330,20 +335,20 @@ pub(crate) fn handle_runtime_settings_op(
             })?;
             Ok(Some(json!({ "ok": true, "op": op_key, "sandboxMode": mode })))
         }
-        "runtime.set_busy_input_mode" => {
+        Some(RuntimeSettingsOp::SetBusyInputMode) => {
             let mode = body
                 .get("mode")
                 .or_else(|| body.get("busyInputMode"))
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| matches!(*s, "steer" | "queue"))
+                .filter(|s| is_valid_busy_input_mode(s))
                 .ok_or_else(|| (StatusCode::BAD_REQUEST, "busyInputMode must be steer or queue".to_string()))?;
             mutate_settings(rt, |s| {
                 s.insert("busyInputMode".to_string(), json!(mode));
             })?;
             Ok(Some(json!({ "ok": true, "op": op_key, "busyInputMode": mode })))
         }
-        "runtime.set_memory_audit_trigger_mode" => {
+        Some(RuntimeSettingsOp::SetMemoryAuditTriggerMode) => {
             let mode = body
                 .get("mode")
                 .or_else(|| body.get("memoryAuditTriggerMode"))
@@ -356,7 +361,7 @@ pub(crate) fn handle_runtime_settings_op(
             })?;
             Ok(Some(json!({ "ok": true, "op": op_key, "memoryAuditTriggerMode": mode })))
         }
-        "runtime.set_bedrock_tunables" => {
+        Some(RuntimeSettingsOp::SetBedrockTunables) => {
             let incoming = body.get("tunables").unwrap_or(body);
             let mut merged_tunables = serde_json::to_value(&rt.declarative.snapshot().bundle.tunables)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -398,14 +403,14 @@ pub(crate) fn handle_runtime_settings_op(
                 "tunables": rt.declarative.snapshot().bundle.tunables,
             })))
         }
-        "runtime.stop_intake" => {
+        Some(RuntimeSettingsOp::StopIntake) => {
             let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(true);
             mutate_settings(rt, |s| {
                 s.insert("intakePaused".to_string(), json!(paused));
             })?;
             Ok(Some(json!({ "ok": true, "op": op_key, "intakePaused": paused })))
         }
-        _ => Ok(None),
+        None => Ok(None),
     }
 }
 
@@ -471,8 +476,8 @@ pub(crate) fn handle_node_op(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| id.trim());
 
-    match op_key {
-        "node.update_nickname" => {
+    match resolve_node_op(op_key) {
+        Some(NodeOp::UpdateNickname) => {
             let nickname = body.get("nickname").and_then(Value::as_str).unwrap_or("").trim();
             if target == rec.local_node_id || target == "local" {
                 rec.extra.insert("localNickname".to_string(), json!(nickname));
@@ -490,7 +495,7 @@ pub(crate) fn handle_node_op(
             cluster::bump_sync_version(&mut rec);
             rec.updated_at = Some(ts.to_string());
         }
-        "node.update_override" => {
+        Some(NodeOp::UpdateOverride) => {
             let Some(src) = body.as_object() else {
                 return Err((StatusCode::BAD_REQUEST, "body must be object".to_string()));
             };
@@ -509,7 +514,7 @@ pub(crate) fn handle_node_op(
             cluster::bump_sync_version(&mut rec);
             rec.updated_at = Some(ts.to_string());
         }
-        "node.register_manual" => {
+        Some(NodeOp::RegisterManual) => {
             let mut peer = body.get("peer").cloned().unwrap_or_else(|| body.clone());
             let pm = peer
                 .as_object_mut()
@@ -541,7 +546,7 @@ pub(crate) fn handle_node_op(
             cluster::bump_sync_version(&mut rec);
             rec.updated_at = Some(ts.to_string());
         }
-        "node.archive" => {
+        Some(NodeOp::Archive) => {
             let archived = body.get("archived").and_then(Value::as_bool).unwrap_or(true);
             let peer = rec
                 .peers
@@ -569,8 +574,8 @@ pub(crate) async fn handle_storage_op(
     id: &str,
     body: &Value,
 ) -> Result<Value, (StatusCode, String)> {
-    match op_key {
-        "storage.set_default" => {
+    match resolve_storage_op(op_key) {
+        Some(StorageOp::SetDefault) => {
             let scope = body.get("scope").and_then(Value::as_str).unwrap_or("global");
             let project_id = body.get("projectId").and_then(Value::as_str).unwrap_or("");
             let node_id = body.get("nodeId").cloned().unwrap_or(Value::Null);
@@ -594,7 +599,7 @@ pub(crate) async fn handle_storage_op(
                 "storageDefaults": saved.get("storageDefaults"),
             }))
         }
-        "storage.probe_node" => {
+        Some(StorageOp::ProbeNode) => {
             let target = body
                 .get("nodeId")
                 .and_then(Value::as_str)
@@ -629,7 +634,7 @@ pub(crate) async fn handle_storage_op(
                 "summary": summary,
             }))
         }
-        _ => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+        None => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
     }
 }
 
@@ -641,7 +646,10 @@ pub(crate) fn handle_design_op(
     body: &Value,
     ts: &str,
 ) -> Result<Value, (StatusCode, String)> {
-    if op_key == "design.delete" {
+    let Some(design_op) = resolve_design_op(op_key) else {
+        return Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}")));
+    };
+    if design_op == DesignOp::Delete {
         let path = rt.store.designs_dir().join(format!("{id}.json"));
         if path.is_file() {
             fs::remove_file(&path)
@@ -682,26 +690,26 @@ pub(crate) fn handle_design_op(
             updated_at: ts.to_string(),
             extra: BTreeMap::new(),
         });
-    match op_key {
-        "design.stop" | "design.finalize" | "design.continue" => {
+    match design_op {
+        DesignOp::LifecycleTransition => {
             if let Some(ev) = mini_operators::resolve_design_event(op_key) {
                 mini_operators::try_apply_design_event(&mut design.status, ev)
                     .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
             }
         }
-        "design.interject" => {
+        DesignOp::Interject => {
             let msg = body.get("message").or_else(|| body.get("text")).and_then(Value::as_str).unwrap_or("");
             let list = design.extra.entry("interjections".to_string()).or_insert_with(|| json!([]));
             if let Some(arr) = list.as_array_mut() {
                 arr.push(json!({ "message": msg, "actor": body.get("actor").and_then(Value::as_str).unwrap_or("human"), "ts": ts }));
             }
         }
-        "design.update_participants" => {
+        DesignOp::UpdateParticipants => {
             if let Some(parts) = body.get("participants") {
                 design.extra.insert("participants".to_string(), parts.clone());
             }
         }
-        "design.deliver_bug" => {
+        DesignOp::DeliverBug => {
             let bug_id = format!("BUG-DES-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
             let mut bug_args = body.clone();
             if let Some(bm) = bug_args.as_object_mut() {
@@ -715,8 +723,7 @@ pub(crate) fn handle_design_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             return Ok(json!({ "ok": true, "op": op_key, "designId": id, "bug": bug }));
         }
-        "design.create" => {}
-        _ => return Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+        DesignOp::Create | DesignOp::Delete => {}
     }
     design.updated_at = ts.to_string();
     let saved = rt
@@ -733,8 +740,8 @@ pub(crate) fn handle_misc_kernel_op(
     body: &Value,
     ts: &str,
 ) -> Result<Value, (StatusCode, String)> {
-    match op_key {
-        "bug.dispatch_batch" => {
+    match resolve_misc_kernel_op(op_key) {
+        Some(MiscKernelOp::BugDispatchBatch) => {
             let ids = body
                 .get("bugIds")
                 .and_then(Value::as_array)
@@ -751,7 +758,7 @@ pub(crate) fn handle_misc_kernel_op(
             }
             Ok(json!({ "ok": errors.is_empty(), "op": op_key, "dispatched": dispatched, "errors": errors }))
         }
-        "memory.revise" | "memory_conflict.resolve" => {
+        Some(MiscKernelOp::MemoryRevise { resolve_conflict }) => {
             let target_id = body
                 .get("memoryId")
                 .or_else(|| body.get("id"))
@@ -770,7 +777,7 @@ pub(crate) fn handle_misc_kernel_op(
             if let Some(t) = body.get("title").and_then(Value::as_str) {
                 mem.title = t.to_string();
             }
-            if op_key == "memory_conflict.resolve" {
+            if resolve_conflict {
                 mini_operators::try_apply_memory_event(
                     &mut mem.status,
                     mini_operators::MemoryEvent::Approve,
@@ -786,7 +793,7 @@ pub(crate) fn handle_misc_kernel_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             Ok(json!({ "ok": true, "op": op_key, "entity": saved }))
         }
-        "plugin.promote" => {
+        Some(MiscKernelOp::PluginPromote) => {
             let version = body.get("version").and_then(Value::as_str).unwrap_or("1.0.0");
             let slot_dir = rt.data_root().join("plugins").join(id);
             if let Ok(Some(cur)) = read_ptr(&slot_dir.join("active.ptr")) {
@@ -799,7 +806,7 @@ pub(crate) fn handle_misc_kernel_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             Ok(json!({ "ok": true, "op": op_key, "pluginId": id, "activeVersion": version }))
         }
-        "plugin.set_auto_evolve" => {
+        Some(MiscKernelOp::PluginSetAutoEvolve) => {
             let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(false);
             mutate_settings(rt, |s| {
                 let m = s.entry("pluginAutoEvolve".to_string()).or_insert_with(|| json!({}));
@@ -809,16 +816,16 @@ pub(crate) fn handle_misc_kernel_op(
             })?;
             Ok(json!({ "ok": true, "op": op_key, "pluginId": id, "enabled": enabled }))
         }
-        "daemon.permission_activate" | "daemon.permissions_complete" => {
+        Some(MiscKernelOp::DaemonPermissions { mark_complete }) => {
             let perms = probe_macos_permissions();
-            if op_key == "daemon.permissions_complete" {
+            if mark_complete {
                 mutate_settings(rt, |s| {
                     s.insert("permissionsCompletedAt".to_string(), json!(ts));
                 })?;
             }
             Ok(json!({ "ok": true, "op": op_key, "permissions": perms }))
         }
-        "daemon.apply_update_restart" => {
+        Some(MiscKernelOp::DaemonApplyUpdateRestart) => {
             let ota = rt.plugins.upgrade.ota_status();
             let expected = body.get("expectedReleaseId").and_then(Value::as_str);
             if let Some(exp) = expected {
@@ -838,14 +845,14 @@ pub(crate) fn handle_misc_kernel_op(
                 "ota": ota,
             }))
         }
-        "daemon.restart" => Ok(json!({
+        Some(MiscKernelOp::DaemonRestart) => Ok(json!({
             "ok": true,
             "op": op_key,
             "restartingFreeze": rt.restarting_freeze.load(std::sync::atomic::Ordering::SeqCst),
             "hint": "use launchctl kickstart or staged drain script to restart daemon cleanly",
             "ota": rt.plugins.upgrade.ota_status(),
         })),
-        "system.set_power_mode" => {
+        Some(MiscKernelOp::SystemSetPowerMode) => {
             let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(false);
             let tier = body
                 .get("tier")
@@ -856,7 +863,7 @@ pub(crate) fn handle_misc_kernel_op(
             })?;
             Ok(json!({ "ok": true, "op": op_key, "enabled": enabled, "tier": tier }))
         }
-        "fs.open" => {
+        Some(MiscKernelOp::FsOpen) => {
             let raw = body
                 .get("path")
                 .and_then(Value::as_str)
@@ -875,7 +882,7 @@ pub(crate) fn handle_misc_kernel_op(
                 "size": meta.len(),
             }))
         }
-        _ => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+        None => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
     }
 }
 

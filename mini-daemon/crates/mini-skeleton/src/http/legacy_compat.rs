@@ -73,7 +73,10 @@ pub(crate) fn read_json_array_file(path: &std::path::Path) -> Vec<Value> {
 
 /// Exact legacy parity payload for `GET /api/runtime/status`.
 pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>) -> Value {
-    let include_tasks = q.get("includeTasks").map(|s| s == "true" || s == "1").unwrap_or(false);
+    let include_tasks = q
+        .get("includeTasks")
+        .map(|s| super::op_dispatch_table::is_truthy_query_flag(s))
+        .unwrap_or(false);
     let status_group = q.get("statusGroup").map(String::as_str);
     let limit = q.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(50);
     let offset = q.get("offset").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
@@ -150,11 +153,7 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
     if include_tasks {
         let filtered: Vec<_> = all_tasks
             .into_iter()
-            .filter(|t| match status_group {
-                Some("active") => matches!(t.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::ReadyForReview),
-                Some("terminal") | Some("completed") => matches!(t.status, TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed),
-                _ => true,
-            })
+            .filter(|t| super::op_dispatch_table::task_matches_status_group(status_group, t.status))
             .collect();
         let total = filtered.len();
         let tasks: Vec<Value> = filtered.into_iter().skip(offset).take(limit).map(project_task_for_ui).collect();

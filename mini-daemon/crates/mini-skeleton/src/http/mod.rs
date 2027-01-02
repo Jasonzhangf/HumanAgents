@@ -8,6 +8,7 @@ pub mod handlers_parity;
 pub mod handlers_plugins;
 pub mod legacy_compat;
 pub mod op_query;
+pub(crate) mod op_dispatch_table;
 pub(crate) mod op_kernel_handlers;
 pub(crate) mod op_query_helpers;
 pub(crate) mod provider_toml;
