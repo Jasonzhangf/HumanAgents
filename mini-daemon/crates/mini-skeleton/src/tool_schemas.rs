@@ -97,7 +97,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
         "ask.user" => json!({
             "type": "object",
             "properties": {
-                "question": { "type": "string", "description": "Clarification question for the user." },
+                "question": { "type": "string", "description": "Last-resort question ONLY when physically blocked on human-only credentials/login/CAPTCHA/2FA or unauthorized destructive/external actions. Never ask for paths, IDs, logs, or engineering/design choices you own." },
                 "options": {
                     "type": "array",
                     "items": { "type": "string" },

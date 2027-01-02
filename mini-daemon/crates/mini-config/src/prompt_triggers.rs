@@ -26,6 +26,13 @@ pub struct SkillOntologyTriggerRow {
 // @table:decisions object=PromptOntologyTrigger module=prompt_triggers
 pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
     PromptOntologyTriggerRow {
+        trigger_id: "sole_owner_autonomous",
+        ontology_object: "Ownership",
+        applies_to_roles: &[],
+        when: "Facing an engineering choice, missing path/ID, or unstated implementation detail",
+        action: "You are the sole responsible owner of your scope: look up facts yourself, pick the strongest default, and execute directly. Never invent missing approvers or ask the user.",
+    },
+    PromptOntologyTriggerRow {
         trigger_id: "code_read_first",
         ontology_object: "Workspace",
         applies_to_roles: &[],
@@ -93,7 +100,7 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         ontology_object: "User",
         applies_to_roles: &["ceo", "explicit", "tech_master", "auditor"],
         when: "Responding to the user directly",
-        action: "Write concise Chinese via `user.reply` or `user.present`; call `ask.user` only for missing credentials, policy choices, or true ambiguity.",
+        action: "Write concise Chinese via `user.reply` or `user.present` and keep executing without asking permission; call `ask.user` ONLY for human-only credentials/login/CAPTCHA/2FA, unauthorized destructive actions, or explicit user request for options.",
     },
     PromptOntologyTriggerRow {
         trigger_id: "independent_4d_review",
@@ -112,8 +119,8 @@ pub const MINI_SKILL_TRIGGER_TABLE: &[SkillOntologyTriggerRow] = &[
     SkillOntologyTriggerRow { skill_name: "proactive-progress-drive", ontology_object: "Swarm", when: "Waking on child results, failures, or timers" },
     SkillOntologyTriggerRow { skill_name: "internal-collaboration-ticket", ontology_object: "Ticket", when: "Creating, reviewing, or closing cross-project tickets" },
     SkillOntologyTriggerRow { skill_name: "internal-tools", ontology_object: "Tool", when: "Choosing built-in vs CLI tools" },
-    SkillOntologyTriggerRow { skill_name: "in-your-own-words", ontology_object: "User", when: "Restating an ambiguous goal to align intent" },
-    SkillOntologyTriggerRow { skill_name: "grill-me", ontology_object: "User", when: "Resolving open design choices via questions" },
+    SkillOntologyTriggerRow { skill_name: "in-your-own-words", ontology_object: "User", when: "Only when user invokes /in-your-own-words" },
+    SkillOntologyTriggerRow { skill_name: "grill-me", ontology_object: "User", when: "Only when user invokes /grill-me or asks to review options" },
     SkillOntologyTriggerRow { skill_name: "web-search", ontology_object: "External", when: "Looking up live docs or current facts" },
     SkillOntologyTriggerRow { skill_name: "nn-code", ontology_object: "Code", when: "AST search, call chains, value flow, or unused checks" },
     SkillOntologyTriggerRow { skill_name: "nn-browser", ontology_object: "External", when: "Structured web search or page text extraction" },
@@ -140,15 +147,11 @@ pub fn skill_trigger_hint(skill_name: &str) -> Option<&'static str> {
 
 /// Render the concise `## Action Selection (Ontology Triggers)` block for `role_id`.
 pub fn render_ontology_triggers_for_role(role_id: &str) -> String {
-    let mut lines = Vec::new();
-    for row in MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE {
-        if row.applies_to_roles.is_empty() || row.applies_to_roles.contains(&role_id) {
-            lines.push(format!(
-                "- [{}] {} -> {}",
-                row.ontology_object, row.when, row.action
-            ));
-        }
-    }
+    let lines: Vec<String> = MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE
+        .iter()
+        .filter(|row| row.applies_to_roles.is_empty() || row.applies_to_roles.contains(&role_id))
+        .map(|row| format!("- [{}] {} -> {}", row.ontology_object, row.when, row.action))
+        .collect();
     if lines.is_empty() {
         String::new()
     } else {
