@@ -18,13 +18,13 @@ const DEFAULT_PLUGIN_ID: &str = "ha-plugin-qqbot";
 const DEFAULT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 struct QqbotSidecarHandler {
-    mock_sent_count: AtomicU64,
+    rehearsal_sent_count: AtomicU64,
 }
 
 impl QqbotSidecarHandler {
     fn new() -> Self {
         Self {
-            mock_sent_count: AtomicU64::new(0),
+            rehearsal_sent_count: AtomicU64::new(0),
         }
     }
 
@@ -66,7 +66,7 @@ impl SidecarHandler for QqbotSidecarHandler {
                         "hasCredentials": has_credentials,
                         "targetBound": target_bound,
                         "gatewayConnected": false,
-                        "mockSentCount": self.mock_sent_count.load(Ordering::Acquire),
+                        "rehearsalSentCount": self.rehearsal_sent_count.load(Ordering::Acquire),
                     }))
                 }
                 Some(ha_types::EdgeGatewayRpcMethod::Send) => {
@@ -98,7 +98,7 @@ impl SidecarHandler for QqbotSidecarHandler {
                                     sink_path.display()
                                 ))
                             })?;
-                        self.mock_sent_count.fetch_add(1, Ordering::AcqRel);
+                        self.rehearsal_sent_count.fetch_add(1, Ordering::AcqRel);
                         return Ok(receipt);
                     }
                     Err(rpc_internal_error(
