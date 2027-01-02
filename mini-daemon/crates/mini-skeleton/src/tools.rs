@@ -300,7 +300,7 @@ pub async fn execute_tool_v2(
             }
             wrap_hook_res(ctx.hooks.ledger_op(op, &enriched))
         }
-        "code.op" => exec_code_op(args, &ctx.workspace_root).await,
+        "code.op" => crate::tool_routing::exec_code_op(args, &ctx.workspace_root).await,
         other => ToolDispatchResult::err(json!({ "error": format!("unknown tool primitive `{other}`") })),
     }
 }
@@ -458,7 +458,7 @@ fn exec_fs_op(args: &Value, ws: &Path) -> ToolDispatchResult {
     }
 }
 
-fn simple_text_search(root: &Path, needle: &str, max_hits: usize) -> Vec<Value> {
+pub(crate) fn simple_text_search(root: &Path, needle: &str, max_hits: usize) -> Vec<Value> {
     let mut hits = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -685,6 +685,13 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
         "save" => {
             let summary = args.get("summary").and_then(Value::as_str).unwrap_or("manual checkpoint").to_string();
             let detail = args.get("detail").and_then(Value::as_str).unwrap_or("").to_string();
+            let fold_context = args.get("foldContext").and_then(Value::as_bool).unwrap_or(true);
+            let extract_str_list = |key: &str| -> Vec<String> {
+                args.get(key)
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect())
+                    .unwrap_or_default()
+            };
             let cp = CheckpointData {
                 checkpoint_id: format!("cp-{}", uuid::Uuid::new_v4().simple()),
                 summary: summary.clone(),
@@ -693,7 +700,11 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
                 turn_count: args.get("turnCount").and_then(Value::as_u64).unwrap_or(0),
                 parent_checkpoint_id: None,
                 kind: CheckpointKind::AgentSave,
-                compaction_status: CheckpointCompactionStatus::MechanicalOnly,
+                compaction_status: if fold_context {
+                    CheckpointCompactionStatus::Compacted
+                } else {
+                    CheckpointCompactionStatus::MechanicalOnly
+                },
                 branch_status: CheckpointBranchStatus::Active,
                 journal_from_seq: None,
                 journal_to_seq: None,
@@ -703,8 +714,8 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
                     purpose: args.get("purpose").and_then(Value::as_str).map(ToOwned::to_owned),
                     process: args.get("process").and_then(Value::as_str).map(ToOwned::to_owned),
                     result: args.get("result").and_then(Value::as_str).map(ToOwned::to_owned),
-                    key_facts: Vec::new(),
-                    artifacts: Vec::new(),
+                    key_facts: extract_str_list("keyFacts"),
+                    artifacts: extract_str_list("artifacts"),
                     extra: BTreeMap::new(),
                 }),
                 recovery_state: None,
@@ -712,39 +723,21 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
                 tool_schema_version: Some(CURRENT_TOOL_SCHEMA_VERSION.to_string()),
                 extra: BTreeMap::new(),
             };
-            wrap_hook_res(ctx.hooks.save_checkpoint(target, cp))
+            match ctx.hooks.save_checkpoint(target, cp) {
+                Ok(mut v) => {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("contextFolded".to_string(), json!(fold_context));
+                    }
+                    ToolDispatchResult::ok(v)
+                }
+                Err(e) => ToolDispatchResult::err(json!({ "error": e })),
+            }
         }
         _ => ToolDispatchResult::err(json!({ "error": format!("unsupported checkpoint.op `{op}`") })),
     }
 }
 
-async fn exec_code_op(args: &Value, ws: &Path) -> ToolDispatchResult {
-    let query = first_non_empty_str(args, &["query", "symbol"]).unwrap_or("");
-    let sub = args.get("op").and_then(Value::as_str).unwrap_or("search");
-    if let Ok(home) = std::env::var("HOME") {
-        let nn_code = PathBuf::from(home).join(".local/bin/nn-code");
-        if nn_code.is_file() && sub == "symbols" {
-            if let Ok(out) = Command::new(&nn_code)
-                .args(["symbols", "--repo", &ws.display().to_string(), "--query", query, "--compact"])
-                .output()
-                .await
-            {
-                if out.status.success() {
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "raw": text }));
-                    return ToolDispatchResult::ok(parsed);
-                }
-            }
-        }
-    }
-    if query.is_empty() {
-        return ToolDispatchResult::err(json!({ "error": "missing `query` or `symbol`" }));
-    }
-    let matches = simple_text_search(ws, query, 40);
-    ToolDispatchResult::ok(json!({ "op": sub, "query": query, "matches": matches, "engine": "workspace_scan" }))
-}
-
-/// Helper building a minimal `BugRecord` from op/tool arguments.
+/// Build a minimal `BugRecord` from op/tool arguments.
 pub fn build_bug_record(id: String, args: &Value) -> BugRecord {
     let ts = now_rfc3339();
     BugRecord {

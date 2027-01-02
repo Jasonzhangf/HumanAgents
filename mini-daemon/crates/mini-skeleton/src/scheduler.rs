@@ -317,6 +317,18 @@ impl RunToYieldScheduler {
         self.active.lock().map(|m| m.len()).unwrap_or(0)
     }
 
+    pub fn global_limit(&self) -> usize {
+        self.global_limit
+    }
+
+    pub fn project_limit(&self) -> usize {
+        self.project_limit
+    }
+
+    pub fn active_tasks_snapshot(&self) -> Vec<ActiveTaskInfo> {
+        self.active_tasks()
+    }
+
     /// Read-only `InspectStall` diagnostic (never kills or mutates tasks).
     pub fn inspect_stall(&self, task_id: &str) -> Value {
         let now = now_ms();

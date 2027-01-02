@@ -146,6 +146,250 @@ pub(crate) async fn exec_managed_or_zterm_op(
     forward_tool_plugin(&ctx.plugins, "plugin-zterm", method, args.clone()).await
 }
 
+// ---------------------------------------------------------------------------
+// Table-driven `code.op` routing to real `nn-code` CLI (11 subcommands)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NnCodeOpSpec {
+    pub op: &'static str,
+    pub subcmd: &'static str,
+    pub required_flag: Option<&'static str>,
+    pub allow_fallback_scan: bool,
+}
+
+// @table:protocols object=NnCodeOpSpec module=tool_routing
+pub(crate) const NN_CODE_OP_TABLE: &[NnCodeOpSpec] = &[
+    NnCodeOpSpec { op: "search", subcmd: "search", required_flag: Some("--pattern"), allow_fallback_scan: true },
+    NnCodeOpSpec { op: "symbols", subcmd: "symbols", required_flag: None, allow_fallback_scan: false },
+    NnCodeOpSpec { op: "discover-verify", subcmd: "discover-verify", required_flag: Some("--symbol"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "discover_verify", subcmd: "discover-verify", required_flag: Some("--symbol"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "calls", subcmd: "calls", required_flag: Some("--symbol"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "value-flow", subcmd: "value-flow", required_flag: Some("--symbol"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "value_flow", subcmd: "value-flow", required_flag: Some("--symbol"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "unused", subcmd: "unused", required_flag: Some("--symbol"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "ast", subcmd: "ast", required_flag: Some("--pattern"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "check", subcmd: "check", required_flag: None, allow_fallback_scan: false },
+    NnCodeOpSpec { op: "files", subcmd: "files", required_flag: None, allow_fallback_scan: false },
+    NnCodeOpSpec { op: "slice", subcmd: "slice", required_flag: Some("--range"), allow_fallback_scan: false },
+    NnCodeOpSpec { op: "diff-impact", subcmd: "diff-impact", required_flag: None, allow_fallback_scan: false },
+    NnCodeOpSpec { op: "diff_impact", subcmd: "diff-impact", required_flag: None, allow_fallback_scan: false },
+];
+
+fn push_opt_str(cli: &mut Vec<String>, args: &Value, keys: &[&str], flag: &str) {
+    if let Some(v) = crate::tools::first_non_empty_str(args, keys) {
+        cli.push(flag.to_string());
+        cli.push(v.to_string());
+    }
+}
+
+fn push_opt_num(cli: &mut Vec<String>, args: &Value, key: &str, flag: &str) {
+    if let Some(n) = args.get(key).and_then(Value::as_u64) {
+        cli.push(flag.to_string());
+        cli.push(n.to_string());
+    }
+}
+
+fn push_opt_bool(cli: &mut Vec<String>, args: &Value, key: &str, flag: &str) {
+    if args.get(key).and_then(Value::as_bool) == Some(true) {
+        cli.push(flag.to_string());
+    }
+}
+
+pub(crate) fn build_nn_code_args(
+    spec: &NnCodeOpSpec,
+    args: &Value,
+    repo_dir: &str,
+) -> Result<Vec<String>, String> {
+    let mut cli = vec![spec.subcmd.to_string(), "--repo".to_string(), repo_dir.to_string()];
+    match spec.subcmd {
+        "search" => {
+            let Some(pat) = crate::tools::first_non_empty_str(args, &["pattern", "query", "symbol"]) else {
+                return Err("code.op `search` requires `pattern` (or `query`)".to_string());
+            };
+            cli.extend(["--pattern".to_string(), pat.to_string()]);
+            push_opt_str(&mut cli, args, &["scope"], "--scope");
+            push_opt_bool(&mut cli, args, "regex", "--regex");
+            push_opt_bool(&mut cli, args, "word", "--word");
+            push_opt_str(&mut cli, args, &["language", "lang"], "--language");
+            push_opt_num(&mut cli, args, "maxResults", "--max-results");
+        }
+        "symbols" => {
+            if let Some(sym) = crate::tools::first_non_empty_str(args, &["symbol", "query"]) {
+                cli.extend(["--symbol".to_string(), sym.to_string()]);
+            } else {
+                cli.push("--list".to_string());
+            }
+            push_opt_str(&mut cli, args, &["scope"], "--scope");
+            push_opt_str(&mut cli, args, &["language", "lang"], "--language");
+            push_opt_bool(&mut cli, args, "declarationsOnly", "--declarations-only");
+            push_opt_num(&mut cli, args, "maxResults", "--max-results");
+        }
+        "discover-verify" | "unused" => {
+            let Some(sym) = crate::tools::first_non_empty_str(args, &["symbol", "query"]) else {
+                return Err(format!("code.op `{}` requires `symbol`", spec.subcmd));
+            };
+            cli.extend(["--symbol".to_string(), sym.to_string()]);
+            push_opt_bool(&mut cli, args, "ignoreTests", "--ignore-tests");
+        }
+        "calls" | "value-flow" => {
+            let Some(sym) = crate::tools::first_non_empty_str(args, &["symbol", "query"]) else {
+                return Err(format!("code.op `{}` requires `symbol`", spec.subcmd));
+            };
+            cli.extend(["--symbol".to_string(), sym.to_string()]);
+            push_opt_str(&mut cli, args, &["direction"], "--direction");
+            push_opt_num(&mut cli, args, "maxDepth", "--max-depth");
+            push_opt_str(&mut cli, args, &["anchorFile"], "--anchor-file");
+            push_opt_num(&mut cli, args, "anchorLine", "--anchor-line");
+            push_opt_bool(&mut cli, args, "ignoreTests", "--ignore-tests");
+        }
+        "ast" => {
+            let Some(pat) = crate::tools::first_non_empty_str(args, &["pattern", "query"]) else {
+                return Err("code.op `ast` requires `pattern`".to_string());
+            };
+            cli.extend(["--pattern".to_string(), pat.to_string()]);
+            push_opt_str(&mut cli, args, &["scope"], "--scope");
+            push_opt_str(&mut cli, args, &["language", "lang"], "--language");
+            push_opt_str(&mut cli, args, &["selector"], "--selector");
+            push_opt_str(&mut cli, args, &["strictness"], "--strictness");
+            push_opt_num(&mut cli, args, "maxResults", "--max-results");
+        }
+        "check" => {
+            if args.get("staged").and_then(Value::as_bool) == Some(true) {
+                cli.push("--staged".to_string());
+            } else if let Some(rev) = crate::tools::first_non_empty_str(args, &["rev"]) {
+                cli.extend(["--rev".to_string(), rev.to_string()]);
+            } else {
+                cli.push("--all-files".to_string());
+            }
+            push_opt_str(&mut cli, args, &["scope"], "--scope");
+            push_opt_str(&mut cli, args, &["rule"], "--rule");
+        }
+        "files" => {
+            push_opt_str(&mut cli, args, &["scope"], "--scope");
+            push_opt_str(&mut cli, args, &["glob"], "--glob");
+            push_opt_str(&mut cli, args, &["ext"], "--ext");
+            push_opt_num(&mut cli, args, "depth", "--depth");
+            push_opt_bool(&mut cli, args, "tree", "--tree");
+            push_opt_num(&mut cli, args, "maxResults", "--max-results");
+        }
+        "slice" => {
+            let Some(range) = crate::tools::first_non_empty_str(args, &["range"]) else {
+                return Err("code.op `slice` requires `range` (e.g. path/to/file.rs:10-40)".to_string());
+            };
+            cli.extend(["--range".to_string(), range.to_string()]);
+            push_opt_num(&mut cli, args, "maxTotalLines", "--max-total-lines");
+        }
+        "diff-impact" => {
+            push_opt_str(&mut cli, args, &["rev"], "--rev");
+            push_opt_str(&mut cli, args, &["scope"], "--scope");
+            push_opt_num(&mut cli, args, "maxDepth", "--max-depth");
+        }
+        _ => {
+            return Err(format!("unsupported nn-code subcommand `{}`", spec.subcmd));
+        }
+    }
+    cli.push("--compact".to_string());
+    Ok(cli)
+}
+
+fn find_nn_code_bin() -> Option<std::path::PathBuf> {
+    if let Ok(home) = std::env::var("HOME") {
+        let local = std::path::PathBuf::from(home).join(".local/bin/nn-code");
+        if local.is_file() {
+            return Some(local);
+        }
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("nn-code"))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Dispatch `code.op` to real `nn-code` CLI using `NN_CODE_OP_TABLE`.
+pub(crate) async fn exec_code_op(args: &Value, ws: &std::path::Path) -> ToolDispatchResult {
+    let raw_op = args
+        .get("op")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("search");
+    let Some(spec) = appsdk_table_engine::find_rule(NN_CODE_OP_TABLE, |r| r.op == raw_op)
+        .ok()
+        .flatten()
+    else {
+        let supported: Vec<&str> = NN_CODE_OP_TABLE.iter().map(|r| r.op).collect();
+        return ToolDispatchResult::err(json!({
+            "error": format!("unsupported code.op `{raw_op}`"),
+            "supportedOps": supported,
+        }));
+    };
+    let repo_path = crate::tools::first_non_empty_str(args, &["repo"])
+        .map(|r| crate::tools::resolve_ws_path(ws, r))
+        .unwrap_or_else(|| ws.to_path_buf());
+    if let Err(code) = crate::tools::check_path_safety(&repo_path) {
+        return ToolDispatchResult::err(json!({ "error": code, "repo": repo_path.display().to_string() }));
+    }
+    let repo_str = repo_path.display().to_string();
+    let cli_args = match build_nn_code_args(spec, args, &repo_str) {
+        Ok(a) => a,
+        Err(msg) => {
+            return ToolDispatchResult::err(json!({
+                "error": msg,
+                "op": spec.subcmd,
+                "requiredFlag": spec.required_flag,
+            }));
+        }
+    };
+    let Some(nn_code) = find_nn_code_bin() else {
+        if spec.allow_fallback_scan {
+            let query = crate::tools::first_non_empty_str(args, &["pattern", "query", "symbol"]).unwrap_or("");
+            let matches = crate::tools::simple_text_search(&repo_path, query, 40);
+            return ToolDispatchResult::ok(json!({
+                "op": spec.subcmd,
+                "query": query,
+                "matches": matches,
+                "engine": "workspace_scan",
+                "hint": "nn-code binary not found; install ~/.local/bin/nn-code for AST/call-graph/value-flow analysis.",
+            }));
+        }
+        return ToolDispatchResult::err(json!({
+            "error": "NN_CODE_NOT_FOUND: ~/.local/bin/nn-code is unavailable",
+            "op": spec.subcmd,
+        }));
+    };
+    let mut cmd = tokio::process::Command::new(&nn_code);
+    cmd.args(&cli_args);
+    match tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let parsed = serde_json::from_str::<Value>(&text)
+                .unwrap_or_else(|_| json!({ "raw": text.trim() }));
+            ToolDispatchResult::ok(parsed)
+        }
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            ToolDispatchResult::err(json!({
+                "error": "NN_CODE_EXIT_NONZERO",
+                "op": spec.subcmd,
+                "exitCode": out.status.code(),
+                "stderr": stderr,
+                "stdout": stdout,
+            }))
+        }
+        Ok(Err(err)) => ToolDispatchResult::err(json!({
+            "error": format!("NN_CODE_SPAWN_FAILED: {err}"),
+            "op": spec.subcmd,
+        })),
+        Err(_) => ToolDispatchResult::err(json!({
+            "error": "NN_CODE_TIMEOUT_30S",
+            "op": spec.subcmd,
+        })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

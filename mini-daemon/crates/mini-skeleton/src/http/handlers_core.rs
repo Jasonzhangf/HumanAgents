@@ -164,9 +164,49 @@ pub async fn create_task(
     let title = body.get("title").and_then(Value::as_str).unwrap_or("New Task").to_string();
     let directive = crate::tools::first_non_empty_str(&body, &["directive", "message"]).unwrap_or("").to_string();
     let project_id = body.get("projectId").and_then(Value::as_str).map(ToOwned::to_owned);
-    let owner = body.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
+    let owner = crate::tools::first_non_empty_str(&body, &["owner", "agentKey"]).map(ToOwned::to_owned);
+    let session_id = crate::tools::first_non_empty_str(&body, &["sessionId"]).unwrap_or("main");
+    let resolved_owner = owner.clone().unwrap_or_else(|| {
+        project_id
+            .as_deref()
+            .map(|p| format!("{p}:explicit"))
+            .unwrap_or_else(|| "global:ceo".to_string())
+    });
+    if title.starts_with("[monitor:") {
+        let existing = rt.store.snapshot().tasks.values().find(|t| {
+            !crate::projection::is_task_archived(t)
+                && t.title == title
+                && t.project_id == project_id
+                && t.current_owner == resolved_owner
+        }).cloned();
+        if let Some(task) = existing {
+            return (
+                StatusCode::CREATED,
+                Json(json!({
+                    "ok": true,
+                    "task": task,
+                    "taskId": task.task_id,
+                    "projectId": task.project_id,
+                    "agentKey": task.current_owner,
+                    "sessionId": session_id,
+                    "deduplicated": true,
+                })),
+            );
+        }
+    }
     match rt.create_task(title, directive, project_id, owner) {
-        Ok(task) => (StatusCode::CREATED, Json(json!({ "ok": true, "task": task }))),
+        Ok(task) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "ok": true,
+                "task": task,
+                "taskId": task.task_id,
+                "projectId": task.project_id,
+                "agentKey": task.current_owner,
+                "sessionId": session_id,
+                "deduplicated": false,
+            })),
+        ),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))),
     }
 }

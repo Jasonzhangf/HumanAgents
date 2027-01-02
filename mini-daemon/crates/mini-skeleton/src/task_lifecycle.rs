@@ -90,7 +90,25 @@ pub(crate) const PARENT_CLOSE_OPS: &[&str] = &[
     "finish",
     "succeed",
     "archive",
+    "stop",
 ];
+
+/// Validate that a `taskId` is a safe single path segment (prevents phantom/traversal dirs).
+pub(crate) fn validate_safe_task_id_segment(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed != raw
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("INVALID_TASK_ID_SEGMENT: `{raw}`"));
+    }
+    Ok(trimmed)
+}
 
 pub(crate) fn child_lifecycle_policy(status: TaskStatus) -> Option<&'static ChildLifecycleRule> {
     appsdk_table_engine::find_rule(CHILD_LIFECYCLE_POLICY_TABLE, |r| r.status == status)
@@ -224,30 +242,154 @@ pub(crate) fn collect_ancestors_with_inflight_children(
     ancestors
 }
 
-/// Reject close/archive operations on a parent task that still has blocking descendants
-/// unless `force == true`.
-pub(crate) fn guard_parent_op_against_active_children(
+/// Return all non-archived, non-terminal descendants of `parent_id` (recursive, cycle-safe).
+pub(crate) fn collect_non_terminal_descendants<'a>(
+    tasks: &'a BTreeMap<String, TaskSnapshot>,
+    parent_id: &str,
+) -> Vec<&'a TaskSnapshot> {
+    collect_descendants(tasks, parent_id)
+        .into_iter()
+        .filter(|child| {
+            !matches!(
+                child.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            )
+        })
+        .collect()
+}
+
+/// Walk upward (cycle-safe) from `start_parent_id` to find the nearest non-archived,
+/// non-terminal ancestor task ID for handoff escalation when a direct parent is gone/closed.
+pub(crate) fn find_nearest_live_ancestor(
+    tasks: &BTreeMap<String, TaskSnapshot>,
+    start_parent_id: &str,
+) -> Option<String> {
+    let mut visited = BTreeSet::new();
+    let mut cur = start_parent_id.trim();
+    while !cur.is_empty() && visited.insert(cur.to_string()) {
+        let parent = tasks.get(cur)?;
+        let is_live = !crate::projection::is_task_archived(parent)
+            && !matches!(
+                parent.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            );
+        if is_live {
+            return Some(parent.task_id.clone());
+        }
+        cur = parent
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+    }
+    None
+}
+
+/// Build a non-blocking advisory reminder when closing/archiving/stopping a parent task
+/// that still has active or blocked descendants (framework never hard-blocks semantics).
+pub(crate) fn build_parent_op_advisory(
     tasks: &BTreeMap<String, TaskSnapshot>,
     task_id: &str,
     sub_op: &str,
-    force: bool,
-) -> Result<(), String> {
-    if force || !is_parent_close_op(sub_op) {
-        return Ok(());
+) -> Option<serde_json::Value> {
+    if !is_parent_close_op(sub_op) {
+        return None;
     }
     let blocking = collect_blocking_descendants(tasks, task_id);
     if blocking.is_empty() {
-        return Ok(());
+        return None;
     }
     let summary = blocking
         .iter()
         .map(|(cid, st)| format!("{cid}({st:?})"))
         .collect::<Vec<_>>()
         .join(", ");
-    Err(format!(
-        "CANNOT_CLOSE_WITH_ACTIVE_CHILDREN: task {task_id} still has {} active child task(s): [{summary}]",
-        blocking.len()
-    ))
+    let children_json: Vec<serde_json::Value> = blocking
+        .iter()
+        .map(|(cid, st)| json!({ "taskId": cid, "status": st }))
+        .collect();
+    Some(json!({
+        "code": "ACTIVE_CHILDREN_ADVISORY",
+        "op": sub_op,
+        "count": blocking.len(),
+        "activeChildren": children_json,
+        "nonBlocking": true,
+        "message": format!(
+            "ACTIVE_CHILDREN_ADVISORY: task {task_id} proceeded with `{sub_op}` while {} descendant task(s) remain active/blocked: [{summary}]. Verify whether to steer, hand off, or close them.",
+            blocking.len()
+        ),
+    }))
+}
+
+impl MiniRuntime {
+    pub(crate) fn append_task_advisory(&self, task_id: &str, adv: &serde_json::Value) {
+        let mut data = BTreeMap::new();
+        if let Some(obj) = adv.as_object() {
+            for (k, v) in obj {
+                data.insert(k.clone(), v.clone());
+            }
+        }
+        if let Err(err) = self.store.append_journal_entry(task_id, "task.advisory", data) {
+            log_warn(&format!("append task.advisory for {task_id}"), err);
+        }
+    }
+
+    /// Record `task.handoff` on a completed child task and steer/wake its nearest live ancestor.
+    pub(crate) fn handoff_completed_child_to_parent(
+        &self,
+        child: &TaskSnapshot,
+        outcome: &str,
+        summary: &str,
+    ) {
+        let Some(direct_parent_id) = child
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != child.task_id)
+        else {
+            return;
+        };
+        let escalated_target =
+            find_nearest_live_ancestor(&self.store.snapshot().tasks, direct_parent_id);
+        let parent_id = escalated_target.as_deref().unwrap_or(direct_parent_id);
+        let escalated_from = (parent_id != direct_parent_id).then_some(direct_parent_id);
+        let short_summary = crate::turn_telemetry::truncate_chars(summary.trim(), 2_000);
+        let mut jdata = BTreeMap::from([
+            ("fromTaskId".to_string(), json!(child.task_id)),
+            ("toTaskId".to_string(), json!(parent_id)),
+            ("outcome".to_string(), json!(outcome)),
+            ("title".to_string(), json!(child.title)),
+            ("summary".to_string(), json!(short_summary)),
+        ]);
+        if let Some(orig) = escalated_from {
+            jdata.insert("escalatedFromParentId".to_string(), json!(orig));
+        }
+        if let Err(err) = self
+            .store
+            .append_journal_entry(&child.task_id, "task.handoff", jdata)
+        {
+            log_warn(&format!("append task.handoff for {}", child.task_id), err);
+        }
+        let esc_note = escalated_from
+            .map(|orig| format!(" escalatedFrom={orig}"))
+            .unwrap_or_default();
+        let handoff_msg = format!(
+            "[Child Task Handoff] taskId={} title=\"{}\" outcome={}{esc_note}\n{}",
+            child.task_id, child.title, outcome, short_summary
+        );
+        if let Err(err) = self.send_task_message_inner(
+            parent_id,
+            &handoff_msg,
+            true,
+            Some(&child.current_owner),
+            false,
+        ) {
+            log_warn(
+                &format!("handoff child {} -> parent {parent_id}", child.task_id),
+                err,
+            );
+        }
+    }
 }
 
 /// Cascade-settle any non-archived `ReadyForReview` descendants (with no blocking
