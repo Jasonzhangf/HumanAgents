@@ -290,11 +290,97 @@ async fn scoped_board_ui_parity_and_mechanical_lifecycle_auto_posts() {
     let view = read_scoped_board_filtered(&rt, "proj-b", &SwarmBoardQuery::default()).expect("board view");
     let msgs = view["messages"].as_array().expect("messages array");
     assert!(msgs.iter().any(|m| m["kind"] == "assign" && m["fromName"] == "@explicit" && m["fromRole"] == "explicit" && m["text"].is_string() && m["ts"].is_string()));
-    assert!(msgs.iter().any(|m| m["kind"] == "handoff"));
+    assert!(msgs.iter().any(|m| m["kind"] == "handoff" && m["fromName"] == "@explicit" && m["fromRole"] == "explicit"));
     assert!(msgs.iter().any(|m| m["kind"] == "done" && m["fromName"] == "@reviewer"));
     assert!(msgs.iter().any(|m| m["kind"] == "review_ok" && m["fromRole"] == "reviewer"));
     assert!(view["latestNotesByTask"].is_object());
     assert!(view["latestNotesByTask"].get(&parent.task_id).is_some());
 
     rt.shutdown().await;
+}
+
+#[test]
+fn cold_project_history_hydration_fills_projects_without_live_tasks() {
+    use mini_store::JsonlStore;
+    use std::collections::BTreeSet;
+
+    let live = TempDir::new("cold-hist-live");
+    let cold = TempDir::new("cold-hist-cold");
+    let store = JsonlStore::new(&live.0).with_cold_tasks_dir(Some(cold.0.clone()));
+
+    let write_journal = |base: &std::path::Path, tid: &str, project_id: &str, ts: &str, archived: bool| {
+        let dir = base.join(tid);
+        fs::create_dir_all(&dir).expect("mkdir task");
+        let mut lines = vec![json!({
+            "seq": 1,
+            "ts": ts,
+            "kind": "task.snapshot",
+            "data": {
+                "title": tid,
+                "projectId": project_id,
+                "status": "succeeded",
+                "stage": "closed",
+                "updatedAt": ts,
+            }
+        })
+        .to_string()];
+        if archived {
+            lines.push(
+                json!({ "seq": 2, "ts": ts, "kind": "task.archived", "data": {} }).to_string(),
+            );
+        }
+        fs::write(dir.join("journal.jsonl"), format!("{}\n", lines.join("\n"))).expect("write");
+    };
+
+    let live_tasks_dir = live.0.join("tasks");
+    // Seed 30 live closed tasks in proj-live so hot boot reaches its 30-task cap without touching cold_tasks_dir.
+    for i in 0..30 {
+        write_journal(
+            &live_tasks_dir,
+            &format!("task-live-{i:02}"),
+            "proj-live",
+            &format!("2027-01-01T10:{i:02}:00Z"),
+            false,
+        );
+    }
+    write_journal(&cold.0, "task-cold-older", "proj-cold", "2026-12-20T09:00:00Z", false);
+    write_journal(&cold.0, "task-cold-newest", "proj-cold", "2026-12-21T09:00:00Z", false);
+    write_journal(&cold.0, "task-cold-archived", "proj-archived", "2026-12-22T09:00:00Z", true);
+    write_journal(&cold.0, "task-cold-live-extra-1", "proj-live", "2026-12-30T10:00:00Z", false);
+    write_journal(&cold.0, "task-cold-live-extra-2", "proj-live", "2026-12-29T10:00:00Z", false);
+
+    let hot = store
+        .build_hot_snapshot_from_disk(40, mini_skeleton::projection::fold_legacy_journal_entry)
+        .expect("hot snapshot");
+    assert!(
+        !hot.tasks.values().any(|t| t.project_id.as_deref() == Some("proj-cold")),
+        "hot boot should hit 30 live completed tasks before touching cold_tasks_dir"
+    );
+    let already_loaded: BTreeSet<String> = hot.tasks.keys().cloned().collect();
+    store.replace_snapshot(hot);
+
+    // Tight max_total_terminal=2 verifies round-0 guarantees every non-archived project gets its newest task.
+    let (_non_term, proj_hist) = store
+        .build_cold_recovery_and_project_tail_snapshot(
+            &already_loaded,
+            2,
+            2,
+            mini_skeleton::projection::fold_legacy_journal_entry,
+        )
+        .expect("cold hydration");
+    store.merge_cold_tasks_in_memory(proj_hist.clone());
+
+    let hist_ids: BTreeSet<&str> = proj_hist.iter().map(|t| t.task_id.as_str()).collect();
+    assert!(hist_ids.contains("task-cold-newest"), "cold project newest task missing: {hist_ids:?}");
+    assert!(!hist_ids.contains("task-cold-archived"), "archived cold task must be excluded");
+
+    let snap = store.snapshot();
+    let live_projects: BTreeSet<&str> = snap
+        .tasks
+        .values()
+        .filter_map(|t| t.project_id.as_deref())
+        .collect();
+    assert!(live_projects.contains("proj-live"));
+    assert!(live_projects.contains("proj-cold"));
+    assert!(!live_projects.contains("proj-archived"));
 }

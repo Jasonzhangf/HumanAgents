@@ -125,7 +125,7 @@ pub trait ToolRuntimeHooks: Send + Sync {
             req.owner,
         )
     }
-    fn send_task_message(&self, target_task_id: &str, message: &str, steer: bool) -> Result<Value, String>;
+    fn send_task_message(&self, target_task_id: &str, message: &str, steer: bool, sender_agent_key: Option<&str>) -> Result<Value, String>;
     fn stop_task(&self, target_task_id: &str, reason: &str) -> Result<Value, String>;
     fn query_children(&self, parent_task_id: &str) -> Value;
     fn task_op(&self, task_id: &str, op: &str, args: &Value) -> Result<Value, String>;
@@ -237,7 +237,7 @@ pub async fn execute_tool_v2(
             };
             let msg = args.get("message").and_then(Value::as_str).unwrap_or("");
             let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(true);
-            wrap_hook_res(ctx.hooks.send_task_message(target, msg, steer))
+            wrap_hook_res(ctx.hooks.send_task_message(target, msg, steer, Some(&ctx.agent_key)))
         }
         "swarm.stop" => {
             let Some(target) = args.get("taskId").or_else(|| args.get("target")).and_then(Value::as_str) else {
