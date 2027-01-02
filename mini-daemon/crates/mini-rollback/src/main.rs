@@ -1,11 +1,26 @@
 //! Standalone out-of-band rollback CLI (`mini-rollback`).
 
+use appsdk_table_engine::find_rule;
 use mini_rollback::{
     check_slot, flip_to_lkg, json_str, kernel_slot_dir, list_module_slots, module_slot_dir,
     now_ms, read_slot_status, resolve_lkg_binary, DEFAULT_HEARTBEAT_STALE_MS,
 };
 use std::path::PathBuf;
 use std::process::{self, Command};
+
+#[derive(Clone, Copy)]
+enum RollbackCmd {
+    Force,
+    Status,
+    Check,
+}
+
+// @table:protocols object=RollbackCmd module=mini_rollback dir=in
+const ROLLBACK_CMD_TABLE: &[(&str, RollbackCmd)] = &[
+    ("force", RollbackCmd::Force),
+    ("status", RollbackCmd::Status),
+    ("check", RollbackCmd::Check),
+];
 
 fn parse_flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].as_str())
@@ -18,8 +33,13 @@ fn run(args: &[String]) -> Result<String, String> {
     let usage = "usage: mini-rollback <force|status|check> ... --data-root <DIR>";
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
     let root = parse_flag(args, "--data-root").map(PathBuf::from).ok_or(usage)?;
-    match cmd {
-        "force" => {
+    let Some((_, action)) = find_rule(ROLLBACK_CMD_TABLE, |(name, _)| *name == cmd)
+        .map_err(|e| format!("command table error: {e}"))?
+    else {
+        return Err(usage.to_string());
+    };
+    match action {
+        RollbackCmd::Force => {
             let target = args.get(2).map(String::as_str).ok_or("missing target: kernel or module:<id>")?;
             let (is_kernel, slot) = if target == "kernel" {
                 (true, kernel_slot_dir(&root))
@@ -38,13 +58,13 @@ fn run(args: &[String]) -> Result<String, String> {
             }
             Ok(format!("{{\"ok\":true,\"target\":{},\"rolledBackTo\":{}}}", json_str(target), json_str(&lkg)))
         }
-        "status" => {
+        RollbackCmd::Status => {
             let kernel = read_slot_status("kernel", &kernel_slot_dir(&root))?;
             let mods: Result<Vec<String>, String> = list_module_slots(&root)?
                 .into_iter().map(|(id, p)| read_slot_status(&id, &p).map(|s| s.to_json())).collect();
             Ok(format!("{{\"kernel\":{},\"modules\":[{}]}}", kernel.to_json(), mods?.join(",")))
         }
-        "check" => {
+        RollbackCmd::Check => {
             let max_fail = parse_u64_flag(args, "--max-failures", 3)? as u32;
             let stale_ms = parse_u64_flag(args, "--heartbeat-stale-ms", DEFAULT_HEARTBEAT_STALE_MS)?;
             let ts = now_ms();
@@ -59,7 +79,6 @@ fn run(args: &[String]) -> Result<String, String> {
             }
             Ok(format!("{{\"ok\":true,\"checkedAtMs\":{ts},\"rolledBack\":[{}]}}", rolled.join(",")))
         }
-        _ => Err(usage.to_string()),
     }
 }
 

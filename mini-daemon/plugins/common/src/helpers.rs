@@ -78,22 +78,41 @@ pub fn locate_cli_binary(env_override: &str, bin_name: &str) -> Option<PathBuf> 
     None
 }
 
+const TRUTHY_FLAGS: &[&str] = &["1", "true", "TRUE", "yes"];
+
+const HERMETIC_MODES: &[&str] = &["echo", "hermetic", "mock", "rehearsal"];
+
+const HERMETIC_PROVIDERS: &[&str] = &["echo", "fake"];
+
+/// Returns true when environment variable `var` is set to a truthy flag (`1`, `true`, `TRUE`, `yes`).
+pub fn is_truthy_env(var: &str) -> bool {
+    std::env::var(var).ok().is_some_and(|v| {
+        let trimmed = v.trim();
+        crate::find_rule(TRUTHY_FLAGS, |flag| *flag == trimmed)
+            .ok()
+            .flatten()
+            .is_some()
+    })
+}
+
 /// Returns true when the call should run in deterministic hermetic/echo mode.
 pub fn is_hermetic_mode(params: &Value, ctx: &SidecarCallContext) -> bool {
     ctx.rehearsal_mode.is_some()
         || opt_str(params, "mode").is_some_and(|m| {
-            m.eq_ignore_ascii_case("echo")
-                || m.eq_ignore_ascii_case("hermetic")
-                || m.eq_ignore_ascii_case("mock")
-                || m.eq_ignore_ascii_case("rehearsal")
-        })
-        || opt_str(params, "provider")
-            .is_some_and(|p| p.eq_ignore_ascii_case("echo") || p.eq_ignore_ascii_case("fake"))
-        || ["HA_ECHO_MODE", "HA_HERMETIC"].iter().any(|var| {
-            std::env::var(var)
+            let lower = m.to_ascii_lowercase();
+            crate::find_rule(HERMETIC_MODES, |name| *name == lower)
                 .ok()
-                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+                .flatten()
+                .is_some()
         })
+        || opt_str(params, "provider").is_some_and(|p| {
+            let lower = p.to_ascii_lowercase();
+            crate::find_rule(HERMETIC_PROVIDERS, |name| *name == lower)
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        || ["HA_ECHO_MODE", "HA_HERMETIC"].iter().any(|var| is_truthy_env(var))
 }
 
 /// Resolve the active daemon data root (`params.dataRoot` -> `HA_DATA_ROOT` -> `MINI_DAEMON_DATA_DIR` -> `~/.humanagent`).
@@ -169,6 +188,24 @@ pub struct CliBackendSpec {
     pub models: &'static [&'static str],
 }
 
+#[derive(Clone, Copy)]
+enum CliBackendMethod {
+    Status,
+    Capabilities,
+    ClearSession,
+    StreamStep,
+    Complete,
+}
+
+// @table:protocols object=CliBackendMethod module=plugin_common dir=in
+const CLI_BACKEND_METHOD_TABLE: &[(&str, CliBackendMethod)] = &[
+    ("backend.status", CliBackendMethod::Status),
+    ("backend.capabilities", CliBackendMethod::Capabilities),
+    ("backend.clear_session", CliBackendMethod::ClearSession),
+    ("backend.stream_step", CliBackendMethod::StreamStep),
+    ("backend.complete", CliBackendMethod::Complete),
+];
+
 /// Shared RPC dispatcher for CLI-bridge execution backend Sidecars.
 pub async fn handle_cli_backend_method(
     spec: &CliBackendSpec,
@@ -178,8 +215,11 @@ pub async fn handle_cli_backend_method(
     version: &str,
 ) -> Result<Value, RpcServiceError> {
     let prompt_mode = opt_str(&params, "promptMode").unwrap_or("humanagent");
-    match method {
-        "backend.status" => {
+    let action = crate::find_rule(CLI_BACKEND_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("backend method table error: {e}")))?
+        .map(|(_, k)| *k);
+    match action {
+        Some(CliBackendMethod::Status) => {
             let bin = locate_cli_binary(spec.env_bin_override, spec.binary_name);
             Ok(json!({
                 "ok": true,
@@ -193,7 +233,7 @@ pub async fn handle_cli_backend_method(
                 "rehearsalMode": ctx.rehearsal_mode,
             }))
         }
-        "backend.capabilities" if spec.supports_capabilities => Ok(json!({
+        Some(CliBackendMethod::Capabilities) if spec.supports_capabilities => Ok(json!({
             "backend": spec.backend_id,
             "pluginVersion": version,
             "streaming": true,
@@ -203,13 +243,13 @@ pub async fn handle_cli_backend_method(
             "hermeticMode": true,
             "models": spec.models,
         })),
-        "backend.clear_session" if spec.supports_clear_session => Ok(json!({
+        Some(CliBackendMethod::ClearSession) if spec.supports_clear_session => Ok(json!({
             "ok": true,
             "backend": spec.backend_id,
             "sessionId": opt_str(&params, "sessionId").unwrap_or("default"),
             "cleared": true,
         })),
-        "backend.stream_step" => {
+        Some(CliBackendMethod::StreamStep) => {
             let prompt = opt_str(&params, "prompt").unwrap_or("");
             let step = opt_u64(&params, "step").unwrap_or(0) as usize;
             let tokens: Vec<&str> = prompt.split_whitespace().collect();
@@ -230,7 +270,7 @@ pub async fn handle_cli_backend_method(
                 "mode": if is_hermetic_mode(&params, ctx) { "hermetic" } else { "cli_bridge" },
             }))
         }
-        "backend.complete" => {
+        Some(CliBackendMethod::Complete) => {
             let prompt = opt_str(&params, "prompt").unwrap_or("");
             let default_session = format!("{}-session-default", spec.backend_id);
             let session_id = opt_str(&params, "sessionId").unwrap_or(&default_session);
@@ -277,7 +317,7 @@ pub async fn handle_cli_backend_method(
                 "events": events,
             }))
         }
-        other => Err(RpcServiceError::method_not_found(spec.plugin_id, other)),
+        _ => Err(RpcServiceError::method_not_found(spec.plugin_id, method)),
     }
 }
 

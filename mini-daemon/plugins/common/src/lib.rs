@@ -8,6 +8,7 @@
 //! [`SidecarService`] and calls [`run_sidecar_server`].
 
 pub mod helpers;
+pub use appsdk_table_engine::{find_rule, ordered};
 pub use helpers::*;
 
 use mini_config::{
@@ -402,6 +403,24 @@ pub async fn dispatch_rpc_line<S: SidecarService>(
     dispatch_rpc_line_with_flag(line, service, ctx).await.0
 }
 
+#[derive(Clone, Copy)]
+enum BuiltinRpcMethod {
+    Health,
+    Describe,
+    Handshake,
+    Drain,
+    Shutdown,
+}
+
+// @table:protocols object=BuiltinRpcMethod module=plugin_common dir=in
+const BUILTIN_RPC_METHOD_TABLE: &[(&str, BuiltinRpcMethod)] = &[
+    ("plugin.health", BuiltinRpcMethod::Health),
+    ("plugin.describe", BuiltinRpcMethod::Describe),
+    ("plugin.handshake", BuiltinRpcMethod::Handshake),
+    ("plugin.drain", BuiltinRpcMethod::Drain),
+    ("plugin.shutdown", BuiltinRpcMethod::Shutdown),
+];
+
 pub(crate) async fn dispatch_rpc_line_with_flag<S: SidecarService>(
     line: &str,
     service: &Arc<S>,
@@ -423,8 +442,12 @@ pub(crate) async fn dispatch_rpc_line_with_flag<S: SidecarService>(
     };
 
     let meta = service.meta();
-    let resp = match req.method.as_str() {
-        "plugin.health" => {
+    let builtin = find_rule(BUILTIN_RPC_METHOD_TABLE, |(m, _)| *m == req.method.as_str())
+        .ok()
+        .flatten()
+        .map(|(_, kind)| *kind);
+    let resp = match builtin {
+        Some(BuiltinRpcMethod::Health) => {
             let mut extra = BTreeMap::new();
             extra.insert(
                 "protocol".to_string(),
@@ -463,11 +486,11 @@ pub(crate) async fn dispatch_rpc_line_with_flag<S: SidecarService>(
                 }
             }
         }
-        "plugin.describe" => match serde_json::to_value(meta) {
+        Some(BuiltinRpcMethod::Describe) => match serde_json::to_value(meta) {
             Ok(v) => SidecarRpcResponse::ok(req.id, v),
             Err(e) => SidecarRpcResponse::err(req.id, JSONRPC_ERR_INTERNAL, e.to_string(), None),
         },
-        "plugin.handshake" => {
+        Some(BuiltinRpcMethod::Handshake) => {
             let handshake = parse_handshake_params(&meta, req.params);
             let result = evaluate_handshake(&meta, &handshake);
             match serde_json::to_value(result) {
@@ -477,7 +500,7 @@ pub(crate) async fn dispatch_rpc_line_with_flag<S: SidecarService>(
                 }
             }
         }
-        "plugin.drain" => {
+        Some(BuiltinRpcMethod::Drain) => {
             let timeout_ms = req
                 .params
                 .get("drainTimeoutMs")
@@ -504,13 +527,14 @@ pub(crate) async fn dispatch_rpc_line_with_flag<S: SidecarService>(
                 }),
             )
         }
-        "plugin.shutdown" => {
+        Some(BuiltinRpcMethod::Shutdown) => {
             return (
                 SidecarRpcResponse::ok(req.id, json!({ "ok": true, "shuttingDown": true })),
                 true,
             );
         }
-        other => {
+        None => {
+            let other = req.method.as_str();
             if ctx.drain.is_draining() {
                 return (
                     SidecarRpcResponse::err(

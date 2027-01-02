@@ -39,6 +39,42 @@ fn resolve_now_utc(params: &Value) -> Result<DateTime<Utc>, RpcServiceError> {
     Ok(Utc::now())
 }
 
+#[derive(Clone, Copy)]
+enum PatrolMethod {
+    Status,
+    List,
+    Create,
+    Update,
+    Toggle,
+    Delete,
+    Trigger,
+    Receive,
+    Emit,
+    TimersList,
+    TimersCreate,
+    TimersCancel,
+    DueCheck,
+}
+
+// @table:protocols object=PatrolMethod module=plugin_patrol dir=in
+const PATROL_METHOD_TABLE: &[(&str, PatrolMethod)] = &[
+    ("patrol.status", PatrolMethod::Status),
+    ("patrol.list", PatrolMethod::List),
+    ("patrol.create", PatrolMethod::Create),
+    ("patrol.update", PatrolMethod::Update),
+    ("patrol.toggle", PatrolMethod::Toggle),
+    ("patrol.delete", PatrolMethod::Delete),
+    ("patrol.trigger_now", PatrolMethod::Trigger),
+    ("patrol.trigger", PatrolMethod::Trigger),
+    ("patrol.receive", PatrolMethod::Receive),
+    ("patrol.emit", PatrolMethod::Emit),
+    ("timers.list", PatrolMethod::TimersList),
+    ("timers.create", PatrolMethod::TimersCreate),
+    ("timers.cancel", PatrolMethod::TimersCancel),
+    ("timers.due_check", PatrolMethod::DueCheck),
+    ("patrol.tick", PatrolMethod::DueCheck),
+];
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -50,9 +86,14 @@ async fn handle_method(
     let now_utc = resolve_now_utc(&params)?;
     let now_rfc = format_utc_rfc3339(now_utc);
     let hermetic = is_hermetic_mode(&params, ctx);
+    let Some((_, action)) = plugin_common::find_rule(PATROL_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("patrol method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-patrol", method));
+    };
 
-    match method {
-        "patrol.status" => {
+    match action {
+        PatrolMethod::Status => {
             let jobs = load_jobs(&data_root)?;
             let timers = load_timers(&data_root)?;
             let silence = load_silence(&data_root)?;
@@ -79,8 +120,8 @@ async fn handle_method(
                 "jobs": jobs,
             }))
         }
-        "patrol.list" => Ok(json!({ "ok": true, "jobs": load_jobs(&data_root)? })),
-        "patrol.create" => {
+        PatrolMethod::List => Ok(json!({ "ok": true, "jobs": load_jobs(&data_root)? })),
+        PatrolMethod::Create => {
             let id = opt_str(&params, "id").map(str::to_string).unwrap_or_else(new_job_id);
             let schedule = build_schedule_from_params(&params)?;
             let mut jobs = load_jobs(&data_root)?;
@@ -124,7 +165,7 @@ async fn handle_method(
             save_jobs(&data_root, &jobs)?;
             Ok(json!({ "ok": true, "job": job, "count": jobs.len() }))
         }
-        "patrol.update" => {
+        PatrolMethod::Update => {
             let id = opt_str(&params, "id")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `id`"))?;
             let mut jobs = load_jobs(&data_root)?;
@@ -166,7 +207,7 @@ async fn handle_method(
             save_jobs(&data_root, &jobs)?;
             Ok(json!({ "ok": true, "job": updated }))
         }
-        "patrol.toggle" => {
+        PatrolMethod::Toggle => {
             let id = opt_str(&params, "id")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `id`"))?;
             let mut jobs = load_jobs(&data_root)?;
@@ -179,7 +220,7 @@ async fn handle_method(
             save_jobs(&data_root, &jobs)?;
             Ok(json!({ "ok": true, "id": toggled.id, "enabled": toggled.enabled, "job": toggled }))
         }
-        "patrol.delete" => {
+        PatrolMethod::Delete => {
             let id = opt_str(&params, "id")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `id`"))?;
             let mut jobs = load_jobs(&data_root)?;
@@ -188,7 +229,7 @@ async fn handle_method(
             save_jobs(&data_root, &jobs)?;
             Ok(json!({ "ok": true, "deleted": before != jobs.len(), "id": id }))
         }
-        "patrol.trigger_now" | "patrol.trigger" => {
+        PatrolMethod::Trigger => {
             let id = opt_str(&params, "id")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `id`"))?;
             let mut jobs = load_jobs(&data_root)?;
@@ -234,7 +275,7 @@ async fn handle_method(
             };
             Ok(json!({ "ok": true, "job": triggered, "fire": payload, "httpStatus": http_status, "event": ev }))
         }
-        "patrol.receive" => {
+        PatrolMethod::Receive => {
             let source = opt_str(&params, "source").unwrap_or("kernel");
             let topic = opt_str(&params, "topic").unwrap_or("generic");
             let mut guard = rt
@@ -247,7 +288,7 @@ async fn handle_method(
             );
             Ok(json!({ "ok": true, "accepted": true, "item": item, "receivedCount": guard.received.len() }))
         }
-        "patrol.emit" => {
+        PatrolMethod::Emit => {
             let target = opt_str(&params, "target").unwrap_or("explicit");
             let event = opt_str(&params, "event").unwrap_or("patrol.notice");
             let mut guard = rt
@@ -259,8 +300,8 @@ async fn handle_method(
                 .push_event(event, json!({ "target": target, "payload": params }));
             Ok(json!({ "ok": true, "emitted": item, "emittedCount": guard.emitted.len() }))
         }
-        "timers.list" => Ok(json!({ "ok": true, "timers": load_timers(&data_root)? })),
-        "timers.create" => {
+        PatrolMethod::TimersList => Ok(json!({ "ok": true, "timers": load_timers(&data_root)? })),
+        PatrolMethod::TimersCreate => {
             let timer_id = opt_str(&params, "timerId")
                 .or_else(|| opt_str(&params, "id"))
                 .map(str::to_string)
@@ -310,7 +351,7 @@ async fn handle_method(
             save_timers(&data_root, &timers)?;
             Ok(json!({ "ok": true, "timer": timer, "count": timers.len() }))
         }
-        "timers.cancel" => {
+        PatrolMethod::TimersCancel => {
             let timer_id = opt_str(&params, "timerId")
                 .or_else(|| opt_str(&params, "id"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `timerId`"))?;
@@ -320,7 +361,7 @@ async fn handle_method(
             save_timers(&data_root, &timers)?;
             Ok(json!({ "ok": true, "cancelled": before != timers.len(), "timerId": timer_id }))
         }
-        "timers.due_check" | "patrol.tick" => {
+        PatrolMethod::DueCheck => {
             let deliver = opt_bool(&params, "deliver").unwrap_or(!hermetic);
             let dry_run = opt_bool(&params, "dryRun").unwrap_or(false);
             let outcome = evaluate_and_fire_due(rt, &data_root, now_utc, deliver, dry_run).await?;
@@ -333,7 +374,6 @@ async fn handle_method(
                 "errors": outcome.errors,
             }))
         }
-        other => Err(RpcServiceError::method_not_found("plugin-patrol", other)),
     }
 }
 

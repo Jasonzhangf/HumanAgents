@@ -45,14 +45,52 @@ fn oauth_provider_id(params: &Value) -> &str {
         .unwrap_or("codex-oauth")
 }
 
+#[derive(Clone, Copy)]
+enum HttpLlmMethod {
+    ProviderList,
+    OAuthStart,
+    OAuthStatus,
+    OAuthImportLocal,
+    OAuthDisconnect,
+    OAuthRefresh,
+    DiscoverModels,
+    ProbeProvider,
+    LlmComplete,
+    LlmStream,
+}
+
+// @table:protocols object=HttpLlmMethod module=plugin_http_llm dir=in protocol=plugin_http_llm
+const HTTP_LLM_METHOD_TABLE: &[(&str, HttpLlmMethod)] = &[
+    ("provider.list", HttpLlmMethod::ProviderList),
+    ("oauth.start", HttpLlmMethod::OAuthStart),
+    ("provider.oauth_start", HttpLlmMethod::OAuthStart),
+    ("oauth.status", HttpLlmMethod::OAuthStatus),
+    ("oauth.import_local", HttpLlmMethod::OAuthImportLocal),
+    ("provider.oauth_import_local", HttpLlmMethod::OAuthImportLocal),
+    ("oauth.disconnect", HttpLlmMethod::OAuthDisconnect),
+    ("provider.oauth_disconnect", HttpLlmMethod::OAuthDisconnect),
+    ("oauth.refresh", HttpLlmMethod::OAuthRefresh),
+    ("provider.discover_models", HttpLlmMethod::DiscoverModels),
+    ("provider.probe", HttpLlmMethod::ProbeProvider),
+    ("provider.health_probe", HttpLlmMethod::ProbeProvider),
+    ("llm.complete", HttpLlmMethod::LlmComplete),
+    ("llm.stream", HttpLlmMethod::LlmStream),
+];
+
 async fn handle_method(
     method: &str,
     params: Value,
     ctx: &SidecarCallContext,
     version: &str,
 ) -> Result<Value, RpcServiceError> {
-    match method {
-        "provider.list" => Ok(json!({
+    let Some((_, action)) = plugin_common::find_rule(HTTP_LLM_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("http-llm method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-http-llm", method));
+    };
+
+    match action {
+        HttpLlmMethod::ProviderList => Ok(json!({
             "providers": [
                 { "id": "echo", "protocol": "hermetic-echo", "streaming": true, "tools": true, "models": ["echo-v1"] },
                 { "id": "openai", "protocol": "openai-chat-completions", "streaming": true, "tools": true, "models": ["gpt-4o-mini", "gpt-4.1"] },
@@ -63,7 +101,7 @@ async fn handle_method(
             "pluginVersion": version,
             "rehearsalMode": ctx.rehearsal_mode,
         })),
-        "oauth.start" | "provider.oauth_start" => {
+        HttpLlmMethod::OAuthStart => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let view = status_view(&data_root, pid, now_epoch_ms());
@@ -75,13 +113,13 @@ async fn handle_method(
             );
             Ok(resp)
         }
-        "oauth.status" => {
+        HttpLlmMethod::OAuthStatus => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let view = status_view(&data_root, pid, now_epoch_ms());
             Ok(oauth_status_json(pid, &view))
         }
-        "oauth.import_local" | "provider.oauth_import_local" => {
+        HttpLlmMethod::OAuthImportLocal => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let local_path = opt_str(&params, "localAuthPath").map(Path::new);
@@ -89,7 +127,7 @@ async fn handle_method(
                 .map_err(RpcServiceError::internal)?;
             Ok(oauth_status_json(pid, &view))
         }
-        "oauth.disconnect" | "provider.oauth_disconnect" => {
+        HttpLlmMethod::OAuthDisconnect => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let removed = remove_token(&data_root, pid).map_err(RpcServiceError::internal)?;
@@ -100,7 +138,7 @@ async fn handle_method(
                 "authorized": false,
             }))
         }
-        "oauth.refresh" => {
+        HttpLlmMethod::OAuthRefresh => {
             let pid = oauth_provider_id(&params);
             let data_root = resolve_data_root(&params);
             let token_url = opt_str(&params, "tokenUrl").unwrap_or(CODEX_OAUTH_TOKEN_URL);
@@ -110,35 +148,34 @@ async fn handle_method(
                 .map_err(RpcServiceError::internal)?;
             Ok(oauth_status_json(pid, &tok.status_view(now_epoch_ms())))
         }
-        "provider.discover_models" => {
+        HttpLlmMethod::DiscoverModels => {
             if is_hermetic_mode(&params, ctx) {
                 Ok(json!({ "ok": true, "provider": "echo", "models": ["echo-v1"], "mode": "echo" }))
             } else {
                 discover_models(&params).await
             }
         }
-        "provider.probe" | "provider.health_probe" => {
+        HttpLlmMethod::ProbeProvider => {
             if is_hermetic_mode(&params, ctx) {
                 Ok(json!({ "ok": true, "provider": "echo", "httpStatus": 200, "latencyMs": 0, "mode": "echo" }))
             } else {
                 probe_provider(&params).await
             }
         }
-        "llm.complete" => {
+        HttpLlmMethod::LlmComplete => {
             if is_hermetic_mode(&params, ctx) {
                 Ok(handle_echo_completion(&params, version, false))
             } else {
                 invoke_remote_llm(&params, false, version).await
             }
         }
-        "llm.stream" => {
+        HttpLlmMethod::LlmStream => {
             if is_hermetic_mode(&params, ctx) {
                 Ok(handle_echo_completion(&params, version, true))
             } else {
                 invoke_remote_llm(&params, true, version).await
             }
         }
-        other => Err(RpcServiceError::method_not_found("plugin-http-llm", other)),
     }
 }
 

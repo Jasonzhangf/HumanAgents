@@ -13,15 +13,29 @@ use std::time::SystemTime;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy)]
+enum SegmentMatchMode {
+    Exact,
+    Contains,
+}
+
+// @table:decisions object=SegmentBanRule module=mini_store
+const UNSAFE_SEGMENT_RULES: &[(&str, SegmentMatchMode)] = &[
+    ("", SegmentMatchMode::Exact),
+    (".", SegmentMatchMode::Exact),
+    ("..", SegmentMatchMode::Exact),
+    ("/", SegmentMatchMode::Contains),
+    ("\\", SegmentMatchMode::Contains),
+    ("\0", SegmentMatchMode::Contains),
+];
+
 /// Validate a single safe path segment (no empty, `.`, `..`, slashes, or NUL).
 pub fn validate_safe_segment(label: &'static str, value: &str) -> StoreResult<()> {
-    if value.is_empty()
-        || value == "."
-        || value == ".."
-        || value.contains('/')
-        || value.contains('\\')
-        || value.contains('\0')
-    {
+    let unsafe_hit = appsdk_table_engine::ordered(UNSAFE_SEGMENT_RULES, |&(pat, mode)| match mode {
+        SegmentMatchMode::Exact => value == pat,
+        SegmentMatchMode::Contains => value.contains(pat),
+    });
+    if unsafe_hit.is_some() {
         return Err(StoreError::InvalidId {
             label,
             value: value.to_string(),

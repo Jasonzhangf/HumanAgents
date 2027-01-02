@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+appsdk-table-engine.workspace = true
 
 [build-dependencies]
 mini-config = { path = "../mini-config", features = ["build-gate"] }

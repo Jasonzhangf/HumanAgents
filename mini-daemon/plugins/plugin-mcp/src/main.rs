@@ -186,6 +186,34 @@ fn apply_subscription_mutation(
     }
 }
 
+#[derive(Clone, Copy)]
+enum McpMethod {
+    List,
+    Add,
+    Remove,
+    Import,
+    Probe,
+    Call,
+    Subscribe,
+    Subscriptions,
+    Webhook,
+    Events,
+}
+
+// @table:protocols object=McpMethod module=plugin_mcp dir=in
+const MCP_METHOD_TABLE: &[(&str, McpMethod)] = &[
+    ("mcp.list", McpMethod::List),
+    ("mcp.add", McpMethod::Add),
+    ("mcp.remove", McpMethod::Remove),
+    ("mcp.import", McpMethod::Import),
+    ("mcp.probe", McpMethod::Probe),
+    ("mcp.call", McpMethod::Call),
+    ("mcp.subscribe", McpMethod::Subscribe),
+    ("mcp.subscriptions", McpMethod::Subscriptions),
+    ("mcp.webhook", McpMethod::Webhook),
+    ("mcp.events", McpMethod::Events),
+];
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -210,8 +238,14 @@ async fn handle_method(
         return apply_subscription_mutation(&data_root, *kind, id);
     }
 
-    match method {
-        "mcp.list" => {
+    let Some((_, action)) = find_rule(MCP_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("mcp method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-mcp", method));
+    };
+
+    match action {
+        McpMethod::List => {
             let servers_map = load_servers_map(&data_root)?;
             let mut servers = servers_to_vec(&servers_map);
             if servers.is_empty() && hermetic {
@@ -231,7 +265,7 @@ async fn handle_method(
                 "servers": servers,
             }))
         }
-        "mcp.add" => {
+        McpMethod::Add => {
             let id = opt_str(&params, "id")
                 .or_else(|| opt_str(&params, "name"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `id`"))?;
@@ -252,7 +286,7 @@ async fn handle_method(
             save_servers_map(&data_root, &servers)?;
             Ok(json!({ "ok": true, "server": entry, "count": servers.len() }))
         }
-        "mcp.remove" => {
+        McpMethod::Remove => {
             let id = opt_str(&params, "id")
                 .or_else(|| opt_str(&params, "name"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `id`"))?;
@@ -261,7 +295,7 @@ async fn handle_method(
             save_servers_map(&data_root, &servers)?;
             Ok(json!({ "ok": true, "removed": removed, "id": id }))
         }
-        "mcp.import" => {
+        McpMethod::Import => {
             let mut map = BTreeMap::new();
             if let Some(obj) = params.get("mcpServers").and_then(Value::as_object) {
                 for (id, entry) in obj {
@@ -281,7 +315,7 @@ async fn handle_method(
             save_servers_map(&data_root, &map)?;
             Ok(json!({ "ok": true, "mode": mode, "imported": map.len() }))
         }
-        "mcp.probe" => {
+        McpMethod::Probe => {
             let server_id = resolve_server_id(&params, hermetic)?;
             let servers = load_servers_map(&data_root)?;
             let (init_info, tools_val) = if hermetic {
@@ -327,7 +361,7 @@ async fn handle_method(
                 "event": ev,
             }))
         }
-        "mcp.call" => {
+        McpMethod::Call => {
             let server_id = resolve_server_id(&params, hermetic)?;
             let tool = opt_str(&params, "tool")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `tool` parameter"))?;
@@ -377,7 +411,7 @@ async fn handle_method(
                 .push_event("mcp.called", json!({ "server": server_id, "tool": tool }));
             Ok(json!({ "ok": true, "server": server_id, "tool": tool, "mode": mode, "output": output, "event": ev }))
         }
-        "mcp.subscribe" => {
+        McpMethod::Subscribe => {
             let mut subs: Vec<Value> = read_json_file_or_default(&mcp_subs_path(&data_root))?;
             let now = now_ms();
             let sub = json!({
@@ -395,25 +429,24 @@ async fn handle_method(
             atomic_write_json_file(&mcp_subs_path(&data_root), &subs)?;
             Ok(json!({ "ok": true, "subscription": sub, "count": subs.len() }))
         }
-        "mcp.subscriptions" => {
+        McpMethod::Subscriptions => {
             let subs: Vec<Value> = read_json_file_or_default(&mcp_subs_path(&data_root))?;
             Ok(json!({ "ok": true, "subscriptions": subs }))
         }
-        "mcp.webhook" => {
+        McpMethod::Webhook => {
             let mut guard = state
                 .lock()
                 .map_err(|e| RpcServiceError::internal(format!("state lock poisoned: {e}")))?;
             let ev = guard.events.push_event("mcp.webhook", params);
             Ok(json!({ "ok": true, "event": ev }))
         }
-        "mcp.events" => {
+        McpMethod::Events => {
             let since_seq = opt_u64(&params, "sinceSeq").unwrap_or(0);
             let guard = state
                 .lock()
                 .map_err(|e| RpcServiceError::internal(format!("state lock poisoned: {e}")))?;
             Ok(json!({ "ok": true, "latestSeq": guard.events.latest_seq(), "events": guard.events.since_seq(since_seq) }))
         }
-        other => Err(RpcServiceError::method_not_found("plugin-mcp", other)),
     }
 }
 

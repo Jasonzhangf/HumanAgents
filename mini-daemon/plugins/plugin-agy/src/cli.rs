@@ -134,6 +134,13 @@ pub fn build_agy_single_turn_args(
     args
 }
 
+// @table:protocols object=AgyRoleTag module=plugin_agy dir=out
+const AGY_ROLE_TAG_TABLE: &[(&str, &str)] = &[
+    ("system", "[System]"),
+    ("assistant", "[Assistant]"),
+    ("tool", "[Tool Result]"),
+];
+
 pub fn compose_agy_prompt(params: &Value) -> String {
     if let Some(prompt) = opt_str(params, "prompt") {
         return prompt.to_string();
@@ -148,12 +155,11 @@ pub fn compose_agy_prompt(params: &Value) -> String {
         if content.is_empty() {
             continue;
         }
-        let tag = match role {
-            "system" => "[System]",
-            "assistant" => "[Assistant]",
-            "tool" => "[Tool Result]",
-            _ => "[User]",
-        };
+        let tag = plugin_common::find_rule(AGY_ROLE_TAG_TABLE, |(r, _)| *r == role)
+            .ok()
+            .flatten()
+            .map(|(_, t)| *t)
+            .unwrap_or("[User]");
         parts.push(format!("{tag}\n{content}"));
     }
     parts.join("\n\n")
