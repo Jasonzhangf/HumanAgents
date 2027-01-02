@@ -8,6 +8,7 @@ use crate::runtime::MiniRuntime;
 use crate::scheduler::{SlotPermits, TaskSignal};
 use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
+use crate::watchdog_policy::{evaluate_swarm_stall_cause, SwarmStallInput};
 use mini_config::{ErrorRecoveryClass, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -24,58 +25,6 @@ const ZOMBIE_RUNNING_STALE_SECS: i64 = 10;
 const IDLE_WAITING_STALE_SECS: i64 = 60;
 const RECOVERABLE_BLOCKED_STALE_SECS: i64 = 30;
 const MAX_AUTO_RECOVERY_WAVES: u64 = 3;
-const LEADER_ALL_CHILDREN_INACTIVE_SECS: i64 = 60;
-const LEADER_CHILD_STALE_CHECK_SECS: i64 = 180;
-const LEADER_PERIODIC_CHECK_SECS: i64 = 300;
-const LEADER_SUPERVISION_COOLDOWN_SECS: i64 = 180;
-
-#[derive(Debug, Clone, Copy)]
-struct LeaderSupervisionInput {
-    all_children_inactive: bool,
-    waiting_age_secs: i64,
-    max_child_idle_secs: i64,
-    since_last_check_secs: i64,
-}
-
-struct LeaderSupervisionRule {
-    when: fn(LeaderSupervisionInput) -> bool,
-    reason: &'static str,
-}
-
-// @table:decisions object=LeaderSupervision module=queue_pump
-const LEADER_SUPERVISION_TABLE: &[LeaderSupervisionRule] = &[
-    LeaderSupervisionRule {
-        when: |i| {
-            i.all_children_inactive
-                && i.waiting_age_secs >= LEADER_ALL_CHILDREN_INACTIVE_SECS
-                && i.since_last_check_secs >= LEADER_ALL_CHILDREN_INACTIVE_SECS
-        },
-        reason: "leader_children_all_inactive",
-    },
-    LeaderSupervisionRule {
-        when: |i| {
-            !i.all_children_inactive
-                && i.max_child_idle_secs >= LEADER_CHILD_STALE_CHECK_SECS
-                && i.since_last_check_secs >= LEADER_SUPERVISION_COOLDOWN_SECS
-        },
-        reason: "leader_child_stalled_check",
-    },
-    LeaderSupervisionRule {
-        when: |i| {
-            !i.all_children_inactive
-                && i.waiting_age_secs >= LEADER_PERIODIC_CHECK_SECS
-                && i.since_last_check_secs >= LEADER_PERIODIC_CHECK_SECS
-        },
-        reason: "leader_periodic_child_check",
-    },
-];
-
-fn evaluate_leader_supervision(input: LeaderSupervisionInput) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(LEADER_SUPERVISION_TABLE, |r| (r.when)(input))
-        .ok()
-        .flatten()
-        .map(|r| r.reason)
-}
 
 fn format_downstream_watchdog_snapshot(
     rt: &MiniRuntime,
@@ -86,7 +35,7 @@ fn format_downstream_watchdog_snapshot(
     now_utc: chrono::DateTime<chrono::Utc>,
 ) -> String {
     let mut lines = vec![format!(
-        "[Downstream Watchdog Snapshot] reason={reason} liveChildren={}",
+        "[Downstream Watchdog Snapshot] stallCause={reason} reason={reason} liveChildren={}",
         children.len()
     )];
     for c in children {
@@ -394,6 +343,9 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             && task.pending_approval.is_none()
             && !live_children.is_empty()
         {
+            let has_ready_for_review = live_children
+                .iter()
+                .any(|c| c.status == TaskStatus::ReadyForReview);
             let all_children_inactive = live_children.iter().all(|c| {
                 !rt.scheduler.is_active(&c.task_id) && c.status != TaskStatus::Queued
             });
@@ -409,12 +361,14 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
                 .and_then(Value::as_u64)
                 .map(|last_ms| now_epoch_ms.saturating_sub(last_ms) as i64 / 1000)
                 .unwrap_or(age_secs);
-            let triggered = evaluate_leader_supervision(LeaderSupervisionInput {
+            let triggered = evaluate_swarm_stall_cause(SwarmStallInput {
+                has_ready_for_review,
                 all_children_inactive,
                 waiting_age_secs: age_secs,
                 max_child_idle_secs,
                 since_last_check_secs,
-            });
+            })
+            .map(|c| c.as_str());
             if let Some(r) = triggered {
                 watchdog_note = Some(format_downstream_watchdog_snapshot(
                     rt, &task.task_id, task.project_id.as_deref(), r, &live_children, now_utc,

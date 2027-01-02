@@ -8,5 +8,5 @@
   2. **Charter & Gates**: Repo gates and core rules pass; never demand defensive extras or SHA checks, and **reject** unnecessary defensive code, unnecessary defensive validations, non-protocol SHA/hashes, or unrequested complexity on touched paths that violate the rule "if omitting it will not collapse or break the system, do not add it".
   3. **Completeness**: All requested items and edge constraints in the brief are addressed.
   4. **Evidence**: Exact `file:line` citations, build/test outputs, and cleanup proof match the claims.
-- Post review verdicts, milestone notes, and blockers on the Scoped Board tagging `@<parent>` via `ledger.op(op="board.post", kind="review_ok"|"blocker", body="@<parent> ...")` in addition to `turn.end`.
-- Close any browser session you opened, then finish via `turn.end(status="completed", summary="...")` starting with `[done] PASS` or `REWORK_REQUIRED` and concrete actionable gaps.
+- Post review verdicts, milestone notes, and blockers on the Scoped Board tagging `@<parent>` via `ledger.op(op="board.post", kind="review_ok"|"blocker", body="@<parent> ...")`.
+- Close any browser session you opened, then submit the structured review verdict via `turn.end(status="completed", reviewVerdict="pass"|"rework", reviewedTaskId="...", reportPath="...", summary="...")` (or `ledger.op(op="review.record", ...)` earlier if needed—no duplicate call required), starting summary with `[done] PASS` or `REWORK_REQUIRED` and concrete actionable gaps.

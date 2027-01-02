@@ -240,10 +240,38 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         "taskKind",
         "archived",
         "lastBoardSeq",
+        "lastSeenBoardSeq",
         "progressNote",
+        "verifyTargetTaskId",
+        "assignedVerifier",
+        "assignedVerifierTaskId",
+        "workspaceMode",
+        "awaitingVerifier",
     ] {
         if let Some(v) = d.get(k) {
             task.extra.insert(k.to_string(), v.clone());
+        }
+    }
+    if entry.kind == "review.receipt" {
+        if let (Some(rid), Some(verdict)) = (
+            d.get("receiptId").and_then(Value::as_str),
+            d.get("verdict").and_then(Value::as_str),
+        ) {
+            if !task.review_receipts.iter().any(|r| r.receipt_id == rid) {
+                task.review_receipts.push(mini_config::ReviewReceipt {
+                    receipt_id: rid.to_string(),
+                    review_ticket_id: None,
+                    reviewer_task_id: d.get("reviewerTaskId").and_then(Value::as_str).unwrap_or("").to_string(),
+                    reviewed_task_id: d.get("reviewedTaskId").and_then(Value::as_str).map(ToOwned::to_owned),
+                    reviewed_delivery_version: d.get("reviewedDeliveryVersion").and_then(Value::as_u64),
+                    reviewer_agent_key: d.get("reviewerAgentKey").and_then(Value::as_str).unwrap_or("").to_string(),
+                    verdict: verdict.to_string(),
+                    summary: d.get("summary").and_then(Value::as_str).unwrap_or("").to_string(),
+                    report_path: d.get("reportPath").and_then(Value::as_str).map(ToOwned::to_owned),
+                    issued_at: d.get("issuedAt").and_then(Value::as_str).unwrap_or(&entry.ts).to_string(),
+                    extra: BTreeMap::new(),
+                });
+            }
         }
     }
     if entry.kind == "task.archived" {

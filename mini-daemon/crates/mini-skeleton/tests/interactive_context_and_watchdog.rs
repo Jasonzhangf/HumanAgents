@@ -235,12 +235,17 @@ async fn leader_watchdog_breaks_ready_for_review_deadlock_and_respects_cooldown(
                 && e.data
                     .get("message")
                     .and_then(Value::as_str)
-                    .is_some_and(|m| m.contains("[Downstream Watchdog Snapshot]") && m.contains("leader_children_all_inactive"))
+                    .is_some_and(|m| m.contains("[Downstream Watchdog Snapshot]") && m.contains("unconsumed_handoff"))
         }),
         "missing watchdog snapshot steer entry"
     );
 
-    // Active child idle > 180s triggers leader_child_stalled_check once, then respects cooldown.
+    // Active Running child idle > 180s triggers child_stalled_check once, then respects cooldown.
+    let mut c_run = rt.store.snapshot().tasks[&child.task_id].clone();
+    c_run.status = TaskStatus::Running;
+    c_run.stage = TaskStage::Executing;
+    c_run.updated_at = stale_ts.clone();
+    rt.store.update_task_in_memory(c_run);
     let _rx = rt.scheduler.register_active(&child.task_id, Some("proj-w".into()), "proj-w:worker-1".into());
     let mut l2 = rt.store.snapshot().tasks[&leader.task_id].clone();
     l2.status = TaskStatus::Waiting;
@@ -257,7 +262,7 @@ async fn leader_watchdog_breaks_ready_for_review_deadlock_and_respects_cooldown(
         e.data
             .get("message")
             .and_then(Value::as_str)
-            .is_some_and(|m| m.contains("leader_child_stalled_check"))
+            .is_some_and(|m| m.contains("child_stalled_check"))
     }));
 
     // Immediately setting Waiting again must respect cooldown and NOT re-wake yet.

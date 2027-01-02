@@ -275,6 +275,7 @@ pub fn post_scoped_board_message(
             );
             woken.push(target);
         }
+        crate::swarm_closure::wake_mentioned_board_targets(rt, &saved, &scope_key, &woken);
     }
 
     if let Err(err) = rt.sse.publish(

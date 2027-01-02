@@ -129,8 +129,7 @@ pub(crate) fn recover_task_map(
         }
         let ak = infer_task_agent_key(task);
         let is_paused = pause.is_task_paused(task, &ak) || gate.is_task_gated(&task.task_id);
-        let is_paused_stop =
-            task.status == TaskStatus::Stopped && task.stage == TaskStage::Dispatching;
+        let is_paused_stop = crate::watchdog_policy::is_paused_freeze_task(task);
 
         // Keep paused/gated tasks frozen as-is.
         if is_paused {

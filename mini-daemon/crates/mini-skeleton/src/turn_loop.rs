@@ -555,6 +555,7 @@ pub async fn run_multi_turn_agent_with_permits(
                     .and_then(Value::as_str)
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty());
+                crate::swarm_closure::stash_turn_end_review(&rt, &req.task_id, &tc.arguments);
                 if let Some(summary) = tc
                     .arguments
                     .get("summary")
@@ -611,28 +612,6 @@ pub async fn run_multi_turn_agent_with_permits(
     if rt.restarting_freeze.load(Ordering::SeqCst) {
         frozen_for_restart = true;
         stopped = false;
-    }
-
-    // Skip auto-`done` routing on blocked/failed candidates; `turn_settlement` posts `blocker`.
-    let is_blk = turn_end_status.as_deref().is_some_and(|s| s.starts_with("blocked") || matches!(s, "needs_human" | "paused" | "failed" | "error"));
-    if !stopped && !awaiting_human && !frozen_for_restart && !is_blk {
-        if let Some(task_snap) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
-            if let Err(err) = crate::board_ticket::route_swarm_completion(
-                &rt,
-                &task_snap,
-                req.role.eq_ignore_ascii_case("reviewer"),
-                None,
-                None,
-                true,
-                if final_reply.is_empty() {
-                    "turn completed"
-                } else {
-                    &final_reply
-                },
-            ) {
-                log_warn("route_swarm_completion", err);
-            }
-        }
     }
 
     let outcome = MultiTurnOutcome {

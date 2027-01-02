@@ -454,6 +454,38 @@ pub async fn settle_dispatched_turn_ok(
     }
     latest.extra.remove("waitingReason");
     latest.extra.remove("activeChildCount");
+    rt.store.update_task_in_memory(latest.clone());
+    let parked_for_verifier = if !is_blocked_candidate_report {
+        crate::swarm_closure::settle_swarm_completion_and_receipt(rt, &latest, &final_summary)
+    } else {
+        false
+    };
+    if let Some(refreshed) = rt.store.snapshot().tasks.get(&task_id).cloned() {
+        latest = refreshed;
+    }
+    if parked_for_verifier {
+        latest.status = TaskStatus::ReadyForReview;
+        latest.stage = TaskStage::ReadyForReview;
+        let awaiting_verifier = latest
+            .extra
+            .get("awaitingVerifier")
+            .cloned()
+            .unwrap_or(Value::Null);
+        append_ev(
+            rt,
+            &task_id,
+            "task.handoff",
+            BTreeMap::from([
+                ("stage".to_string(), json!("ready_for_review")),
+                ("outcome".to_string(), json!("awaiting_verifier")),
+                ("awaitingVerifier".to_string(), awaiting_verifier),
+                ("reason".to_string(), json!(final_summary)),
+            ]),
+        );
+        commit_and_publish(rt, &latest);
+        rt.queue_notify.notify_one();
+        return;
+    }
     latest.status = TaskStatus::Succeeded;
     latest.stage = TaskStage::Closed;
     append_ev(

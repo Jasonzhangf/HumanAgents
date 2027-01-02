@@ -28,6 +28,7 @@ pub mod runtime;
 pub mod runtime_probe;
 pub mod scheduler;
 pub mod stage_checkpoint;
+pub mod swarm_closure;
 pub mod task_lifecycle;
 mod tool_hooks;
 pub(crate) mod tool_routing;
@@ -37,6 +38,7 @@ pub mod turn_loop;
 pub mod turn_settlement;
 pub mod turn_telemetry;
 pub mod util;
+pub mod watchdog_policy;
 pub mod zterm_relay;
 
 pub use board_ticket::{
