@@ -1511,9 +1511,36 @@
         "version": 1
       },
       "version": 56
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "继续执行：补严 Round-3 审计 3 处深层机制漏洞（try_apply_*_event 严格 FSM 校验、gate_scanner 括号深度修复与函数级 G15 棘轮、slow-evolution-bedrock globs 全覆盖）",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-gov-round3-deep-fixes-20270102",
+        "requirement_id": "humanagent-gov-round3-deep-fixes",
+        "text": "Replace soft-bypass apply_fsm_event with strict try_apply_fsm_event/try_apply_*_event (isolated replay_fold_task_event in projection.rs only) plus explicit FSM rows and negative invariant tests, fix all 3 lexical truncation bugs in gate_scanner.rs with per-function file.rs::fn_name G15 ratchets across all 14 build.rs files, and add slow-evolution-bedrock.json globs covering split submodules.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-round3-deep-fixes\",\"files\":[\"mini-daemon/crates/mini-operators/src/l0/fsm_transition.rs\",\"mini-daemon/crates/mini-config/src/gate_scanner.rs\",\"mini-daemon/crates/mini-config/src/tables.rs\",\"config/slow-evolution-bedrock.json\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "继续执行：补严 Round-3 审计 3 处深层机制漏洞（try_apply_*_event 严格 FSM 校验、gate_scanner 括号深度修复与函数级 G15 棘轮、slow-evolution-bedrock globs 全覆盖）",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "requirement_id": "humanagent-gov-round3-deep-fixes",
+        "status": "active",
+        "text": "Replace soft-bypass apply_fsm_event with strict try_apply_fsm_event/try_apply_*_event (isolated replay_fold_task_event in projection.rs only) plus explicit FSM rows and negative invariant tests, fix all 3 lexical truncation bugs in gate_scanner.rs with per-function file.rs::fn_name G15 ratchets across all 14 build.rs files, and add slow-evolution-bedrock.json globs covering split submodules.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-round3-deep-fixes\",\"files\":[\"mini-daemon/crates/mini-operators/src/l0/fsm_transition.rs\",\"mini-daemon/crates/mini-config/src/gate_scanner.rs\",\"mini-daemon/crates/mini-config/src/tables.rs\",\"config/slow-evolution-bedrock.json\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests --quiet\"}",
+        "version": 1
+      },
+      "version": 57
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 56
+  "version": 57
 }

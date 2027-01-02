@@ -412,7 +412,11 @@ pub(crate) fn settle_ready_for_review_children_on_parent_close(
     let stamp = now_rfc3339();
     for (cid, epoch) in candidates {
         match rt.cas_update_task_with_retry(&cid, epoch, |t| {
-            mini_operators::apply_task_event(&mut t.status, TaskEvent::Complete);
+            if let Err(err) =
+                mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Complete)
+            {
+                crate::util::log_warn("fsm task transition rejected", err);
+            }
             t.stage = TaskStage::Closed;
             t.extra
                 .insert("closedByParentTaskId".to_string(), json!(parent_id));

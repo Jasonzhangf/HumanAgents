@@ -65,6 +65,10 @@
     "mini-daemon/crates/mini-skeleton/src/turn_settlement.rs"
   ],
   "globs": [
-    "crates/ha-runtime/src/turn_loop/**/*.rs"
+    "crates/ha-runtime/src/turn_loop/**/*.rs",
+    "mini-daemon/crates/mini-store/src/**/*.rs",
+    "mini-daemon/crates/mini-operators/src/**/*.rs",
+    "mini-daemon/crates/mini-skeleton/src/turn_*.rs",
+    "mini-daemon/crates/mini-skeleton/src/pause_*.rs"
   ]
 }

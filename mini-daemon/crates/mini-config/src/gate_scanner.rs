@@ -11,6 +11,7 @@
 //! 5. Zero hand-written control flow (`if`, `match`, `for`, `while`) when enabled (`mini-operators/src/`)
 //! 6. G15 monotone per-file ratchet for hand-written multi-string branches (`matches!`, `match`, `||` chains)
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -362,68 +363,36 @@ fn detect_control_flow_keyword(line: &str) -> Option<&'static str> {
 
 fn strip_comments_and_tests_preserve_strings(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
-    let mut pending_test = false;
-    let mut test_depth: Option<i32> = None;
-    let mut depth: i32 = 0;
-    let mut block_depth: usize = 0;
+    let (mut pending_test, mut test_depth, mut depth, mut block_depth) = (false, None::<i32>, 0i32, 0usize);
     for raw in src.lines() {
-        let mut line = String::with_capacity(raw.len());
-        let bytes = raw.as_bytes();
-        let mut i = 0;
-        let mut in_str = false;
-        let mut escaped = false;
+        let (mut line, bytes, mut i, mut in_str, mut esc) = (String::with_capacity(raw.len()), raw.as_bytes(), 0, false, false);
         while i < bytes.len() {
             if block_depth > 0 {
-                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    block_depth += 1;
-                    i += 2;
-                } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    block_depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' { block_depth += 1; i += 2; }
+                else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' { block_depth -= 1; i += 2; }
+                else { i += 1; }
                 continue;
             }
             if in_str {
                 let ch = raw[i..].chars().next().unwrap_or(' ');
                 line.push(ch);
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    in_str = false;
-                }
+                if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { in_str = false; }
                 i += ch.len_utf8();
                 continue;
             }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                break;
-            }
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                block_depth = 1;
-                i += 2;
-                continue;
-            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' { break; }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' { block_depth = 1; i += 2; continue; }
             let ch = raw[i..].chars().next().unwrap_or(' ');
-            if ch == '"' {
-                in_str = true;
-            }
+            if ch == '"' { in_str = true; }
             line.push(ch);
             i += ch.len_utf8();
         }
-        let trimmed = raw.trim_start();
-        if trimmed.starts_with("#[cfg(test)]") {
-            pending_test = true;
-        }
+        if raw.trim_start().starts_with("#[cfg(test)]") { pending_test = true; }
         let opens = line.bytes().filter(|b| *b == b'{').count() as i32;
         let closes = line.bytes().filter(|b| *b == b'}').count() as i32;
         if let Some(d) = test_depth {
             depth += opens - closes;
-            if depth <= d {
-                test_depth = None;
-            }
+            if depth <= d { test_depth = None; }
             continue;
         }
         if pending_test {
@@ -431,9 +400,7 @@ fn strip_comments_and_tests_preserve_strings(src: &str) -> String {
                 test_depth = Some(depth);
                 depth += opens - closes;
                 pending_test = false;
-                if depth <= test_depth.unwrap_or(0) {
-                    test_depth = None;
-                }
+                if depth <= test_depth.unwrap_or(0) { test_depth = None; }
             }
             continue;
         }
@@ -445,27 +412,14 @@ fn strip_comments_and_tests_preserve_strings(src: &str) -> String {
 }
 
 fn count_string_literals(s: &str) -> usize {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut count = 0;
+    let (bytes, mut i, mut count) = (s.as_bytes(), 0usize, 0usize);
     while i < bytes.len() {
-        if bytes[i] == b'"' {
-            count += 1;
+        if let Some(next) = skip_quote_literal(bytes, i) {
+            if bytes[i] == b'"' { count += 1; }
+            i = next;
+        } else {
             i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
         }
-        i += 1;
     }
     count
 }
@@ -490,70 +444,227 @@ fn is_string_match_arm(trimmed: &str) -> bool {
     false
 }
 
+fn skip_quote_literal(bytes: &[u8], i: usize) -> Option<usize> {
+    let len = bytes.len();
+    if bytes[i] == b'"' {
+        let mut j = i + 1;
+        while j < len {
+            if bytes[j] == b'\\' { j += 2; continue; }
+            if bytes[j] == b'"' { return Some(j + 1); }
+            j += 1;
+        }
+        return Some(len);
+    }
+    if bytes[i] == b'\'' && i + 2 < len {
+        if bytes[i + 1] == b'\\' {
+            if bytes[i + 2] == b'u' && i + 3 < len && bytes[i + 3] == b'{' {
+                let mut j = i + 4;
+                while j < len && bytes[j] != b'}' { j += 1; }
+                return (j + 1 < len && bytes[j + 1] == b'\'').then_some(j + 2);
+            }
+            let close = if bytes[i + 2] == b'x' { i + 5 } else { i + 3 };
+            return (close < len && bytes[close] == b'\'').then_some(close + 1);
+        }
+        if bytes[i + 2] == b'\'' && bytes[i + 1] != b'\'' { return Some(i + 3); }
+    }
+    None
+}
+
+fn scan_balanced_span(lines: &[&str], idx: usize, col: usize, open: u8, close: u8) -> (String, usize, usize) {
+    let (mut out, mut depth) = (String::new(), 1i32);
+    for (off, raw) in lines.iter().skip(idx).enumerate() {
+        let bytes = raw.as_bytes();
+        let mut i = if off == 0 { col } else { out.push('\n'); 0 };
+        while i < bytes.len() {
+            if let Some(next) = skip_quote_literal(bytes, i) {
+                out.push_str(&raw[i..next.min(bytes.len())]);
+                i = next;
+                continue;
+            }
+            let b = bytes[i];
+            if b == open { depth += 1; }
+            else if b == close { depth -= 1; if depth == 0 { return (out, idx + off, i); } }
+            let ch = raw[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    (out, lines.len().saturating_sub(1), 0)
+}
+
+fn split_top_level_comma(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let (mut i, mut p, mut b, mut k) = (0usize, 0i32, 0i32, 0i32);
+    while i < bytes.len() {
+        if let Some(next) = skip_quote_literal(bytes, i) { i = next; continue; }
+        match bytes[i] {
+            b'(' => p += 1, b')' => p -= 1, b'{' => b += 1, b'}' => b -= 1, b'[' => k += 1, b']' => k -= 1,
+            b',' if p == 0 && b == 0 && k == 0 => return Some((&s[..i], &s[i + 1..])),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn count_str_eq_checks(s: &str) -> usize {
     s.matches("== \"").count() + s.matches("eq_ignore_ascii_case(\"").count()
 }
 
-pub(crate) fn detect_g15_multi_string_branch_lines(lines: &[&str]) -> Vec<usize> {
-    let mut hits = Vec::new();
+fn find_open_brace(lines: &[&str], idx: usize, start_col: usize) -> Option<(usize, usize)> {
+    for (off, raw) in lines.iter().skip(idx).take(8).enumerate() {
+        let bytes = raw.as_bytes();
+        let mut i = if off == 0 { start_col } else { 0 };
+        while i < bytes.len() {
+            if let Some(next) = skip_quote_literal(bytes, i) { i = next; continue; }
+            if bytes[i] == b'{' { return Some((idx + off, i)); }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn count_string_match_arms(body: &str) -> usize {
+    let (mut depth, mut arms) = (0i32, 0usize);
+    for raw in body.lines() {
+        let t = raw.trim();
+        if depth == 0 && !t.is_empty() {
+            if is_string_match_arm(t) || (t.starts_with('|') && count_string_literals(t) >= 1) {
+                arms += 1;
+            } else if t.split_once("=>").is_some_and(|(pat, _)| count_string_literals(pat) >= 2 && pat.contains('|')) {
+                arms += 2;
+            }
+        }
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if let Some(next) = skip_quote_literal(bytes, i) { i = next; continue; }
+            if bytes[i] == b'{' { depth += 1; } else if bytes[i] == b'}' { depth -= 1; }
+            i += 1;
+        }
+    }
+    arms
+}
+
+fn collect_if_cond(lines: &[&str], idx: usize, start_col: usize) -> Option<(String, usize, usize)> {
+    let (ob_line, ob_col) = find_open_brace(lines, idx, start_col)?;
+    let mut cond = String::new();
+    for cur in idx..=ob_line {
+        let line = lines[cur];
+        let s = if cur == idx && cur == ob_line { &line[start_col..ob_col] }
+            else if cur == idx { &line[start_col..] }
+            else if cur == ob_line { &line[..ob_col] }
+            else { line };
+        cond.push(' ');
+        cond.push_str(s);
+    }
+    Some((cond, ob_line, ob_col))
+}
+
+fn find_else_if_after(lines: &[&str], cl: usize, cc: usize) -> Option<(usize, usize)> {
+    let tail = &lines[cl][cc + 1..];
+    if let Some(pos) = tail.trim_start().strip_prefix("else if ") {
+        return Some((cl, lines[cl].len() - pos.len()));
+    }
+    if tail.trim().is_empty() {
+        for next in cl + 1..lines.len() {
+            let nt = lines[next].trim();
+            if nt.is_empty() { continue; }
+            return nt.strip_prefix("else if ").map(|pos| (next, lines[next].len() - pos.len()));
+        }
+    }
+    None
+}
+
+fn compute_line_fn_names(lines: &[&str]) -> Vec<String> {
+    let (mut out, mut depth) = (Vec::with_capacity(lines.len()), 0i32);
+    let mut fn_stack: Vec<(i32, String)> = Vec::new();
+    let mut pending_fn: Option<String> = None;
+    for raw in lines {
+        let toks: Vec<&str> = raw.trim().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|x| !x.is_empty()).collect();
+        if let Some(fp) = toks.iter().position(|x| *x == "fn") {
+            let is_decl = toks[..fp].iter().all(|x| matches!(*x, "pub" | "crate" | "super" | "self" | "async" | "unsafe" | "const" | "extern" | "C" | "system"));
+            if is_decl {
+                if let Some(name) = toks.get(fp + 1).filter(|n| **n != "self") {
+                    pending_fn = Some((*name).to_string());
+                }
+            }
+        }
+        let (bytes, mut i) = (raw.as_bytes(), 0usize);
+        let mut assigned = fn_stack.last().map(|(_, n)| n.clone()).unwrap_or_else(|| "<module>".to_string());
+        while i < bytes.len() {
+            if let Some(next) = skip_quote_literal(bytes, i) { i = next; continue; }
+            if bytes[i] == b';' && pending_fn.is_some() { pending_fn = None; }
+            else if bytes[i] == b'{' {
+                depth += 1;
+                if let Some(name) = pending_fn.take() { assigned = name.clone(); fn_stack.push((depth, name)); }
+            } else if bytes[i] == b'}' {
+                while fn_stack.last().is_some_and(|(d, _)| *d >= depth) { fn_stack.pop(); }
+                depth -= 1;
+            }
+            i += 1;
+        }
+        out.push(assigned);
+    }
+    out
+}
+
+pub(crate) fn detect_g15_multi_string_branches(lines: &[&str]) -> Vec<(usize, String)> {
+    let fn_names = compute_line_fn_names(lines);
+    let (mut visited_if, mut hits) = (BTreeSet::new(), Vec::new());
     for (idx, line) in lines.iter().enumerate() {
         let s = line.trim();
-        if s.is_empty() {
-            continue;
-        }
-        if let Some(pos) = s.find("matches!(") {
-            let mut win = s[pos + "matches!(".len()..].to_string();
-            for next in lines.iter().skip(idx + 1).take(3) {
-                if win.contains(')') {
-                    break;
-                }
-                win.push(' ');
-                win.push_str(next.trim());
-            }
-            let inner = win.split(')').next().unwrap_or("");
-            if let Some((_, pat)) = inner.split_once(',') {
-                if count_string_literals(pat) >= 2 {
-                    hits.push(idx + 1);
-                    continue;
-                }
-            }
-        }
-        if (s.contains("== \"") || s.contains("eq_ignore_ascii_case(\""))
-            && (s.starts_with("if ")
-                || s.starts_with("} else if ")
-                || s.starts_with("let ")
-                || s.starts_with("return "))
-        {
-            let next = lines.get(idx + 1).map(|l| l.trim()).unwrap_or("");
-            let win = if s.contains("||") || next.starts_with("||") {
-                format!("{s} {next}")
-            } else {
-                String::new()
-            };
-            if !win.is_empty() && count_str_eq_checks(&win) >= 2 {
-                hits.push(idx + 1);
+        if s.is_empty() { continue; }
+        let fname = fn_names.get(idx).cloned().unwrap_or_else(|| "<module>".to_string());
+        if let Some(pos) = line.find("matches!(") {
+            let (inner, _, _) = scan_balanced_span(lines, idx, pos + "matches!(".len(), b'(', b')');
+            if split_top_level_comma(&inner).is_some_and(|(_, pat)| count_string_literals(pat) >= 2) {
+                hits.push((idx + 1, fname));
                 continue;
             }
         }
-        if s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|t| t == "match")
-        {
-            let mut arms = 0usize;
-            for follow in lines.iter().skip(idx + 1).take(40) {
-                let fs = follow.trim();
-                if fs.starts_with('}') {
-                    break;
-                }
-                if is_string_match_arm(fs) {
-                    arms += 1;
+        if !visited_if.contains(&idx) {
+            let if_start = s.strip_prefix("if ")
+                .or_else(|| s.strip_prefix("} else if "))
+                .or_else(|| s.strip_prefix("else if "))
+                .map(|rest| line.len() - rest.len());
+            if let Some(col) = if_start {
+                if let Some((cond, ob_line, ob_col)) = collect_if_cond(lines, idx, col) {
+                    let (mut total, mut cur_ob) = (count_str_eq_checks(&cond), (ob_line, ob_col));
+                    visited_if.insert(idx);
+                    loop {
+                        let (_, cb_line, cb_col) = scan_balanced_span(lines, cur_ob.0, cur_ob.1 + 1, b'{', b'}');
+                        let Some((ei_line, ei_col)) = find_else_if_after(lines, cb_line, cb_col) else { break };
+                        visited_if.insert(ei_line);
+                        let Some((econd, eob_line, eob_col)) = collect_if_cond(lines, ei_line, ei_col) else { break };
+                        total += count_str_eq_checks(&econd);
+                        cur_ob = (eob_line, eob_col);
+                    }
+                    if total >= 2 { hits.push((idx + 1, fname)); continue; }
                 }
             }
-            if arms >= 2 {
-                hits.push(idx + 1);
+        }
+        if (s.contains("== \"") || s.contains("eq_ignore_ascii_case(\"")) && (s.starts_with("let ") || s.starts_with("return ")) {
+            let next = lines.get(idx + 1).map(|l| l.trim()).unwrap_or("");
+            if (s.contains("||") || next.starts_with("||")) && count_str_eq_checks(&format!("{s} {next}")) >= 2 {
+                hits.push((idx + 1, fname));
+                continue;
+            }
+        }
+        if s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|t| t == "match") {
+            let mpos = line.find("match").map(|p| p + 5).unwrap_or(0);
+            if let Some((ob_line, ob_col)) = find_open_brace(lines, idx, mpos) {
+                let (body, _, _) = scan_balanced_span(lines, ob_line, ob_col + 1, b'{', b'}');
+                if count_string_match_arms(&body) >= 2 { hits.push((idx + 1, fname)); }
             }
         }
     }
     hits
+}
+
+#[cfg(test)]
+pub(crate) fn detect_g15_multi_string_branch_lines(lines: &[&str]) -> Vec<usize> {
+    detect_g15_multi_string_branches(lines).into_iter().map(|(l, _)| l).collect()
 }
 
 /// Scan `src_dir` and return all gate violations.
@@ -591,24 +702,30 @@ pub fn scan_crate(src_dir: &Path, cfg: &GateConfig) -> Vec<GateViolation> {
         if rel != "gate_scanner.rs" && !rel.ends_with("_tests.rs") {
             let g15_src = strip_comments_and_tests_preserve_strings(&raw);
             let g15_lines: Vec<&str> = g15_src.lines().collect();
-            let g15_hits = detect_g15_multi_string_branch_lines(&g15_lines);
-            let allowed = cfg
-                .g15_ratchet
-                .iter()
-                .find(|(p, _)| *p == rel)
-                .map(|(_, n)| *n)
-                .unwrap_or(0);
-            if g15_hits.len() > allowed {
-                violations.push(GateViolation {
-                    file: file.clone(),
-                    line: g15_hits.first().copied().unwrap_or(1),
-                    rule: "G15_HANDWRITTEN_STRING_BRANCH",
-                    detail: format!(
-                        "{rel}: {} multi-string branch(es) exceed G15 ratchet limit {allowed} (lines {:?})",
-                        g15_hits.len(),
-                        g15_hits
-                    ),
-                });
+            let g15_hits = detect_g15_multi_string_branches(&g15_lines);
+            let mut by_fn: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for (line_no, fn_name) in g15_hits {
+                by_fn.entry(format!("{rel}::{fn_name}")).or_default().push(line_no);
+            }
+            for (key, hit_lines) in by_fn {
+                let allowed = cfg
+                    .g15_ratchet
+                    .iter()
+                    .find(|(p, _)| *p == key)
+                    .map(|(_, n)| *n)
+                    .unwrap_or(0);
+                if hit_lines.len() > allowed {
+                    violations.push(GateViolation {
+                        file: file.clone(),
+                        line: hit_lines.first().copied().unwrap_or(1),
+                        rule: "G15_HANDWRITTEN_STRING_BRANCH",
+                        detail: format!(
+                            "{key}: {} multi-string branch(es) exceed G15 ratchet limit {allowed} (lines {:?})",
+                            hit_lines.len(),
+                            hit_lines
+                        ),
+                    });
+                }
             }
         }
 
@@ -783,13 +900,56 @@ mod inner_tests {
     fn detects_g15_multi_string_branches() {
         let sample = [
             "if matches!(op, \"a\" | \"b\") {",
+            "    return;",
+            "}",
             "if name == \"x\" || name == \"y\" {",
+            "    return;",
+            "}",
             "match kind {",
             "    \"one\" => 1,",
             "    \"two\" => 2,",
             "    _ => 0,",
             "}",
         ];
-        assert_eq!(detect_g15_multi_string_branch_lines(&sample), vec![1, 2, 3]);
+        assert_eq!(detect_g15_multi_string_branch_lines(&sample), vec![1, 4, 7]);
+    }
+
+    #[test]
+    fn detects_g15_balanced_matches_multiline_match_if_chain_and_fn_names() {
+        let sample = [
+            "fn parse_ops(raw: &str, kind: &str, tag: &str) -> usize {",
+            "    let a = matches!(raw.trim().as_str(),",
+            "        \"alpha\"",
+            "        | \"beta\"",
+            "        | \"gamma\"",
+            "    );",
+            "    let b = match kind.trim() {",
+            "        \"one\" => {",
+            "            if a { 1 } else { 0 }",
+            "        }",
+            "        \"two\" => {",
+            "            2",
+            "        }",
+            "        _ => 0,",
+            "    };",
+            "    if tag == \"x\" {",
+            "        b + 1",
+            "    } else if tag == \"y\" {",
+            "        b + 2",
+            "    } else if tag == \"z\" {",
+            "        b + 3",
+            "    } else {",
+            "        b",
+            "    }",
+            "}",
+        ];
+        assert_eq!(
+            detect_g15_multi_string_branches(&sample),
+            vec![
+                (2, "parse_ops".to_string()),
+                (7, "parse_ops".to_string()),
+                (16, "parse_ops".to_string()),
+            ]
+        );
     }
 }

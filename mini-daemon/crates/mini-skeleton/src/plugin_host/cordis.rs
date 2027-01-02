@@ -176,16 +176,16 @@ impl CordisRegistry {
         match mode {
             CascadeMode::ShadowDrainInPlace => {
                 if let Some(fiber) = self.fibers.get_mut(root_fiber_id) {
-                    mini_operators::apply_cordis_fiber_event(
+                    mini_operators::try_apply_cordis_fiber_event(
                         &mut fiber.snapshot.status,
                         mini_operators::CordisFiberEvent::BeginDrain,
-                    );
+                    )?;
                     fiber.snapshot.updated_at_ms = now_ms();
                     lifo_effects.extend(fiber.run_effects_lifo());
-                    mini_operators::apply_cordis_fiber_event(
+                    mini_operators::try_apply_cordis_fiber_event(
                         &mut fiber.snapshot.status,
-                        mini_operators::CordisFiberEvent::Dispose,
-                    );
+                        mini_operators::CordisFiberEvent::Activate,
+                    )?;
                     fiber.snapshot.updated_at_ms = now_ms();
                 }
                 affected.push(root_fiber_id.to_string());
@@ -205,16 +205,16 @@ impl CordisRegistry {
                 // Reverse order guarantees dependent children unwind before their parent.
                 for fid in order.into_iter().rev() {
                     if let Some(fiber) = self.fibers.get_mut(&fid) {
-                        mini_operators::apply_cordis_fiber_event(
+                        mini_operators::try_apply_cordis_fiber_event(
                             &mut fiber.snapshot.status,
                             mini_operators::CordisFiberEvent::BeginDrain,
-                        );
+                        )?;
                         fiber.snapshot.updated_at_ms = now_ms();
                         lifo_effects.extend(fiber.run_effects_lifo());
-                        mini_operators::apply_cordis_fiber_event(
+                        mini_operators::try_apply_cordis_fiber_event(
                             &mut fiber.snapshot.status,
                             mini_operators::CordisFiberEvent::Dispose,
-                        );
+                        )?;
                         fiber.snapshot.updated_at_ms = now_ms();
                         affected.push(fid);
                     }

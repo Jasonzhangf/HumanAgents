@@ -147,7 +147,11 @@ impl MiniRuntime {
             }
             let stamp = now_rfc3339();
             let updated = match self.cas_update_task_with_retry(tid, existing.owner_epoch, |t| {
-                mini_operators::apply_task_event(&mut t.status, TaskEvent::Stop);
+                if let Err(err) =
+                    mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Stop)
+                {
+                    crate::util::log_warn("fsm task transition rejected", err);
+                }
                 t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();
                 t.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
@@ -239,7 +243,17 @@ impl MiniRuntime {
             );
             let stamp = now_rfc3339();
             let updated = match self.cas_update_task_with_retry(&tid, existing.owner_epoch, |t| {
-                mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
+                let ev = if matches!(
+                    t.status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                ) {
+                    TaskEvent::Reopen
+                } else {
+                    TaskEvent::Resume
+                };
+                if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, ev) {
+                    crate::util::log_warn("fsm task transition rejected", err);
+                }
                 t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();
                 t.extra.remove("pausedFreeze");

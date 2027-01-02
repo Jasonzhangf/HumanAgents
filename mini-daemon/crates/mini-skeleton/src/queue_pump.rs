@@ -309,7 +309,11 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                     task.project_id.clone(),
                     agent_key.clone(),
                 );
-                mini_operators::apply_task_event(&mut task.status, TaskEvent::Dispatch);
+                if let Err(err) =
+                    mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Dispatch)
+                {
+                    crate::util::log_warn("fsm task transition rejected", err);
+                }
                 task.stage = TaskStage::Executing;
                 task.current_owner = agent_key.clone();
                 task.owner_epoch = task.owner_epoch.saturating_add(1);

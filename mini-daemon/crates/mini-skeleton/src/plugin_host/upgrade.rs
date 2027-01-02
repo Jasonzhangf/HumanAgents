@@ -185,11 +185,11 @@ impl UpgradeManager {
             .find(|r| r.request_id == request_id)
             .ok_or_else(|| format!("upgrade request not found: {request_id}"))?;
         if approve {
-            mini_operators::apply_upgrade_event(&mut entry.status, UpgradeEvent::Approve);
+            mini_operators::try_apply_upgrade_event(&mut entry.status, UpgradeEvent::Approve)?;
             entry.approved_at_ms = Some(ts);
             entry.reject_reason = None;
         } else {
-            mini_operators::apply_upgrade_event(&mut entry.status, UpgradeEvent::Reject);
+            mini_operators::try_apply_upgrade_event(&mut entry.status, UpgradeEvent::Reject)?;
             entry.reject_reason = reason;
         }
         entry.decided_by = Some(actor.to_string());

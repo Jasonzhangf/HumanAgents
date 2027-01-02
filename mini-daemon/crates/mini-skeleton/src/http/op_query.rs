@@ -184,7 +184,8 @@ async fn dispatch_kernel_op(
                     .and_then(mini_operators::resolve_bug_event)
             });
             if let Some(ev) = bug_event {
-                mini_operators::apply_bug_event(&mut bug.status, ev);
+                mini_operators::try_apply_bug_event(&mut bug.status, ev)
+                    .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
                 if ev == BugEvent::Reopen {
                     bug.reopen_count = bug.reopen_count.saturating_add(1);
                 }
@@ -203,7 +204,8 @@ async fn dispatch_kernel_op(
             }
             if let Some(mut mem) = rt.store.snapshot().memory.get(id).cloned() {
                 if let Some(ev) = mini_operators::resolve_memory_event(op_key) {
-                    mini_operators::apply_memory_event(&mut mem.status, ev);
+                    mini_operators::try_apply_memory_event(&mut mem.status, ev)
+                        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
                 }
                 mem.updated_at = ts;
                 let saved = rt.append_memory(mem).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -390,7 +392,17 @@ async fn dispatch_kernel_op(
                     .cas_update_task(target_task, existing.owner_epoch, |t| {
                         t.pending_ask = None;
                         t.pending_approval = None;
-                        mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
+                        let ev = if matches!(
+                            t.status,
+                            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                        ) {
+                            TaskEvent::Reopen
+                        } else {
+                            TaskEvent::Resume
+                        };
+                        if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, ev) {
+                            crate::util::log_warn("approval_inbox fsm task transition rejected", err);
+                        }
                         t.stage = TaskStage::Dispatching;
                     })
                     .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;

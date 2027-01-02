@@ -86,20 +86,37 @@ pub enum TaskAction {
 // @table:transitions id=mini_config.task_fsm initial=Created terminal=Succeeded,Stopped,Failed
 pub const TASK_TRANSITIONS: &[TransitionRow<TaskStatus, TaskEvent, TaskAction>] = &[
     TransitionRow { from: TaskStatus::Created, on: TaskEvent::Enqueue, to: TaskStatus::Queued, action: TaskAction::PersistWal },
+    TransitionRow { from: TaskStatus::Created, on: TaskEvent::YieldWait, to: TaskStatus::Waiting, action: TaskAction::CommitCheckpoint },
+    TransitionRow { from: TaskStatus::Created, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::PersistWal },
+    TransitionRow { from: TaskStatus::Created, on: TaskEvent::EscalateBlock, to: TaskStatus::Blocked, action: TaskAction::Quarantine },
+    TransitionRow { from: TaskStatus::Created, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::ReleaseLease },
     TransitionRow { from: TaskStatus::Queued, on: TaskEvent::Dispatch, to: TaskStatus::Running, action: TaskAction::AcquireLease },
+    TransitionRow { from: TaskStatus::Queued, on: TaskEvent::YieldWait, to: TaskStatus::Waiting, action: TaskAction::CommitCheckpoint },
+    TransitionRow { from: TaskStatus::Queued, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::PersistWal },
+    TransitionRow { from: TaskStatus::Queued, on: TaskEvent::EscalateBlock, to: TaskStatus::Blocked, action: TaskAction::Quarantine },
+    TransitionRow { from: TaskStatus::Queued, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::ReleaseLease },
     TransitionRow { from: TaskStatus::Running, on: TaskEvent::YieldWait, to: TaskStatus::Waiting, action: TaskAction::CommitCheckpoint },
     TransitionRow { from: TaskStatus::Running, on: TaskEvent::EscalateBlock, to: TaskStatus::Blocked, action: TaskAction::CommitCheckpoint },
     TransitionRow { from: TaskStatus::Running, on: TaskEvent::SubmitReview, to: TaskStatus::ReadyForReview, action: TaskAction::CommitCheckpoint },
+    TransitionRow { from: TaskStatus::Running, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::CommitCheckpoint },
     TransitionRow { from: TaskStatus::Running, on: TaskEvent::Complete, to: TaskStatus::Succeeded, action: TaskAction::ReleaseLease },
     TransitionRow { from: TaskStatus::Running, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::CommitCheckpoint },
     TransitionRow { from: TaskStatus::Running, on: TaskEvent::Fail, to: TaskStatus::Failed, action: TaskAction::Quarantine },
+    TransitionRow { from: TaskStatus::Waiting, on: TaskEvent::YieldWait, to: TaskStatus::Waiting, action: TaskAction::CommitCheckpoint },
+    TransitionRow { from: TaskStatus::Waiting, on: TaskEvent::EscalateBlock, to: TaskStatus::Blocked, action: TaskAction::Quarantine },
     TransitionRow { from: TaskStatus::Waiting, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::PersistWal },
     TransitionRow { from: TaskStatus::Waiting, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::ReleaseLease },
+    TransitionRow { from: TaskStatus::Blocked, on: TaskEvent::EscalateBlock, to: TaskStatus::Blocked, action: TaskAction::Quarantine },
     TransitionRow { from: TaskStatus::Blocked, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::PersistWal },
     TransitionRow { from: TaskStatus::Blocked, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::ReleaseLease },
     TransitionRow { from: TaskStatus::ReadyForReview, on: TaskEvent::Complete, to: TaskStatus::Succeeded, action: TaskAction::ReleaseLease },
     TransitionRow { from: TaskStatus::ReadyForReview, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::PersistWal },
+    TransitionRow { from: TaskStatus::ReadyForReview, on: TaskEvent::EscalateBlock, to: TaskStatus::Blocked, action: TaskAction::Quarantine },
+    TransitionRow { from: TaskStatus::ReadyForReview, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::ReleaseLease },
+    TransitionRow { from: TaskStatus::Succeeded, on: TaskEvent::Reopen, to: TaskStatus::Queued, action: TaskAction::PersistWal },
     TransitionRow { from: TaskStatus::Stopped, on: TaskEvent::Reopen, to: TaskStatus::Queued, action: TaskAction::PersistWal },
+    TransitionRow { from: TaskStatus::Stopped, on: TaskEvent::Resume, to: TaskStatus::Queued, action: TaskAction::PersistWal },
+    TransitionRow { from: TaskStatus::Stopped, on: TaskEvent::Stop, to: TaskStatus::Stopped, action: TaskAction::ReleaseLease },
     TransitionRow { from: TaskStatus::Failed, on: TaskEvent::Reopen, to: TaskStatus::Queued, action: TaskAction::PersistWal },
 ];
 
@@ -139,16 +156,31 @@ pub enum PluginAction {
 
 // @table:transitions id=mini_config.plugin_fsm initial=Staged terminal=Lkg,RolledBack,Quarantined
 pub const PLUGIN_TRANSITIONS: &[TransitionRow<PluginLifecycleStatus, PluginEvent, PluginAction>] = &[
+    TransitionRow { from: PluginLifecycleStatus::Staged, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
     TransitionRow { from: PluginLifecycleStatus::Staged, on: PluginEvent::StartRehearsal, to: PluginLifecycleStatus::Rehearsing, action: PluginAction::SpawnRehearsalSidecar },
+    TransitionRow { from: PluginLifecycleStatus::Staged, on: PluginEvent::SwapToObserving, to: PluginLifecycleStatus::Observing, action: PluginAction::ActivateNewSlot },
+    TransitionRow { from: PluginLifecycleStatus::Staged, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
+    TransitionRow { from: PluginLifecycleStatus::Rehearsing, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
     TransitionRow { from: PluginLifecycleStatus::Rehearsing, on: PluginEvent::RehearsalPassed, to: PluginLifecycleStatus::ReadyToPromote, action: PluginAction::RecordReceipt },
     TransitionRow { from: PluginLifecycleStatus::Rehearsing, on: PluginEvent::Quarantine, to: PluginLifecycleStatus::Quarantined, action: PluginAction::IsolateFaulty },
+    TransitionRow { from: PluginLifecycleStatus::ReadyToPromote, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
     TransitionRow { from: PluginLifecycleStatus::ReadyToPromote, on: PluginEvent::BeginDrain, to: PluginLifecycleStatus::Draining, action: PluginAction::DrainOldSlot },
+    TransitionRow { from: PluginLifecycleStatus::ReadyToPromote, on: PluginEvent::SwapToObserving, to: PluginLifecycleStatus::Observing, action: PluginAction::ActivateNewSlot },
+    TransitionRow { from: PluginLifecycleStatus::ReadyToPromote, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
+    TransitionRow { from: PluginLifecycleStatus::Draining, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
     TransitionRow { from: PluginLifecycleStatus::Draining, on: PluginEvent::SwapToObserving, to: PluginLifecycleStatus::Observing, action: PluginAction::ActivateNewSlot },
+    TransitionRow { from: PluginLifecycleStatus::Draining, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
+    TransitionRow { from: PluginLifecycleStatus::Observing, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
+    TransitionRow { from: PluginLifecycleStatus::Observing, on: PluginEvent::SwapToObserving, to: PluginLifecycleStatus::Observing, action: PluginAction::ActivateNewSlot },
     TransitionRow { from: PluginLifecycleStatus::Observing, on: PluginEvent::MarkLkg, to: PluginLifecycleStatus::Lkg, action: PluginAction::SealLkg },
     TransitionRow { from: PluginLifecycleStatus::Observing, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
-    TransitionRow { from: PluginLifecycleStatus::Draining, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
     TransitionRow { from: PluginLifecycleStatus::Lkg, on: PluginEvent::BeginDrain, to: PluginLifecycleStatus::Draining, action: PluginAction::DrainOldSlot },
+    TransitionRow { from: PluginLifecycleStatus::Lkg, on: PluginEvent::SwapToObserving, to: PluginLifecycleStatus::Observing, action: PluginAction::ActivateNewSlot },
+    TransitionRow { from: PluginLifecycleStatus::Lkg, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
     TransitionRow { from: PluginLifecycleStatus::Lkg, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
+    TransitionRow { from: PluginLifecycleStatus::RolledBack, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
+    TransitionRow { from: PluginLifecycleStatus::RolledBack, on: PluginEvent::SwapToObserving, to: PluginLifecycleStatus::Observing, action: PluginAction::ActivateNewSlot },
+    TransitionRow { from: PluginLifecycleStatus::RolledBack, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -199,11 +231,20 @@ pub enum LedgerAction {
 // @table:transitions id=mini_config.bug_fsm initial=Open terminal=Closed
 pub const BUG_TRANSITIONS: &[TransitionRow<BugStatus, BugEvent, LedgerAction>] = &[
     TransitionRow { from: BugStatus::Open, on: BugEvent::StartFix, to: BugStatus::InProgress, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Open, on: BugEvent::Resolve, to: BugStatus::Resolved, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Open, on: BugEvent::Close, to: BugStatus::Closed, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::InProgress, on: BugEvent::StartFix, to: BugStatus::InProgress, action: LedgerAction::AppendLedger },
     TransitionRow { from: BugStatus::InProgress, on: BugEvent::Resolve, to: BugStatus::Resolved, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::InProgress, on: BugEvent::Close, to: BugStatus::Closed, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Resolved, on: BugEvent::Resolve, to: BugStatus::Resolved, action: LedgerAction::AppendLedger },
     TransitionRow { from: BugStatus::Resolved, on: BugEvent::Close, to: BugStatus::Closed, action: LedgerAction::AppendLedger },
     TransitionRow { from: BugStatus::Resolved, on: BugEvent::Reopen, to: BugStatus::Reopened, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Closed, on: BugEvent::Close, to: BugStatus::Closed, action: LedgerAction::AppendLedger },
     TransitionRow { from: BugStatus::Closed, on: BugEvent::Reopen, to: BugStatus::Reopened, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Reopened, on: BugEvent::Reopen, to: BugStatus::Reopened, action: LedgerAction::AppendLedger },
     TransitionRow { from: BugStatus::Reopened, on: BugEvent::StartFix, to: BugStatus::InProgress, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Reopened, on: BugEvent::Resolve, to: BugStatus::Resolved, action: LedgerAction::AppendLedger },
+    TransitionRow { from: BugStatus::Reopened, on: BugEvent::Close, to: BugStatus::Closed, action: LedgerAction::AppendLedger },
 ];
 
 // `TicketEvent` and `TICKET_TRANSITIONS` live in `tables_board_ticket.rs` and are re-exported above.
