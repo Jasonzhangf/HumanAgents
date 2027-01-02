@@ -126,8 +126,12 @@ pub(crate) fn exec_fs_op(args: &Value, ws: &Path) -> ToolDispatchResult {
         return ToolDispatchResult::err(json!({ "error": code }));
     }
     let op = args.get("op").and_then(Value::as_str).unwrap_or("list");
-    match op {
-        "list" => match fs::read_dir(&target) {
+    let fs_op = appsdk_table_engine::find_rule(crate::g15_tables::FS_OP_TABLE, |r| r.op == op)
+        .ok()
+        .flatten()
+        .map(|r| r.kind);
+    match fs_op {
+        Some(crate::g15_tables::FsOpKind::List) => match fs::read_dir(&target) {
             Ok(rd) => {
                 let mut entries: Vec<Value> = rd
                     .flatten()
@@ -142,15 +146,15 @@ pub(crate) fn exec_fs_op(args: &Value, ws: &Path) -> ToolDispatchResult {
             }
             Err(e) => ToolDispatchResult::err(json!({ "error": e.to_string() })),
         },
-        "stat" => match fs::metadata(&target) {
+        Some(crate::g15_tables::FsOpKind::Stat) => match fs::metadata(&target) {
             Ok(m) => ToolDispatchResult::ok(json!({ "isDir": m.is_dir(), "bytes": m.len() })),
             Err(e) => ToolDispatchResult::err(json!({ "error": e.to_string() })),
         },
-        "mkdir" => match fs::create_dir_all(&target) {
+        Some(crate::g15_tables::FsOpKind::Mkdir) => match fs::create_dir_all(&target) {
             Ok(()) => ToolDispatchResult::ok(json!({ "path": target.display().to_string(), "created": true })),
             Err(e) => ToolDispatchResult::err(json!({ "error": e.to_string() })),
         },
-        "search" => {
+        Some(crate::g15_tables::FsOpKind::Search) => {
             let needle = args.get("query").and_then(Value::as_str).unwrap_or("");
             if needle.is_empty() {
                 return ToolDispatchResult::err(json!({ "error": "missing `query`" }));
@@ -158,7 +162,7 @@ pub(crate) fn exec_fs_op(args: &Value, ws: &Path) -> ToolDispatchResult {
             let hits = simple_text_search(&target, needle, 50);
             ToolDispatchResult::ok(json!({ "query": needle, "matches": hits }))
         }
-        _ => ToolDispatchResult::err(json!({ "error": format!("unsupported fs.op `{op}`") })),
+        None => ToolDispatchResult::err(json!({ "error": format!("unsupported fs.op `{op}`") })),
     }
 }
 
@@ -178,7 +182,14 @@ pub(crate) fn simple_text_search(root: &Path, needle: &str, max_hits: usize) -> 
             }
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            if name == "target" || name == ".git" || name == "node_modules" {
+            let is_ignored = appsdk_table_engine::find_rule(
+                crate::g15_tables::SEARCH_IGNORED_DIRS,
+                |d| *d == name.as_str(),
+            )
+            .ok()
+            .flatten()
+            .is_some();
+            if is_ignored {
                 continue;
             }
             if path.is_dir() {

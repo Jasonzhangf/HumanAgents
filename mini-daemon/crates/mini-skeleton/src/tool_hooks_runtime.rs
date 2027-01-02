@@ -75,7 +75,14 @@ impl MiniRuntime {
             (None, Some(w)) => Some(w),
             (None, None) => None,
         };
-        if matches!(sub_op, "approve" | "reject" | "answer" | "resolve_approval") {
+        let sub_op_class = appsdk_table_engine::find_rule(
+            crate::g15_tables::TASK_SUB_OP_CLASS_TABLE,
+            |r| r.sub_op == sub_op,
+        )
+        .ok()
+        .flatten()
+        .map(|r| r.class);
+        if sub_op_class == Some(crate::g15_tables::TaskSubOpClass::HumanApproval) {
             let decision = args
                 .get("decision")
                 .and_then(Value::as_str)
@@ -106,7 +113,14 @@ impl MiniRuntime {
                 .unwrap_or("human")
                 .to_string();
             let note_lower = note.as_deref().unwrap_or("").to_ascii_lowercase();
-            let is_hard_reject = matches!(decision.as_str(), "reject" | "deny" | "stop" | "cancel")
+            let is_reject_decision = appsdk_table_engine::find_rule(
+                crate::g15_tables::HARD_REJECT_DECISIONS,
+                |d| *d == decision.as_str(),
+            )
+            .ok()
+            .flatten()
+            .is_some();
+            let is_hard_reject = is_reject_decision
                 && (existing.pending_ask.is_none()
                     || note.is_none()
                     || note_lower.contains("终止")
@@ -196,8 +210,8 @@ impl MiniRuntime {
             return Ok(updated);
         }
         let next_status = crate::tools::parse_task_status_hint(sub_op);
-        let is_resume_like = matches!(sub_op, "resume" | "reopen" | "enqueue" | "start" | "dispatch");
-        if sub_op == "stop" {
+        let is_resume_like = sub_op_class == Some(crate::g15_tables::TaskSubOpClass::ResumeLike);
+        if sub_op_class == Some(crate::g15_tables::TaskSubOpClass::Stop) {
             let reason = args
                 .get("reason")
                 .and_then(Value::as_str)
@@ -215,26 +229,31 @@ impl MiniRuntime {
             .map(ToOwned::to_owned);
         let stamp = now_rfc3339();
         let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
-            if sub_op == "archive" {
-                t.extra.insert("archived".to_string(), json!(true));
-                t.extra.insert("archivedAt".to_string(), json!(stamp));
-                t.stage = TaskStage::Closed;
-            } else if sub_op == "unarchive" {
-                t.extra.remove("archived");
-                t.extra.remove("archivedAt");
-                if t.stage == TaskStage::Closed
-                    && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
-                {
-                    t.stage = TaskStage::Dispatching;
+            match sub_op_class {
+                Some(crate::g15_tables::TaskSubOpClass::Archive) => {
+                    t.extra.insert("archived".to_string(), json!(true));
+                    t.extra.insert("archivedAt".to_string(), json!(stamp));
+                    t.stage = TaskStage::Closed;
                 }
-            } else if sub_op == "switch_model" {
-                if let Some(ref m) = model_override {
-                    t.extra.insert("model".to_string(), json!(m));
+                Some(crate::g15_tables::TaskSubOpClass::Unarchive) => {
+                    t.extra.remove("archived");
+                    t.extra.remove("archivedAt");
+                    if t.stage == TaskStage::Closed
+                        && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
+                    {
+                        t.stage = TaskStage::Dispatching;
+                    }
                 }
-                if let Some(ref p) = provider_override {
-                    t.extra.insert("providerId".to_string(), json!(p));
-                    t.extra.insert("provider".to_string(), json!(p));
+                Some(crate::g15_tables::TaskSubOpClass::SwitchModel) => {
+                    if let Some(ref m) = model_override {
+                        t.extra.insert("model".to_string(), json!(m));
+                    }
+                    if let Some(ref p) = provider_override {
+                        t.extra.insert("providerId".to_string(), json!(p));
+                        t.extra.insert("provider".to_string(), json!(p));
+                    }
                 }
+                _ => {}
             }
             if let Some(st) = next_status {
                 t.status = st;

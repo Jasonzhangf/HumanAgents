@@ -269,7 +269,13 @@ pub(crate) fn task_belongs_to_agent(task: &TaskSnapshot, agent_key: &str) -> boo
 }
 
 pub(crate) fn is_internal_subrole_agent(agent_key: &str) -> bool {
-    !matches!(agent_key.rsplit(':').next(), Some("explicit") | Some("ceo"))
+    let Some(role) = agent_key.rsplit(':').next() else {
+        return true;
+    };
+    appsdk_table_engine::find_rule(crate::g15_tables::TOP_LEVEL_EXTERNAL_ROLES, |r| *r == role)
+        .ok()
+        .flatten()
+        .is_none()
 }
 
 pub(crate) fn agent_key_project(agent_key: &str) -> &str {
@@ -338,12 +344,17 @@ pub(crate) fn has_unread_inbound_input(store: &JsonlStore, task_id: &str) -> boo
     };
     let mut unread = false;
     for e in entries {
-        match e.kind.as_str() {
-            "task.input" | "task.steered" | "steer" => unread = true,
-            "turn.end" | "turn.completed" | "task.stopped" | "task.closed" | "task.waiting" => {
-                unread = false
-            }
-            _ => {}
+        let effect = appsdk_table_engine::find_rule(
+            crate::g15_tables::UNREAD_INPUT_EVENT_TABLE,
+            |r| r.kind == e.kind.as_str(),
+        )
+        .ok()
+        .flatten()
+        .map(|r| r.effect);
+        match effect {
+            Some(crate::g15_tables::UnreadInputEffect::MarkUnread) => unread = true,
+            Some(crate::g15_tables::UnreadInputEffect::MarkRead) => unread = false,
+            None => {}
         }
     }
     unread

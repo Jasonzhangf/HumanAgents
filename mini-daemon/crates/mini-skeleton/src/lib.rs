@@ -15,6 +15,7 @@ pub mod context_assembly;
 pub mod context_checkpoint_kv;
 pub mod dag_executor;
 pub mod declarative_host;
+pub mod g15_tables;
 pub mod host_ops;
 pub mod http;
 pub mod interactive_context;

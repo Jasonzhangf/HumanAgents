@@ -164,8 +164,15 @@ pub(crate) fn build_nn_code_args(
     repo_dir: &str,
 ) -> Result<Vec<String>, String> {
     let mut cli = vec![spec.subcmd.to_string(), "--repo".to_string(), repo_dir.to_string()];
-    match spec.subcmd {
-        "search" => {
+    let subcmd_kind = appsdk_table_engine::find_rule(
+        crate::g15_tables::NN_CODE_SUBCMD_TABLE,
+        |r| r.subcmd == spec.subcmd,
+    )
+    .ok()
+    .flatten()
+    .map(|r| r.kind);
+    match subcmd_kind {
+        Some(crate::g15_tables::NnCodeSubcmdKind::Search) => {
             let Some(pat) = crate::tools::first_non_empty_str(args, &["pattern", "query", "symbol"]) else {
                 return Err("code.op `search` requires `pattern` (or `query`)".to_string());
             };
@@ -176,7 +183,7 @@ pub(crate) fn build_nn_code_args(
             push_opt_str(&mut cli, args, &["language", "lang"], "--language");
             push_opt_num(&mut cli, args, "maxResults", "--max-results");
         }
-        "symbols" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::Symbols) => {
             if let Some(sym) = crate::tools::first_non_empty_str(args, &["symbol", "query"]) {
                 cli.extend(["--symbol".to_string(), sym.to_string()]);
             } else {
@@ -187,14 +194,14 @@ pub(crate) fn build_nn_code_args(
             push_opt_bool(&mut cli, args, "declarationsOnly", "--declarations-only");
             push_opt_num(&mut cli, args, "maxResults", "--max-results");
         }
-        "discover-verify" | "unused" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::SymbolOnly) => {
             let Some(sym) = crate::tools::first_non_empty_str(args, &["symbol", "query"]) else {
                 return Err(format!("code.op `{}` requires `symbol`", spec.subcmd));
             };
             cli.extend(["--symbol".to_string(), sym.to_string()]);
             push_opt_bool(&mut cli, args, "ignoreTests", "--ignore-tests");
         }
-        "calls" | "value-flow" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::SymbolGraph) => {
             let Some(sym) = crate::tools::first_non_empty_str(args, &["symbol", "query"]) else {
                 return Err(format!("code.op `{}` requires `symbol`", spec.subcmd));
             };
@@ -205,7 +212,7 @@ pub(crate) fn build_nn_code_args(
             push_opt_num(&mut cli, args, "anchorLine", "--anchor-line");
             push_opt_bool(&mut cli, args, "ignoreTests", "--ignore-tests");
         }
-        "ast" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::Ast) => {
             let Some(pat) = crate::tools::first_non_empty_str(args, &["pattern", "query"]) else {
                 return Err("code.op `ast` requires `pattern`".to_string());
             };
@@ -216,7 +223,7 @@ pub(crate) fn build_nn_code_args(
             push_opt_str(&mut cli, args, &["strictness"], "--strictness");
             push_opt_num(&mut cli, args, "maxResults", "--max-results");
         }
-        "check" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::Check) => {
             if args.get("staged").and_then(Value::as_bool) == Some(true) {
                 cli.push("--staged".to_string());
             } else if let Some(rev) = crate::tools::first_non_empty_str(args, &["rev"]) {
@@ -227,7 +234,7 @@ pub(crate) fn build_nn_code_args(
             push_opt_str(&mut cli, args, &["scope"], "--scope");
             push_opt_str(&mut cli, args, &["rule"], "--rule");
         }
-        "files" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::Files) => {
             push_opt_str(&mut cli, args, &["scope"], "--scope");
             push_opt_str(&mut cli, args, &["glob"], "--glob");
             push_opt_str(&mut cli, args, &["ext"], "--ext");
@@ -235,19 +242,19 @@ pub(crate) fn build_nn_code_args(
             push_opt_bool(&mut cli, args, "tree", "--tree");
             push_opt_num(&mut cli, args, "maxResults", "--max-results");
         }
-        "slice" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::Slice) => {
             let Some(range) = crate::tools::first_non_empty_str(args, &["range"]) else {
                 return Err("code.op `slice` requires `range` (e.g. path/to/file.rs:10-40)".to_string());
             };
             cli.extend(["--range".to_string(), range.to_string()]);
             push_opt_num(&mut cli, args, "maxTotalLines", "--max-total-lines");
         }
-        "diff-impact" => {
+        Some(crate::g15_tables::NnCodeSubcmdKind::DiffImpact) => {
             push_opt_str(&mut cli, args, &["rev"], "--rev");
             push_opt_str(&mut cli, args, &["scope"], "--scope");
             push_opt_num(&mut cli, args, "maxDepth", "--max-depth");
         }
-        _ => {
+        None => {
             return Err(format!("unsupported nn-code subcommand `{}`", spec.subcmd));
         }
     }

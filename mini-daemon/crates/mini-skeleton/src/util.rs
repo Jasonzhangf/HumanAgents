@@ -91,23 +91,20 @@ pub fn max_tree_mtime_ms(root: &Path) -> u64 {
 
 /// Unified MIME type lookup for static UI assets and image primitives.
 pub fn guess_mime(path: &Path) -> &'static str {
-    let ext = path
+    let Some(ext) = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("wasm") => "application/wasm",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("gif") => "image/gif",
-        _ => "application/octet-stream",
-    }
+        .map(|s| s.to_ascii_lowercase())
+    else {
+        return "application/octet-stream";
+    };
+    appsdk_table_engine::find_rule(crate::g15_tables::MIME_EXTENSION_TABLE, |r| {
+        r.ext == ext.as_str()
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.mime)
+    .unwrap_or("application/octet-stream")
 }
 
 /// Log a non-fatal cleanup error without silently discarding it.

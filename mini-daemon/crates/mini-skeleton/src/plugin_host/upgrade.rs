@@ -16,14 +16,20 @@ use std::path::{Path, PathBuf};
 /// Gate 1/2 authorization actor check delegated to `mini-operators` L0 permission chip.
 fn enforce_gate1_tech_master(actor: &str) -> Result<(), String> {
     let trimmed = actor.trim().to_ascii_lowercase();
-    let canonical_actor = if trimmed == "tech_master"
-        || trimmed == "techmaster"
-        || trimmed.ends_with(":tech_master")
-    {
-        "tech_master"
-    } else {
-        actor.trim()
-    };
+    let canonical_actor = appsdk_table_engine::find_rule(
+        crate::g15_tables::GATE1_TECH_MASTER_PATTERNS,
+        |r| {
+            if r.is_suffix {
+                trimmed.ends_with(r.pattern)
+            } else {
+                trimmed == r.pattern
+            }
+        },
+    )
+    .ok()
+    .flatten()
+    .map(|r| r.canonical)
+    .unwrap_or_else(|| actor.trim());
     let wire = mini_operators::PermissionWire::new(
         canonical_actor,
         "tool",

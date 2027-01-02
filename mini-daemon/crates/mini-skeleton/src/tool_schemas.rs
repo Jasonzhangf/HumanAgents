@@ -6,8 +6,15 @@ use serde_json::{json, Value};
 
 /// Return the JSON Schema `parameters` object for a single `tool-schema-v2` tool.
 pub fn tool_parameters_schema(name: &str) -> Value {
-    match name {
-        "read_file" => json!({
+    use crate::g15_tables::ToolPrimitiveKind as T;
+    let kind = appsdk_table_engine::find_rule(crate::g15_tables::TOOL_PRIMITIVE_TABLE, |r| {
+        r.name == name
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind);
+    match kind {
+        Some(T::ReadFile) => json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "File path relative to workspace root or absolute path." },
@@ -16,14 +23,14 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["path"]
         }),
-        "read_image" => json!({
+        Some(T::ReadImage) => json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "Image file path relative to workspace root or absolute path." }
             },
             "required": ["path"]
         }),
-        "write_file" => json!({
+        Some(T::WriteFile) => json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "Destination file path." },
@@ -31,7 +38,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["path", "content"]
         }),
-        "edit_file" => json!({
+        Some(T::EditFile) => json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "Target file path." },
@@ -40,7 +47,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["path", "target", "replacement"]
         }),
-        "fs.op" => json!({
+        Some(T::FsOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "enum": ["list", "stat", "mkdir", "search"], "description": "Filesystem operation." },
@@ -49,7 +56,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        "exec_command" => json!({
+        Some(T::ExecCommand) => json!({
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "Shell command line to execute under host safety guard." },
@@ -58,7 +65,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["command"]
         }),
-        "exec.op" => json!({
+        Some(T::ExecOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "description": "Local managed job op (list, status, jobs) or remote plugin-zterm op (exec, zterm.status, devices, sessions, create_session, close_session, hub_upload, hub_download)." },
@@ -71,7 +78,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        "schedule.op" => json!({
+        Some(T::ScheduleOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "description": "Timer/patrol op: timers.{create,cancel,list,due_check} or patrol.{status,list,create,update,toggle,delete,trigger_now,emit,receive}." },
@@ -86,7 +93,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        "tool.call" => json!({
+        Some(T::ToolCall) => json!({
             "type": "object",
             "properties": {
                 "pluginId": { "type": "string", "description": "Target plugin identifier." },
@@ -95,7 +102,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["pluginId", "method"]
         }),
-        "ask.user" => json!({
+        Some(T::AskUser) => json!({
             "type": "object",
             "properties": {
                 "question": { "type": "string", "description": "Last-resort question ONLY when physically blocked on human-only credentials/login/CAPTCHA/2FA or unauthorized destructive/external actions. Never ask for paths, IDs, logs, or engineering/design choices you own." },
@@ -108,7 +115,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["question"]
         }),
-        "user.reply" => json!({
+        Some(T::UserReply) => json!({
             "type": "object",
             "properties": {
                 "text": { "type": "string", "description": "Concise progress reply text for the user." },
@@ -116,7 +123,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["text"]
         }),
-        "user.present" => json!({
+        Some(T::UserPresent) => json!({
             "type": "object",
             "properties": {
                 "title": { "type": "string", "description": "Artifact or report title." },
@@ -125,7 +132,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["text"]
         }),
-        "turn.end" => json!({
+        Some(T::TurnEnd) => json!({
             "type": "object",
             "properties": {
                 "summary": { "type": "string", "description": "Final summary of the turn outcome." },
@@ -136,7 +143,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["summary"]
         }),
-        "swarm.spawn" => json!({
+        Some(T::SwarmSpawn) => json!({
             "type": "object",
             "properties": {
                 "title": { "type": "string", "description": "Short child task title." },
@@ -159,7 +166,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["title", "directive"]
         }),
-        "swarm.send" => json!({
+        Some(T::SwarmSend) => json!({
             "type": "object",
             "properties": {
                 "taskId": { "type": "string", "description": "Target task ID." },
@@ -168,7 +175,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["taskId", "message"]
         }),
-        "swarm.stop" => json!({
+        Some(T::SwarmStop) => json!({
             "type": "object",
             "properties": {
                 "taskId": { "type": "string", "description": "Target task ID to stop." },
@@ -176,14 +183,14 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["taskId"]
         }),
-        "swarm.op" => json!({
+        Some(T::SwarmOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "enum": ["list", "status", "children", "wait"], "description": "Swarm inspection operation." }
             },
             "required": ["op"]
         }),
-        "task.op" => json!({
+        Some(T::TaskOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "description": "Task operation (status, enqueue, start, wait, review, complete, stop, fail, plan)." },
@@ -193,7 +200,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        "checkpoint.op" => json!({
+        Some(T::CheckpointOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "enum": ["list", "load", "save"], "description": "Checkpoint operation." },
@@ -210,7 +217,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        "ledger.op" => json!({
+        Some(T::LedgerOp) => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "description": "Ledger operation: bug.{list,create,update,dispatch_ticket}, ticket.{list,get,create,update,triage,start,resolve,reject,audit,reopen}, board.{list,post}, review.record, memory.{list,read,upsert,delete,consolidate}, workspace.list, design.list." },
@@ -248,7 +255,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        "code.op" => json!({
+        Some(T::CodeOp) => json!({
             "type": "object",
             "properties": {
                 "op": {
@@ -285,7 +292,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             },
             "required": ["op"]
         }),
-        _ => json!({
+        None => json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "description": "Operation name." }
@@ -301,13 +308,14 @@ pub fn build_tool_defs_for_role(allowed_tools: &[String]) -> Vec<Value> {
         .iter()
         .filter(|spec| allowed_tools.is_empty() || allowed_tools.iter().any(|a| a == spec.name))
         .map(|spec| {
-            let description = match spec.name {
-                "checkpoint.op" => "Save or inspect durable stage checkpoints. Calling op=\"save\" with summary/purpose/process/result/keyFacts/artifacts persists the milestone AND folds completed stage history out of live context (foldContext defaults to true) so past debt is not carried into the next stage without losing memory.",
-                "code.op" => "PRIMARY code intelligence tool backed by nn-code (prefer over shell grep/rg/sed/cat): search, symbols, discover-verify, calls, value-flow, unused, ast, check, files, slice, diff-impact.",
-                "read_file" => "Read exact file contents or line range (startLine/endLine). Prefer over shell cat/head/tail/sed.",
-                "exec_command" => "Run shell commands (git, builds, tests, scripts) not covered by code.op or read_file. Avoid using cat/sed/grep/rg here when code.op/read_file apply.",
-                _ => spec.summary,
-            };
+            let description = appsdk_table_engine::find_rule(
+                crate::g15_tables::TOOL_PRIMITIVE_TABLE,
+                |r| r.name == spec.name,
+            )
+            .ok()
+            .flatten()
+            .and_then(|r| r.description_override)
+            .unwrap_or(spec.summary);
             json!({
                 "name": spec.name,
                 "description": description,

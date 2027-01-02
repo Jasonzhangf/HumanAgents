@@ -572,8 +572,14 @@ pub async fn run_multi_turn_agent_with_permits(
                     if final_reply.trim().is_empty() {
                         final_reply = summary.to_string();
                     }
-                    let is_interactive = req.role.eq_ignore_ascii_case("explicit")
-                        || req.role.eq_ignore_ascii_case("ceo");
+                    let role_lower = req.role.to_ascii_lowercase();
+                    let is_interactive = appsdk_table_engine::find_rule(
+                        crate::g15_tables::TOP_LEVEL_EXTERNAL_ROLES,
+                        |r| *r == role_lower.as_str(),
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some();
                     if is_interactive && !delivered_user_reply {
                         deliver_assistant_chat_message(
                             &rt,

@@ -272,9 +272,14 @@ pub(crate) fn resolve_backend_route_from_config(
                 model,
             });
         }
-        if matches!(entry.kind.as_str(), "http" | "openai" | "anthropic" | "")
-            && entry.base_url.as_ref().is_some_and(|s| !s.is_empty())
-        {
+        let is_http_kind = appsdk_table_engine::find_rule(
+            crate::g15_tables::HTTP_PROVIDER_KINDS,
+            |k| *k == entry.kind.as_str(),
+        )
+        .ok()
+        .flatten()
+        .is_some();
+        if is_http_kind && entry.base_url.as_ref().is_some_and(|s| !s.is_empty()) {
             break;
         }
     }
@@ -385,7 +390,14 @@ pub(crate) fn resolve_http_provider_chain_from_config(
         let Some(entry) = cfg.provider_pool.get(&pid) else {
             continue;
         };
-        if !entry.enabled || !matches!(entry.kind.as_str(), "http" | "openai" | "anthropic" | "") {
+        let is_http_kind = appsdk_table_engine::find_rule(
+            crate::g15_tables::HTTP_PROVIDER_KINDS,
+            |k| *k == entry.kind.as_str(),
+        )
+        .ok()
+        .flatten()
+        .is_some();
+        if !entry.enabled || !is_http_kind {
             continue;
         }
         let Some(base_url) = entry.base_url.as_ref().filter(|s| !s.is_empty()) else {
@@ -532,7 +544,16 @@ pub(crate) fn merge_reasoning_events(
     if let Some(list) = events {
         for ev in list {
             let ev_type = ev.get("type").and_then(Value::as_str);
-            if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
+            let is_reasoning_delta = ev_type.is_some_and(|t| {
+                appsdk_table_engine::find_rule(
+                    crate::g15_tables::REASONING_DELTA_EVENT_TYPES,
+                    |k| *k == t,
+                )
+                .ok()
+                .flatten()
+                .is_some()
+            });
+            if is_reasoning_delta {
                 if should_accumulate {
                     if let Some(d) = ev.get("delta").and_then(Value::as_str) {
                         reasoning_acc.push_str(d);

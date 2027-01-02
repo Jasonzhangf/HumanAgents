@@ -491,22 +491,30 @@ async fn run_relay_session(
                 match frame {
                     Message::Text(text) => {
                         let Ok(val) = serde_json::from_str::<Value>(&text) else { continue };
-                        match val.get("type").and_then(Value::as_str).unwrap_or("") {
-                            "relay-ready" => {
+                        let frame_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+                        let frame_kind = appsdk_table_engine::find_rule(
+                            crate::g15_tables::RELAY_FRAME_TYPE_TABLE,
+                            |r| r.frame_type == frame_type,
+                        )
+                        .ok()
+                        .flatten()
+                        .map(|r| r.kind);
+                        match frame_kind {
+                            Some(crate::g15_tables::RelayFrameKind::RelayReady) => {
                                 rt.zterm_relay_host_connected.store(true, Ordering::Relaxed);
                                 let dir = build_directory_update_envelope(&rt, host_id);
                                 if tx.send(Message::Text(dir.to_string().into())).await.is_err() {
                                     break;
                                 }
                             }
-                            "relay-peer-close" => {
+                            Some(crate::g15_tables::RelayFrameKind::RelayPeerClose) => {
                                 if let Some(peer) = val.get("peerId").and_then(Value::as_str) {
                                     sse_tasks.retain(|(p, _), h| {
                                         if p == peer { h.abort(); false } else { true }
                                     });
                                 }
                             }
-                            "relay-signal" => {
+                            Some(crate::g15_tables::RelayFrameKind::RelaySignal) => {
                                 if let (Some(peer), Some(msg)) = (
                                     val.get("peerId").and_then(Value::as_str),
                                     val.get("message"),
@@ -522,7 +530,7 @@ async fn run_relay_session(
                                     );
                                 }
                             }
-                            _ => {}
+                            None => {}
                         }
                     }
                     Message::Ping(payload) => {
@@ -559,8 +567,16 @@ fn handle_peer_signal(
     tx: &mpsc::Sender<Message>,
     sse_tasks: &mut HashMap<(String, String), JoinHandle<()>>,
 ) {
-    match msg.get("type").and_then(Value::as_str).unwrap_or("") {
-        "ha-ping" => {
+    let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+    let signal_kind = appsdk_table_engine::find_rule(
+        crate::g15_tables::RELAY_PEER_SIGNAL_TABLE,
+        |r| r.msg_type == msg_type,
+    )
+    .ok()
+    .flatten()
+    .map(|r| r.kind);
+    match signal_kind {
+        Some(crate::g15_tables::RelayPeerSignalKind::HaPing) => {
             let reply = json!({
                 "type": "relay-signal",
                 "peerId": peer_id,
@@ -574,7 +590,7 @@ fn handle_peer_signal(
                 log_warn("zterm-relay send ha-pong", err);
             }
         }
-        "ha-http-req" => {
+        Some(crate::g15_tables::RelayPeerSignalKind::HaHttpReq) => {
             let request_id = msg.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
             let method_str = msg.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
             let path = msg.get("path").and_then(Value::as_str).unwrap_or("/").to_string();
@@ -664,7 +680,7 @@ fn handle_peer_signal(
                 }
             });
         }
-        "ha-sse-sub" => {
+        Some(crate::g15_tables::RelayPeerSignalKind::HaSseSub) => {
             let stream_id = msg.get("streamId").and_then(Value::as_str).unwrap_or("main").to_string();
             let active = msg.get("active").and_then(Value::as_bool).unwrap_or(true);
             let key = (peer_id.to_string(), stream_id.clone());
@@ -683,7 +699,7 @@ fn handle_peer_signal(
             });
             sse_tasks.insert(key, handle);
         }
-        _ => {}
+        None => {}
     }
 }
 

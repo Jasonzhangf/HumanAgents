@@ -31,6 +31,8 @@ const HANDOFF_STAGE_STATUS: &[(&str, TaskStatus, TaskStage)] = &[
 ];
 
 const CLOSED_OUTCOME_STATUS: &[(&str, TaskStatus)] = &[
+    ("succeeded", TaskStatus::Succeeded),
+    ("completed", TaskStatus::Succeeded),
     ("stopped", TaskStatus::Stopped),
     ("cancelled", TaskStatus::Stopped),
     ("aborted", TaskStatus::Stopped),
@@ -67,133 +69,160 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
     }
 
     let d = &entry.data;
-    if entry.kind == "task.closed" {
-        task.stage = TaskStage::Closed;
-        let outcome = d.get("outcome").and_then(Value::as_str).unwrap_or("succeeded");
-        task.status = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
-        task.pending_ask = None;
-        task.pending_approval = None;
-        task.extra.remove("pausedFreeze");
-    } else if entry.kind == "task.waiting" {
-        mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::YieldWait);
-        task.stage = TaskStage::WaitingUser;
-        if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-            task.pending_ask = Some(pa);
+    let legacy_action = appsdk_table_engine::find_rule(
+        crate::g15_tables::LEGACY_JOURNAL_KIND_TABLE,
+        |r| r.kind == entry.kind.as_str(),
+    )
+    .ok()
+    .flatten()
+    .map(|r| r.action);
+    match legacy_action {
+        Some(crate::g15_tables::LegacyJournalKind::Closed) => {
+            task.stage = TaskStage::Closed;
+            let outcome = d.get("outcome").and_then(Value::as_str).unwrap_or("succeeded");
+            task.status = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
+            task.pending_ask = None;
+            task.pending_approval = None;
+            task.extra.remove("pausedFreeze");
         }
-    } else if entry.kind == "tool.result"
-        && d.get("name").and_then(Value::as_str) == Some("ask.user")
-        && d.get("ok").and_then(Value::as_bool) == Some(true)
-    {
-        let parsed = d.get("output").and_then(|v| match v {
-            Value::String(s) => serde_json::from_str::<Value>(s).ok(),
-            Value::Object(_) => Some(v.clone()),
-            _ => None,
-        });
-        if let Some(pa) = parsed
-            .and_then(|v| v.get("pendingAsk").cloned())
-            .and_then(|v| serde_json::from_value(v).ok())
-        {
-            task.pending_ask = Some(pa);
+        Some(crate::g15_tables::LegacyJournalKind::Waiting) => {
             mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::YieldWait);
             task.stage = TaskStage::WaitingUser;
+            if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                task.pending_ask = Some(pa);
+            }
         }
-    } else if entry.kind == "checkpoint" {
-        // Fold lifecycle metadata from compact `checkpoint` entries without regressing terminal tasks.
-        if let Some(s) = d.get("status").and_then(Value::as_str) {
-            if let Some((st, _)) = TASK_STATUS_WIRE.iter().find(|(_, w)| *w == s) {
-                let next_is_terminal = matches!(
-                    st,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                );
-                if next_is_terminal || !was_terminal {
+        Some(crate::g15_tables::LegacyJournalKind::ToolResult) => {
+            if d.get("name").and_then(Value::as_str) == Some("ask.user")
+                && d.get("ok").and_then(Value::as_bool) == Some(true)
+            {
+                let parsed = d.get("output").and_then(|v| match v {
+                    Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                    Value::Object(_) => Some(v.clone()),
+                    _ => None,
+                });
+                if let Some(pa) = parsed
+                    .and_then(|v| v.get("pendingAsk").cloned())
+                    .and_then(|v| serde_json::from_value(v).ok())
+                {
+                    task.pending_ask = Some(pa);
+                    mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::YieldWait);
+                    task.stage = TaskStage::WaitingUser;
+                }
+            }
+        }
+        Some(crate::g15_tables::LegacyJournalKind::Checkpoint) => {
+            // Fold lifecycle metadata from compact `checkpoint` entries without regressing terminal tasks.
+            if let Some(s) = d.get("status").and_then(Value::as_str) {
+                if let Some((st, _)) = TASK_STATUS_WIRE.iter().find(|(_, w)| *w == s) {
+                    let next_is_terminal = matches!(
+                        st,
+                        TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                    );
+                    if next_is_terminal || !was_terminal {
+                        task.status = *st;
+                    }
+                }
+            }
+            if let Some(outcome) = d.get("outcome").and_then(Value::as_str) {
+                if let Some((_, mapped)) =
+                    appsdk_table_engine::find_rule(CLOSED_OUTCOME_STATUS, |(k, _)| *k == outcome)
+                        .ok()
+                        .flatten()
+                {
+                    task.status = *mapped;
+                    task.stage = TaskStage::Closed;
+                }
+            }
+            if let Some(s) = d.get("stage").and_then(Value::as_str) {
+                if let Some((sg, _)) = TASK_STAGE_WIRE.iter().find(|(_, w)| *w == s) {
+                    if *sg == TaskStage::Closed || !was_terminal {
+                        task.stage = *sg;
+                    }
+                }
+            }
+            if let Some(arch) = d.get("archived").and_then(Value::as_bool) {
+                task.extra.insert("archived".to_string(), Value::Bool(arch));
+                if arch {
+                    task.stage = TaskStage::Closed;
+                }
+            }
+        }
+        Some(crate::g15_tables::LegacyJournalKind::Accepted) => {
+            mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::Complete);
+            task.stage = TaskStage::Closed;
+            task.pending_ask = None;
+            task.pending_approval = None;
+        }
+        Some(crate::g15_tables::LegacyJournalKind::Stopped) => {
+            task.pending_ask = None;
+            task.pending_approval = None;
+            let is_paused = d.get("paused").and_then(Value::as_bool) == Some(true)
+                || d.get("stage").and_then(Value::as_str) == Some("dispatching");
+            mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::Stop);
+            if is_paused {
+                task.stage = TaskStage::Dispatching;
+                task.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
+            } else {
+                task.stage = TaskStage::Closed;
+                task.extra.remove("pausedFreeze");
+            }
+        }
+        Some(crate::g15_tables::LegacyJournalKind::ClearPauseFlags) => {
+            task.pending_ask = None;
+            task.pending_approval = None;
+            task.extra.remove("pausedFreeze");
+        }
+        Some(crate::g15_tables::LegacyJournalKind::Steered) => {
+            if task.directive.trim().is_empty() && !task.current_owner.trim().is_empty() {
+                copy_str(d, "message", &mut task.directive);
+            }
+        }
+        Some(crate::g15_tables::LegacyJournalKind::Handoff) => {
+            copy_str(d, "toOwner", &mut task.current_owner);
+            if let Some(st) = d.get("stage").and_then(Value::as_str) {
+                if let Some((_, next_status, next_stage)) =
+                    HANDOFF_STAGE_STATUS.iter().find(|(k, _, _)| *k == st)
+                {
+                    task.status = *next_status;
+                    task.stage = *next_stage;
+                }
+            }
+        }
+        Some(crate::g15_tables::LegacyJournalKind::Snapshot) => {
+            if let Some(s) = d.get("status").and_then(Value::as_str) {
+                if let Some((st, _)) = TASK_STATUS_WIRE.iter().find(|(_, w)| *w == s) {
                     task.status = *st;
                 }
             }
-        }
-        if let Some(outcome) = d.get("outcome").and_then(Value::as_str) {
-            let mapped = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
-            if matches!(
-                outcome,
-                "succeeded" | "completed" | "stopped" | "cancelled" | "aborted" | "failed" | "error"
-            ) {
-                task.status = mapped;
-                task.stage = TaskStage::Closed;
-            }
-        }
-        if let Some(s) = d.get("stage").and_then(Value::as_str) {
-            if let Some((sg, _)) = TASK_STAGE_WIRE.iter().find(|(_, w)| *w == s) {
-                if *sg == TaskStage::Closed || !was_terminal {
+            if let Some(s) = d.get("stage").and_then(Value::as_str) {
+                if let Some((sg, _)) = TASK_STAGE_WIRE.iter().find(|(_, w)| *w == s) {
                     task.stage = *sg;
                 }
             }
-        }
-        if let Some(arch) = d.get("archived").and_then(Value::as_bool) {
-            task.extra.insert("archived".to_string(), Value::Bool(arch));
-            if arch {
-                task.stage = TaskStage::Closed;
+            if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                task.pending_ask = Some(pa);
+            }
+            if let Some(pap) = d.get("pendingApproval").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                task.pending_approval = Some(pap);
+            }
+            if let Some(le) = d.get("lastError").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                task.last_error = Some(le);
+            }
+            for (k, v) in d {
+                let is_reserved = appsdk_table_engine::find_rule(
+                    crate::g15_tables::SNAPSHOT_RESERVED_KEYS,
+                    |rk| *rk == k.as_str(),
+                )
+                .ok()
+                .flatten()
+                .is_some();
+                if !is_reserved {
+                    task.extra.insert(k.clone(), v.clone());
+                }
             }
         }
-    } else if entry.kind == "task.accepted" {
-        mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::Complete);
-        task.stage = TaskStage::Closed;
-        task.pending_ask = None;
-        task.pending_approval = None;
-    } else if entry.kind == "task.stopped" {
-        task.pending_ask = None;
-        task.pending_approval = None;
-        let is_paused = d.get("paused").and_then(Value::as_bool) == Some(true)
-            || d.get("stage").and_then(Value::as_str) == Some("dispatching");
-        mini_operators::replay_fold_task_event(&mut task.status, TaskEvent::Stop);
-        if is_paused {
-            task.stage = TaskStage::Dispatching;
-            task.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
-        } else {
-            task.stage = TaskStage::Closed;
-            task.extra.remove("pausedFreeze");
-        }
-    } else if matches!(entry.kind.as_str(), "task.queued" | "task.reopened" | "task.started") {
-        task.pending_ask = None;
-        task.pending_approval = None;
-        task.extra.remove("pausedFreeze");
-    } else if entry.kind == "task.steered" || entry.kind == "task.steer" {
-        if task.directive.trim().is_empty() && !task.current_owner.trim().is_empty() {
-            copy_str(d, "message", &mut task.directive);
-        }
-    } else if entry.kind == "task.handoff" {
-        copy_str(d, "toOwner", &mut task.current_owner);
-        if let Some(st) = d.get("stage").and_then(Value::as_str) {
-            if let Some((_, next_status, next_stage)) =
-                HANDOFF_STAGE_STATUS.iter().find(|(k, _, _)| *k == st)
-            {
-                task.status = *next_status;
-                task.stage = *next_stage;
-            }
-        }
-    } else if entry.kind == "task.snapshot" {
-        if let Some(s) = d.get("status").and_then(Value::as_str) {
-            if let Some((st, _)) = TASK_STATUS_WIRE.iter().find(|(_, w)| *w == s) {
-                task.status = *st;
-            }
-        }
-        if let Some(s) = d.get("stage").and_then(Value::as_str) {
-            if let Some((sg, _)) = TASK_STAGE_WIRE.iter().find(|(_, w)| *w == s) {
-                task.stage = *sg;
-            }
-        }
-        if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-            task.pending_ask = Some(pa);
-        }
-        if let Some(pap) = d.get("pendingApproval").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-            task.pending_approval = Some(pap);
-        }
-        if let Some(le) = d.get("lastError").and_then(|v| serde_json::from_value(v.clone()).ok()) {
-            task.last_error = Some(le);
-        }
-        for (k, v) in d {
-            if !matches!(k.as_str(), "title" | "directive" | "projectId" | "parentTaskId" | "currentOwner" | "creatorId" | "holder" | "ownerEpoch" | "turnCount" | "bugIds" | "status" | "stage" | "pendingAsk" | "pendingApproval" | "lastError") {
-                task.extra.insert(k.clone(), v.clone());
-            }
-        }
+        None => {}
     }
 
     copy_str(d, "title", &mut task.title);
@@ -220,7 +249,13 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             }
         }
     }
-    if entry.kind == "turn.started" || entry.kind == "model.text" {
+    if appsdk_table_engine::find_rule(crate::g15_tables::TURN_COUNT_FLOOR_EVENTS, |ev| {
+        *ev == entry.kind.as_str()
+    })
+    .ok()
+    .flatten()
+    .is_some()
+    {
         task.turn_count = task.turn_count.max(1);
     }
 
@@ -275,30 +310,44 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             }
         }
     }
-    if entry.kind == "task.archived" {
-        task.extra.insert("archived".to_string(), Value::Bool(true));
-        task.stage = TaskStage::Closed;
-    } else if entry.kind == "task.unarchived" {
-        task.extra.insert("archived".to_string(), Value::Bool(false));
-    } else if entry.kind == "task.blocked" {
-        let msg = d.get("reason").or_else(|| d.get("message")).and_then(Value::as_str).unwrap_or("blocked").to_string();
-        let recovery_class = match d.get("recoveryClass").and_then(Value::as_str).unwrap_or("recoverable_infra") {
-            "terminal_logic" => mini_config::ErrorRecoveryClass::TerminalLogic,
-            "requires_user_decision" => mini_config::ErrorRecoveryClass::RequiresUserDecision,
-            "recoverable_with_provider_switch" => mini_config::ErrorRecoveryClass::RecoverableWithProviderSwitch,
-            _ => mini_config::ErrorRecoveryClass::RecoverableInfra,
-        };
-        let retryable = d.get("retryable").and_then(Value::as_bool).unwrap_or(!matches!(
-            recovery_class,
-            mini_config::ErrorRecoveryClass::TerminalLogic | mini_config::ErrorRecoveryClass::RequiresUserDecision
-        ));
-        task.last_error = Some(mini_config::TaskErrorInfo {
-            code: d.get("code").and_then(Value::as_str).unwrap_or("task_blocked").to_string(),
-            message: msg,
-            retryable,
-            recovery_class: Some(recovery_class),
-            extra: BTreeMap::new(),
-        });
+    let post_fold = appsdk_table_engine::find_rule(
+        crate::g15_tables::POST_FOLD_JOURNAL_KIND_TABLE,
+        |r| r.kind == entry.kind.as_str(),
+    )
+    .ok()
+    .flatten()
+    .map(|r| r.action);
+    match post_fold {
+        Some(crate::g15_tables::PostFoldJournalKind::Archived) => {
+            task.extra.insert("archived".to_string(), Value::Bool(true));
+            task.stage = TaskStage::Closed;
+        }
+        Some(crate::g15_tables::PostFoldJournalKind::Unarchived) => {
+            task.extra.insert("archived".to_string(), Value::Bool(false));
+        }
+        Some(crate::g15_tables::PostFoldJournalKind::Blocked) => {
+            let msg = d.get("reason").or_else(|| d.get("message")).and_then(Value::as_str).unwrap_or("blocked").to_string();
+            let rc_wire = d.get("recoveryClass").and_then(Value::as_str).unwrap_or("recoverable_infra");
+            let rc_rule = appsdk_table_engine::find_rule(
+                crate::g15_tables::ERROR_RECOVERY_CLASS_TABLE,
+                |r| r.wire == rc_wire,
+            )
+            .ok()
+            .flatten();
+            let recovery_class = rc_rule
+                .map(|r| r.class)
+                .unwrap_or(mini_config::ErrorRecoveryClass::RecoverableInfra);
+            let default_retryable = rc_rule.map(|r| r.default_retryable).unwrap_or(true);
+            let retryable = d.get("retryable").and_then(Value::as_bool).unwrap_or(default_retryable);
+            task.last_error = Some(mini_config::TaskErrorInfo {
+                code: d.get("code").and_then(Value::as_str).unwrap_or("task_blocked").to_string(),
+                message: msg,
+                retryable,
+                recovery_class: Some(recovery_class),
+                extra: BTreeMap::new(),
+            });
+        }
+        None => {}
     }
 }
 

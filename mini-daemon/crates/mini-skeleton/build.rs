@@ -1,38 +1,7 @@
 fn main() {
     let cfg = mini_config::gate_scanner::GateConfig::standard("mini-skeleton")
         .with_g15_ratchet(&[
-            ("board_ticket.rs::parse_ticket_event", 1),
-            ("cli.rs::parse", 1),
-            ("cli.rs::run_cli", 1),
-            ("cli.rs::run_daemon_subcommand", 1),
-            ("cluster.rs::post_cluster_op", 1),
             ("context_assembly.rs::format_journal_delta_lines", 1),
-            ("context_checkpoint_kv.rs::resolve_effective_task_directive", 1),
-            ("dag_executor.rs::execute_reasoning_turn", 1),
-            ("pause_state.rs::has_unread_inbound_input", 1),
-            ("pause_state.rs::is_internal_subrole_agent", 1),
-            ("plugin_host/upgrade.rs::enforce_gate1_tech_master", 1),
-            ("plugin_host/wasm_host.rs::verify_module", 1),
-            ("projection.rs::fold_legacy_journal_entry", 7),
-            ("projection_ui.rs::canonical_subagent_role_wire", 1),
-            ("tool_hooks_runtime.rs::apply_task_op", 4),
-            ("tool_routing.rs::build_nn_code_args", 1),
-            ("tool_schemas.rs::build_tool_defs_for_role", 1),
-            ("tool_schemas.rs::tool_parameters_schema", 1),
-            ("tools.rs::build_worktree_cleanup_advisory", 1),
-            ("tools.rs::exec_checkpoint_op", 1),
-            ("tools.rs::execute_tool_v2", 2),
-            ("tools.rs::parse_task_status_hint", 1),
-            ("tools_exec_fs.rs::exec_fs_op", 1),
-            ("tools_exec_fs.rs::simple_text_search", 1),
-            ("turn_loop.rs::run_multi_turn_agent_with_permits", 1),
-            ("turn_settlement.rs::settle_dispatched_turn_ok", 1),
-            ("turn_telemetry.rs::merge_reasoning_events", 1),
-            ("turn_telemetry.rs::resolve_backend_route_from_config", 1),
-            ("turn_telemetry.rs::resolve_http_provider_chain_from_config", 1),
-            ("util.rs::guess_mime", 1),
-            ("zterm_relay.rs::handle_peer_signal", 1),
-            ("zterm_relay.rs::run_relay_session", 1),
         ]);
     mini_config::gate_scanner::enforce_crate_gate(&cfg);
 }

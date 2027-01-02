@@ -186,25 +186,32 @@ pub async fn execute_tool_v2(
     args: &Value,
     ctx: &ToolExecContext,
 ) -> ToolDispatchResult {
-    match tool_name {
-        "read_file" => exec_read_file(args, &ctx.workspace_root),
-        "read_image" => exec_read_image(args, &ctx.workspace_root),
-        "write_file" => exec_write_file(args, &ctx.workspace_root),
-        "edit_file" => exec_edit_file(args, &ctx.workspace_root),
-        "fs.op" => exec_fs_op(args, &ctx.workspace_root),
-        "exec_command" => exec_managed_command(args, ctx).await,
-        "exec.op" => crate::tool_routing::exec_managed_or_zterm_op(args, ctx).await,
-        "schedule.op" => crate::tool_routing::exec_schedule_op(args, ctx).await,
-        "tool.call" => exec_plugin_bridge(&ctx.plugins, args).await,
-        "ask.user" => exec_ask_user(args, ctx),
-        "user.reply" => exec_user_output(args, ctx, false),
-        "user.present" => exec_user_output(args, ctx, true),
-        "turn.end" => ToolDispatchResult::ok_end(json!({
+    use crate::g15_tables::ToolPrimitiveKind as T;
+    let kind = appsdk_table_engine::find_rule(crate::g15_tables::TOOL_PRIMITIVE_TABLE, |r| {
+        r.name == tool_name
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind);
+    match kind {
+        Some(T::ReadFile) => exec_read_file(args, &ctx.workspace_root),
+        Some(T::ReadImage) => exec_read_image(args, &ctx.workspace_root),
+        Some(T::WriteFile) => exec_write_file(args, &ctx.workspace_root),
+        Some(T::EditFile) => exec_edit_file(args, &ctx.workspace_root),
+        Some(T::FsOp) => exec_fs_op(args, &ctx.workspace_root),
+        Some(T::ExecCommand) => exec_managed_command(args, ctx).await,
+        Some(T::ExecOp) => crate::tool_routing::exec_managed_or_zterm_op(args, ctx).await,
+        Some(T::ScheduleOp) => crate::tool_routing::exec_schedule_op(args, ctx).await,
+        Some(T::ToolCall) => exec_plugin_bridge(&ctx.plugins, args).await,
+        Some(T::AskUser) => exec_ask_user(args, ctx),
+        Some(T::UserReply) => exec_user_output(args, ctx, false),
+        Some(T::UserPresent) => exec_user_output(args, ctx, true),
+        Some(T::TurnEnd) => ToolDispatchResult::ok_end(json!({
             "ended": true,
             "summary": args.get("summary").and_then(Value::as_str).unwrap_or(""),
             "status": first_non_empty_str(args, &["status"]).unwrap_or("completed"),
         })),
-        "swarm.spawn" => {
+        Some(T::SwarmSpawn) => {
             let title = first_non_empty_str(args, &["title"]).unwrap_or("Child Task").to_string();
             let directive = first_non_empty_str(args, &["directive", "prompt"]).unwrap_or("").to_string();
             if directive.trim().is_empty() {
@@ -247,7 +254,7 @@ pub async fn execute_tool_v2(
                 workspace_mode,
             }))
         }
-        "swarm.send" => {
+        Some(T::SwarmSend) => {
             let Some(target) = first_non_empty_str(args, &["taskId", "target"]) else {
                 return ToolDispatchResult::err(json!({ "error": "missing `taskId`" }));
             };
@@ -255,22 +262,33 @@ pub async fn execute_tool_v2(
             let steer = args.get("steer").and_then(Value::as_bool).unwrap_or(true);
             wrap_hook_res(ctx.hooks.send_task_message(target, msg, steer, Some(&ctx.agent_key)))
         }
-        "swarm.stop" => {
+        Some(T::SwarmStop) => {
             let Some(target) = first_non_empty_str(args, &["taskId", "target"]) else {
                 return ToolDispatchResult::err(json!({ "error": "missing `taskId`" }));
             };
             let reason = first_non_empty_str(args, &["reason"]).unwrap_or("stopped by parent");
             wrap_hook_res(ctx.hooks.stop_task(target, reason))
         }
-        "swarm.op" => {
+        Some(T::SwarmOp) => {
             let op = args.get("op").and_then(Value::as_str).unwrap_or("list");
-            match op {
-                "list" | "status" | "children" => ToolDispatchResult::ok(ctx.hooks.query_children(&ctx.task_id)),
-                "wait" => ToolDispatchResult::ok(json!({ "children": ctx.hooks.query_children(&ctx.task_id), "waited": true })),
-                _ => ToolDispatchResult::err(json!({ "error": format!("unsupported swarm.op `{op}`") })),
+            let swarm_op = appsdk_table_engine::find_rule(crate::g15_tables::SWARM_OP_TABLE, |r| {
+                r.op == op
+            })
+            .ok()
+            .flatten()
+            .map(|r| r.kind);
+            match swarm_op {
+                Some(crate::g15_tables::SwarmOpKind::QueryChildren) => {
+                    ToolDispatchResult::ok(ctx.hooks.query_children(&ctx.task_id))
+                }
+                Some(crate::g15_tables::SwarmOpKind::Wait) => ToolDispatchResult::ok(json!({
+                    "children": ctx.hooks.query_children(&ctx.task_id),
+                    "waited": true
+                })),
+                None => ToolDispatchResult::err(json!({ "error": format!("unsupported swarm.op `{op}`") })),
             }
         }
-        "task.op" => {
+        Some(T::TaskOp) => {
             let target = args
                 .get("taskId")
                 .and_then(Value::as_str)
@@ -280,8 +298,8 @@ pub async fn execute_tool_v2(
             let op = args.get("op").and_then(Value::as_str).unwrap_or("status");
             wrap_hook_res(ctx.hooks.task_op(target, op, args))
         }
-        "checkpoint.op" => exec_checkpoint_op(args, ctx),
-        "ledger.op" => {
+        Some(T::CheckpointOp) => exec_checkpoint_op(args, ctx),
+        Some(T::LedgerOp) => {
             let op = args.get("op").and_then(Value::as_str).unwrap_or("bug.list");
             let mut enriched = args.clone();
             if let Some(obj) = enriched.as_object_mut() {
@@ -315,8 +333,8 @@ pub async fn execute_tool_v2(
             }
             wrap_hook_res(ctx.hooks.ledger_op(op, &enriched))
         }
-        "code.op" => crate::tool_routing::exec_code_op(args, &ctx.workspace_root).await,
-        other => ToolDispatchResult::err(json!({ "error": format!("unknown tool primitive `{other}`") })),
+        Some(T::CodeOp) => crate::tool_routing::exec_code_op(args, &ctx.workspace_root).await,
+        None => ToolDispatchResult::err(json!({ "error": format!("unknown tool primitive `{tool_name}`") })),
     }
 }
 
@@ -397,9 +415,17 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&ctx.task_id);
-    match op {
-        "list" | "load" => ToolDispatchResult::ok(ctx.hooks.list_checkpoints(target)),
-        "save" => {
+    let ckpt_op = appsdk_table_engine::find_rule(crate::g15_tables::CHECKPOINT_OP_TABLE, |r| {
+        r.op == op
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind);
+    match ckpt_op {
+        Some(crate::g15_tables::CheckpointOpKind::List) => {
+            ToolDispatchResult::ok(ctx.hooks.list_checkpoints(target))
+        }
+        Some(crate::g15_tables::CheckpointOpKind::Save) => {
             let summary = args.get("summary").and_then(Value::as_str).unwrap_or("manual checkpoint").to_string();
             let detail = args.get("detail").and_then(Value::as_str).unwrap_or("").to_string();
             let fold_context = args.get("foldContext").and_then(Value::as_bool).unwrap_or(true);
@@ -450,7 +476,7 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
                 Err(e) => ToolDispatchResult::err(json!({ "error": e })),
             }
         }
-        _ => ToolDispatchResult::err(json!({ "error": format!("unsupported checkpoint.op `{op}`") })),
+        None => ToolDispatchResult::err(json!({ "error": format!("unsupported checkpoint.op `{op}`") })),
     }
 }
 
@@ -563,7 +589,14 @@ pub(crate) fn build_worktree_cleanup_advisory(
     task: &mini_config::TaskSnapshot,
     sub_op: &str,
 ) -> Option<Value> {
-    if !matches!(sub_op, "close" | "stop" | "archive") {
+    let matches_cleanup_op = appsdk_table_engine::find_rule(
+        crate::g15_tables::WORKTREE_CLEANUP_OPS,
+        |op| *op == sub_op,
+    )
+    .ok()
+    .flatten()
+    .is_some();
+    if !matches_cleanup_op {
         return None;
     }
     let is_worktree = task
@@ -595,16 +628,10 @@ pub(crate) fn build_worktree_cleanup_advisory(
 /// Helper mapping legacy task status strings safely.
 /// Never returns `TaskStatus::Running` — only `queue_pump` may transition tasks to `Running`.
 pub fn parse_task_status_hint(op: &str) -> Option<TaskStatus> {
-    match op {
-        "enqueue" | "reopen" | "resume" | "dispatch" | "start" => Some(TaskStatus::Queued),
-        "wait" | "yield" => Some(TaskStatus::Waiting),
-        "block" => Some(TaskStatus::Blocked),
-        "review" => Some(TaskStatus::ReadyForReview),
-        "complete" | "succeed" | "close" => Some(TaskStatus::Succeeded),
-        "stop" => Some(TaskStatus::Stopped),
-        "fail" => Some(TaskStatus::Failed),
-        _ => None,
-    }
+    appsdk_table_engine::find_rule(crate::g15_tables::TASK_STATUS_HINT_TABLE, |r| r.op == op)
+        .ok()
+        .flatten()
+        .map(|r| r.status)
 }
 
 #[cfg(test)]
