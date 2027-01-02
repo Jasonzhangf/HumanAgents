@@ -783,10 +783,10 @@ pub async fn run_sidecar_server<S: SidecarService>(
         }
         SidecarTransportConfig::Uds(sock_path) => {
             if let Some(parent) = sock_path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
+                std::fs::create_dir_all(parent)?;
             }
             if sock_path.exists() {
-                tokio::fs::remove_file(&sock_path).await?;
+                std::fs::remove_file(&sock_path)?;
             }
             let listener = UnixListener::bind(&sock_path)?;
             loop {
@@ -808,7 +808,7 @@ pub async fn run_sidecar_server<S: SidecarService>(
                 }
             }
             if sock_path.exists() {
-                tokio::fs::remove_file(&sock_path).await?;
+                std::fs::remove_file(&sock_path)?;
             }
             Ok(())
         }

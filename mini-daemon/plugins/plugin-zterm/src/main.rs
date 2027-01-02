@@ -67,6 +67,8 @@ async fn handle_method(
                 "ok": true,
                 "plugin": "zterm",
                 "pluginVersion": version,
+                "mode": if hermetic { ctx.rehearsal_mode.as_deref().unwrap_or("hermetic") } else { "live" },
+                "hermeticMode": hermetic,
                 "binaryAvailable": bin.is_some(),
                 "binaryPath": bin.as_ref().map(|p| p.display().to_string()),
                 "rehearsalMode": ctx.rehearsal_mode,
@@ -389,6 +391,26 @@ print(json.dumps({"ok": True, "argv": sys.argv[1:]}))
         );
 
         assert!(handle_method("zterm.exec", json!({ "command": "rm -rf /" }), &ctx, "0.2.0").await.is_err());
+
+        // Live calls must fail honestly when zterm binary is unavailable (no mock leakage).
+        let orig_path = std::env::var_os("PATH");
+        let orig_home = std::env::var_os("HOME");
+        std::env::set_var("HA_ZTERM_BIN", tmp.join("missing-zterm"));
+        std::env::set_var("PATH", &tmp);
+        std::env::set_var("HOME", &tmp);
+        let status = handle_method("zterm.status", json!({}), &ctx, "0.2.0").await.expect("status");
+        assert_eq!(status["mode"], "live");
+        assert_eq!(status["binaryAvailable"], false);
+        assert!(handle_method("zterm.devices", json!({}), &ctx, "0.2.0").await.is_err());
+        assert!(handle_method("zterm.exec", json!({ "command": "echo hi" }), &ctx, "0.2.0").await.is_err());
+        match orig_path {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        match orig_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
 
         std::env::remove_var("HA_ZTERM_BIN");
         std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
