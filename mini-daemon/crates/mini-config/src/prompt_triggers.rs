@@ -109,6 +109,20 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         when: "Verifying a multi-file delivery",
         action: "Stay read-only, check Architecture / Charter & Gates / Completeness / Evidence in 1 pass, and end with `[done] PASS` or `REWORK_REQUIRED`.",
     },
+    PromptOntologyTriggerRow {
+        trigger_id: "memory_l1_read_on_demand",
+        ontology_object: "Memory",
+        applies_to_roles: &["ceo", "explicit", "tech_master", "memory"],
+        when: "Starting work on a settled preference, architecture decision, or recurring pitfall",
+        action: "Read the L1 tagged summary index (`index.md`) first, and expand L2 detail only on demand via `read_file` or `ledger.op(op=\"memory.read\", id=\"...\")`.",
+    },
+    PromptOntologyTriggerRow {
+        trigger_id: "memory_persist_durable",
+        ontology_object: "Memory",
+        applies_to_roles: &["ceo", "explicit", "tech_master"],
+        when: "Learning a durable user preference, correction, or verified cross-turn decision",
+        action: "Persist immediately via `ledger.op(op=\"memory.upsert\", ...)` with concise L1 summary, `#tags`, and L2 detail because non-interactive tasks/chats expire after 7 days.",
+    },
 ];
 
 // @table:config object=SkillOntologyTrigger module=prompt_triggers

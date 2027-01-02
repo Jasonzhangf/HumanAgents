@@ -644,5 +644,20 @@ mod tests {
                 );
             }
         }
+        for mem_role in ["ceo", "explicit", "memory"] {
+            let compiled = compile_role_prompt(mem_role).expect("compile memory-aware role");
+            assert!(
+                compiled.contains("[Memory]"),
+                "role `{mem_role}` missing [Memory] Ontology trigger"
+            );
+            assert!(
+                compiled.contains("memory.upsert"),
+                "role `{mem_role}` missing memory.upsert guidance"
+            );
+            assert!(
+                compiled.contains("L1") && compiled.contains("L2"),
+                "role `{mem_role}` missing L1-L2 tiered memory guidance"
+            );
+        }
     }
 }
