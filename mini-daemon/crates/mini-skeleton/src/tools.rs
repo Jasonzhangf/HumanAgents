@@ -565,7 +565,7 @@ async fn exec_managed_command(args: &Value, ctx: &ToolExecContext) -> ToolDispat
     {
         Ok(c) => c,
         Err(e) => {
-            job.status = "failed".to_string();
+            mini_operators::apply_exec_job_status(&mut job.status, mini_operators::ExecJobOutcome::Failed);
             job.finished_at = Some(now_rfc3339());
             persist_job(&ctx.data_root, &ctx.exec_jobs, &job);
             return ToolDispatchResult::err(json!({ "jobId": job_id, "error": e.to_string() }));
@@ -576,7 +576,14 @@ async fn exec_managed_command(args: &Value, ctx: &ToolExecContext) -> ToolDispat
 
     match timeout(Duration::from_millis(timeout_ms), child.wait_with_output()).await {
         Ok(Ok(out)) => {
-            job.status = if out.status.success() { "completed" } else { "failed" }.to_string();
+            mini_operators::apply_exec_job_status(
+                &mut job.status,
+                if out.status.success() {
+                    mini_operators::ExecJobOutcome::Completed
+                } else {
+                    mini_operators::ExecJobOutcome::Failed
+                },
+            );
             job.exit_code = out.status.code();
             job.finished_at = Some(now_rfc3339());
             persist_job(&ctx.data_root, &ctx.exec_jobs, &job);
@@ -593,13 +600,13 @@ async fn exec_managed_command(args: &Value, ctx: &ToolExecContext) -> ToolDispat
             }
         }
         Ok(Err(e)) => {
-            job.status = "failed".to_string();
+            mini_operators::apply_exec_job_status(&mut job.status, mini_operators::ExecJobOutcome::Failed);
             job.finished_at = Some(now_rfc3339());
             persist_job(&ctx.data_root, &ctx.exec_jobs, &job);
             ToolDispatchResult::err(json!({ "jobId": job_id, "error": e.to_string() }))
         }
         Err(_) => {
-            job.status = "timed_out".to_string();
+            mini_operators::apply_exec_job_status(&mut job.status, mini_operators::ExecJobOutcome::TimedOut);
             job.finished_at = Some(now_rfc3339());
             persist_job(&ctx.data_root, &ctx.exec_jobs, &job);
             ToolDispatchResult::err(json!({ "jobId": job_id, "error": "EXEC_TIMEOUT", "timeoutMs": timeout_ms }))

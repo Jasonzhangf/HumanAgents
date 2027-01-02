@@ -19,8 +19,8 @@ pub use wasm_host::{
 
 use crate::util::{atomic_write_bytes, log_warn, now_ms, read_ptr, atomic_write_ptr};
 use mini_config::{
-    CordisScopeKind, PluginEntryState, PluginKind, PluginLifecycleStatus, PluginManifest,
-    PluginRegistryState, PluginRiskTier, PluginTransport,
+    CordisScopeKind, PluginEntryState, PluginEvent, PluginKind, PluginLifecycleStatus,
+    PluginManifest, PluginRegistryState, PluginRiskTier, PluginTransport,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -255,7 +255,7 @@ impl PluginHost {
             if !entry.staged_versions.contains(&version) {
                 entry.staged_versions.push(version.clone());
             }
-            entry.status = PluginLifecycleStatus::Observing;
+            mini_operators::apply_plugin_event(&mut entry.status, PluginEvent::SwapToObserving);
             entry.observation_started_ms = Some(now_ms());
             entry.draining_version = old_to_drain.as_ref().map(|o| o.version.clone());
             entry.updated_at_ms = now_ms();
@@ -385,7 +385,7 @@ impl PluginHost {
                 if let Some(ref target) = lkg_ver.clone().or_else(|| swapped_sidecar.clone()) {
                     entry.active_version = Some(target.clone());
                 }
-                entry.status = PluginLifecycleStatus::RolledBack;
+                mini_operators::apply_plugin_event(&mut entry.status, PluginEvent::Rollback);
                 entry.updated_at_ms = now_ms();
             }
             state.updated_at_ms = now_ms();
@@ -563,7 +563,7 @@ impl PluginHost {
         if !entry.staged_versions.contains(&version.to_string()) {
             entry.staged_versions.push(version.to_string());
         }
-        entry.status = PluginLifecycleStatus::Staged;
+        mini_operators::apply_plugin_event(&mut entry.status, PluginEvent::Stage);
         entry.updated_at_ms = now_ms();
         state.updated_at_ms = now_ms();
         drop(state);

@@ -16,7 +16,7 @@ use crate::pause_control::{
 use crate::projection::is_task_archived;
 use crate::runtime::{BootRecoveryReport, MiniRuntime};
 use crate::util::{log_warn, now_rfc3339};
-use mini_config::{ManagedExecJob, TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::{ManagedExecJob, TaskEvent, TaskSnapshot, TaskStage, TaskStatus};
 use mini_store::{JsonlStore, RuntimeSnapshot};
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -139,7 +139,7 @@ pub(crate) fn recover_task_map(
         // is eligible to resume automatically on boot.
         if is_paused_stop {
             if !task.directive.trim().is_empty() && !task.quarantined {
-                task.status = TaskStatus::Queued;
+                mini_operators::apply_task_event(&mut task.status, TaskEvent::Resume);
                 task.stage = TaskStage::Dispatching;
                 task.extra.remove("pausedFreeze");
                 task.owner_epoch = task.owner_epoch.saturating_add(1);
@@ -207,7 +207,7 @@ pub(crate) fn recover_task_map(
         // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
         if outcome.quarantine_poison_pill && !is_blocked_resumable {
             task.quarantined = true;
-            task.status = TaskStatus::Blocked;
+            mini_operators::apply_task_event(&mut task.status, TaskEvent::EscalateBlock);
             task.stage = TaskStage::BlockedEscalated;
             task.owner_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
             report.quarantined_tasks.push(task.task_id.clone());
@@ -222,7 +222,7 @@ pub(crate) fn recover_task_map(
                 task.last_error = None;
                 task.extra.remove("autoRecoveryWaves");
             }
-            task.status = TaskStatus::Queued;
+            mini_operators::apply_task_event(&mut task.status, TaskEvent::Resume);
             task.stage = TaskStage::Dispatching;
             task.owner_epoch = outcome.next_epoch;
             report.requeued_tasks += 1;
@@ -316,7 +316,7 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
 
     let stamp = now_rfc3339();
     for mut blocked in blocked_to_resume {
-        blocked.status = TaskStatus::Queued;
+        mini_operators::apply_task_event(&mut blocked.status, TaskEvent::Resume);
         blocked.stage = TaskStage::Dispatching;
         blocked.retry_count = 0;
         blocked.last_error = None;
@@ -336,7 +336,7 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
         rt.publish_task_updated_inline(&blocked);
     }
     for (mut parent, review_only) in to_wake {
-        parent.status = TaskStatus::Queued;
+        mini_operators::apply_task_event(&mut parent.status, TaskEvent::Resume);
         parent.stage = TaskStage::Dispatching;
         parent.updated_at = stamp.clone();
         rt.store.update_task_in_memory(parent.clone());

@@ -9,7 +9,7 @@ use crate::scheduler::{SlotPermits, TaskSignal};
 use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use crate::watchdog_policy::{evaluate_swarm_stall_cause, SwarmStallInput};
-use mini_config::{ErrorRecoveryClass, TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::{ErrorRecoveryClass, TaskEvent, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -443,7 +443,7 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
                 BTreeMap::from([("message".to_string(), json!(note))]),
             );
         }
-        task.status = TaskStatus::Queued;
+        mini_operators::apply_task_event(&mut task.status, TaskEvent::Enqueue);
         task.stage = TaskStage::Dispatching;
         task.updated_at = stamp.clone();
         rt.store.update_task_in_memory(task.clone());
@@ -573,7 +573,7 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                     task.project_id.clone(),
                     agent_key.clone(),
                 );
-                task.status = TaskStatus::Running;
+                mini_operators::apply_task_event(&mut task.status, TaskEvent::Dispatch);
                 task.stage = TaskStage::Executing;
                 task.current_owner = agent_key.clone();
                 task.owner_epoch = task.owner_epoch.saturating_add(1);

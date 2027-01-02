@@ -1457,9 +1457,36 @@
         "version": 1
       },
       "version": 54
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "继续执行：清零 57 处 WILD_STATE_WRITE 并统一 bug.update 到 mini-operators 唯一纯状态机写入口",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-gov-mini-daemon-phase2b-20270102",
+        "requirement_id": "humanagent-gov-mini-daemon-phase2b",
+        "text": "Converge all 57 WILD_STATE_WRITE sites across mini-skeleton into zero-branch mini-operators FSM single-write entrypoints and unify memory_ops.rs bug.update with HTTP /api/op on BUG_TRANSITIONS.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-mini-daemon-phase2b\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/memory_ops.rs\",\"mini-daemon/crates/mini-skeleton/src/task_lifecycle.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "继续执行：清零 57 处 WILD_STATE_WRITE 并统一 bug.update 到 mini-operators 唯一纯状态机写入口",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "requirement_id": "humanagent-gov-mini-daemon-phase2b",
+        "status": "active",
+        "text": "Converge all 57 WILD_STATE_WRITE sites across mini-skeleton into zero-branch mini-operators FSM single-write entrypoints and unify memory_ops.rs bug.update with HTTP /api/op on BUG_TRANSITIONS.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-mini-daemon-phase2b\",\"files\":[\"mini-daemon/crates/mini-skeleton/src/memory_ops.rs\",\"mini-daemon/crates/mini-skeleton/src/task_lifecycle.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests --quiet\"}",
+        "version": 1
+      },
+      "version": 55
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 54
+  "version": 55
 }

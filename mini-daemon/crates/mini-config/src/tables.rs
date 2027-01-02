@@ -115,6 +115,7 @@ pub const TASK_ENABLED_OPS: &[EnabledOpRow<TaskStatus, TaskEvent>] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginEvent {
+    Stage,
     StartRehearsal,
     RehearsalPassed,
     BeginDrain,
@@ -147,6 +148,7 @@ pub const PLUGIN_TRANSITIONS: &[TransitionRow<PluginLifecycleStatus, PluginEvent
     TransitionRow { from: PluginLifecycleStatus::Observing, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
     TransitionRow { from: PluginLifecycleStatus::Draining, on: PluginEvent::Rollback, to: PluginLifecycleStatus::RolledBack, action: PluginAction::RestoreLkg },
     TransitionRow { from: PluginLifecycleStatus::Lkg, on: PluginEvent::BeginDrain, to: PluginLifecycleStatus::Draining, action: PluginAction::DrainOldSlot },
+    TransitionRow { from: PluginLifecycleStatus::Lkg, on: PluginEvent::Stage, to: PluginLifecycleStatus::Staged, action: PluginAction::RecordReceipt },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

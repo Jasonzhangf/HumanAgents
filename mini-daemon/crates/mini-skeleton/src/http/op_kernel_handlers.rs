@@ -648,7 +648,7 @@ pub(crate) fn handle_design_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         }
         if let Some(mut d) = rt.store.snapshot().designs.get(id).cloned() {
-            d.status = DesignSessionStatus::Stopped;
+            mini_operators::apply_design_event(&mut d.status, mini_operators::DesignEvent::Stop);
             d.extra.insert("deleted".to_string(), json!(true));
             d.updated_at = ts.to_string();
             rt.store
@@ -678,9 +678,11 @@ pub(crate) fn handle_design_op(
             extra: BTreeMap::new(),
         });
     match op_key {
-        "design.stop" => design.status = DesignSessionStatus::Stopped,
-        "design.finalize" => design.status = DesignSessionStatus::Approved,
-        "design.continue" => design.status = DesignSessionStatus::Running,
+        "design.stop" | "design.finalize" | "design.continue" => {
+            if let Some(ev) = mini_operators::resolve_design_event(op_key) {
+                mini_operators::apply_design_event(&mut design.status, ev);
+            }
+        }
         "design.interject" => {
             let msg = body.get("message").or_else(|| body.get("text")).and_then(Value::as_str).unwrap_or("");
             let list = design.extra.entry("interjections".to_string()).or_insert_with(|| json!([]));
@@ -763,7 +765,10 @@ pub(crate) fn handle_misc_kernel_op(
                 mem.title = t.to_string();
             }
             if op_key == "memory_conflict.resolve" {
-                mem.status = MemoryEntryStatus::Approved;
+                mini_operators::apply_memory_event(
+                    &mut mem.status,
+                    mini_operators::MemoryEvent::Approve,
+                );
                 if let Some(res) = body.get("resolution") {
                     mem.extra.insert("conflictResolution".to_string(), res.clone());
                 }

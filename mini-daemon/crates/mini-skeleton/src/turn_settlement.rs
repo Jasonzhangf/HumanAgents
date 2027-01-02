@@ -11,8 +11,8 @@ use crate::runtime::MiniRuntime;
 use crate::turn_loop::MultiTurnOutcome;
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use mini_config::{
-    ErrorRecoveryClass, EventScope, RetryDecisionAction, TaskErrorInfo, TaskSnapshot, TaskStage,
-    TaskStatus,
+    ErrorRecoveryClass, EventScope, RetryDecisionAction, TaskErrorInfo, TaskEvent, TaskSnapshot,
+    TaskStage, TaskStatus,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -168,7 +168,7 @@ pub async fn settle_dispatched_turn_ok(
 
     // 3. Explicit user stop (not restart freeze).
     if outcome.stopped {
-        latest.status = TaskStatus::Stopped;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::Stop);
         if latest.stage == TaskStage::Closed {
             latest.stage = TaskStage::Dispatching;
         }
@@ -180,7 +180,7 @@ pub async fn settle_dispatched_turn_ok(
 
     // 4. Pending human input / approval.
     if outcome.awaiting_human || latest.pending_ask.is_some() || latest.pending_approval.is_some() {
-        latest.status = TaskStatus::Waiting;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::YieldWait);
         latest.stage = TaskStage::WaitingUser;
         append_ev(rt, &task_id, "task.waiting", BTreeMap::new());
         commit_and_publish(rt, &latest);
@@ -189,7 +189,7 @@ pub async fn settle_dispatched_turn_ok(
 
     // 5. Reached per-turn step cap without ending -> continue in next dispatch cycle.
     if outcome.hit_step_limit {
-        latest.status = TaskStatus::Queued;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::Resume);
         latest.stage = TaskStage::Dispatching;
         append_ev(
             rt,
@@ -215,7 +215,7 @@ pub async fn settle_dispatched_turn_ok(
                     .lock()
                     .await
                     .insert(task_id.clone(), now_ms().saturating_add(5_000));
-                latest.status = TaskStatus::Queued;
+                mini_operators::apply_task_event(&mut latest.status, TaskEvent::Resume);
                 latest.stage = TaskStage::Dispatching;
                 append_ev(
                     rt,
@@ -228,7 +228,7 @@ pub async fn settle_dispatched_turn_ok(
                 );
             }
             _ => {
-                latest.status = TaskStatus::Blocked;
+                mini_operators::apply_task_event(&mut latest.status, TaskEvent::EscalateBlock);
                 latest.stage = TaskStage::BlockedEscalated;
                 latest.last_error = Some(TaskErrorInfo {
                     code: "empty_turn_output".to_string(),
@@ -263,7 +263,7 @@ pub async fn settle_dispatched_turn_ok(
         crate::task_lifecycle::collect_inflight_descendants(&rt.store.snapshot().tasks, &task_id);
     if !inflight_children.is_empty() {
         let count = inflight_children.len();
-        latest.status = TaskStatus::Waiting;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::YieldWait);
         latest.stage = TaskStage::WaitingUser;
         latest
             .extra
@@ -306,7 +306,7 @@ pub async fn settle_dispatched_turn_ok(
         if has_parent {
             let leader_key = leader_opt
                 .unwrap_or_else(|| top_level_leader_for_project(latest.project_id.as_deref()));
-            latest.status = TaskStatus::ReadyForReview;
+            mini_operators::apply_task_event(&mut latest.status, TaskEvent::SubmitReview);
             latest.stage = TaskStage::ReadyForReview;
             latest.last_error = None;
             latest
@@ -382,7 +382,7 @@ pub async fn settle_dispatched_turn_ok(
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty())
         {
-            latest.status = TaskStatus::ReadyForReview;
+            mini_operators::apply_task_event(&mut latest.status, TaskEvent::SubmitReview);
             latest.stage = TaskStage::ReadyForReview;
             latest.last_error = None;
             latest.extra.insert("outcome".to_string(), json!(end_st));
@@ -401,7 +401,7 @@ pub async fn settle_dispatched_turn_ok(
             rt.queue_notify.notify_one();
             return;
         }
-        latest.status = TaskStatus::Waiting;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::YieldWait);
         latest.stage = TaskStage::WaitingUser;
         append_ev(
             rt,
@@ -436,7 +436,7 @@ pub async fn settle_dispatched_turn_ok(
         } else {
             "waiting_managed_exec"
         };
-        latest.status = TaskStatus::Waiting;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::YieldWait);
         latest.stage = TaskStage::WaitingUser;
         append_ev(
             rt,
@@ -464,7 +464,7 @@ pub async fn settle_dispatched_turn_ok(
         latest = refreshed;
     }
     if parked_for_verifier {
-        latest.status = TaskStatus::ReadyForReview;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::SubmitReview);
         latest.stage = TaskStage::ReadyForReview;
         let awaiting_verifier = latest
             .extra
@@ -486,7 +486,7 @@ pub async fn settle_dispatched_turn_ok(
         rt.queue_notify.notify_one();
         return;
     }
-    latest.status = TaskStatus::Succeeded;
+    mini_operators::apply_task_event(&mut latest.status, TaskEvent::Complete);
     latest.stage = TaskStage::Closed;
     append_ev(
         rt,
@@ -552,7 +552,7 @@ pub async fn settle_dispatched_turn_err(
             .lock()
             .await
             .insert(task_id.clone(), now_ms().saturating_add(delay_ms));
-        latest.status = TaskStatus::Queued;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::Resume);
         latest.stage = TaskStage::Dispatching;
         append_ev(
             rt,
@@ -586,7 +586,7 @@ pub async fn settle_dispatched_turn_err(
         }
     } else {
         cooldowns.lock().await.remove(&task_id);
-        latest.status = TaskStatus::Blocked;
+        mini_operators::apply_task_event(&mut latest.status, TaskEvent::EscalateBlock);
         latest.stage = TaskStage::BlockedEscalated;
         append_ev(
             rt,

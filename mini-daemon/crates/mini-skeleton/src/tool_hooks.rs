@@ -10,8 +10,8 @@ use crate::runtime::MiniRuntime;
 use crate::tools::{SpawnChildRequest, ToolRuntimeHooks};
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
-    CheckpointData, EventScope, PendingAsk, TaskCategory, TaskKind, TaskSnapshot, TaskStage,
-    TaskStatus,
+    CheckpointData, EventScope, PendingAsk, TaskCategory, TaskEvent, TaskKind, TaskSnapshot,
+    TaskStage, TaskStatus,
 };
 use mini_store::StoreError;
 use serde_json::{json, Value};
@@ -132,10 +132,10 @@ impl MiniRuntime {
                     t.extra.insert("lastHumanNote".to_string(), json!(n));
                 }
                 if is_hard_reject {
-                    t.status = TaskStatus::Stopped;
+                    mini_operators::apply_task_event(&mut t.status, TaskEvent::Stop);
                     t.stage = TaskStage::Closed;
                 } else {
-                    t.status = TaskStatus::Queued;
+                    mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
                     t.stage = TaskStage::Dispatching;
                 }
                 t.updated_at = stamp.clone();
@@ -392,7 +392,7 @@ impl MiniRuntime {
                 target_task_id,
                 existing.owner_epoch,
                 |t| {
-                    t.status = TaskStatus::Queued;
+                    mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
                     t.stage = TaskStage::Dispatching;
                     t.last_error = None;
                     if t.directive.trim().is_empty() && !msg_owned.trim().is_empty() {
@@ -636,7 +636,7 @@ impl ToolRuntimeHooks for MiniRuntime {
             .ensure_task_loaded(target_task_id)?
             .ok_or_else(|| format!("task not found: {target_task_id}"))?;
         let updated = self.cas_update_task_with_retry(target_task_id, existing.owner_epoch, |t| {
-            t.status = TaskStatus::Stopped;
+            mini_operators::apply_task_event(&mut t.status, TaskEvent::Stop);
             t.stage = TaskStage::Closed;
         })?;
         if let Err(err) = self.store.append_journal_entry(
@@ -677,7 +677,7 @@ impl ToolRuntimeHooks for MiniRuntime {
         let existing = self.ensure_task_loaded(task_id)?;
         if let Some(t) = existing {
             let updated = self.cas_update_task_with_retry(task_id, t.owner_epoch, |task| {
-                task.status = TaskStatus::Waiting;
+                mini_operators::apply_task_event(&mut task.status, TaskEvent::YieldWait);
                 task.stage = TaskStage::WaitingUser;
                 task.pending_ask = Some(ask.clone());
             })?;

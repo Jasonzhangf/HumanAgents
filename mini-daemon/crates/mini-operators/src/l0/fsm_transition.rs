@@ -5,10 +5,11 @@
 
 use appsdk_table_engine::find_rule;
 use mini_config::{
-    BugEvent, BugStatus, CordisFiberStatus, DesignSessionStatus, LedgerAction, PluginAction,
-    PluginEvent, PluginLifecycleStatus, TaskAction, TaskEvent, TaskStatus, TicketEvent,
-    TicketStatus, UpgradeAction, UpgradeEvent, UpgradeStatus, BUG_TRANSITIONS, PLUGIN_TRANSITIONS,
-    TASK_ENABLED_OPS, TASK_TRANSITIONS, TICKET_TRANSITIONS, UPGRADE_TRANSITIONS,
+    BugEvent, BugStatus, CordisFiberStatus, DesignSessionStatus, LedgerAction, MemoryEntryStatus,
+    PluginAction, PluginEvent, PluginLifecycleStatus, TaskAction, TaskEvent, TaskStatus,
+    TicketEvent, TicketStatus, UpgradeAction, UpgradeEvent, UpgradeStatus, BUG_TRANSITIONS,
+    PLUGIN_TRANSITIONS, TASK_ENABLED_OPS, TASK_TRANSITIONS, TICKET_TRANSITIONS,
+    UPGRADE_TRANSITIONS,
 };
 use pipeline_runtime::operators::{
     cmp::eq,
@@ -94,6 +95,74 @@ pub const CORDIS_FIBER_TRANSITIONS: &[TransitionRow<CordisFiberStatus, CordisFib
     TransitionRow { from: CordisFiberStatus::Draining, on: CordisFiberEvent::Fail, to: CordisFiberStatus::Failed, action: CordisFiberAction::IsolateFailure },
     TransitionRow { from: CordisFiberStatus::Pending, on: CordisFiberEvent::Fail, to: CordisFiberStatus::Failed, action: CordisFiberAction::IsolateFailure },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryEvent {
+    Approve,
+    Reject,
+    Archive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryAction {
+    PersistMemory,
+}
+
+// @table:transitions id=mini_operators.memory_fsm initial=Pending terminal=Archived
+pub const MEMORY_TRANSITIONS: &[TransitionRow<MemoryEntryStatus, MemoryEvent, MemoryAction>] = &[
+    TransitionRow { from: MemoryEntryStatus::Pending, on: MemoryEvent::Approve, to: MemoryEntryStatus::Approved, action: MemoryAction::PersistMemory },
+    TransitionRow { from: MemoryEntryStatus::Pending, on: MemoryEvent::Reject, to: MemoryEntryStatus::Rejected, action: MemoryAction::PersistMemory },
+    TransitionRow { from: MemoryEntryStatus::Approved, on: MemoryEvent::Archive, to: MemoryEntryStatus::Archived, action: MemoryAction::PersistMemory },
+    TransitionRow { from: MemoryEntryStatus::Rejected, on: MemoryEvent::Approve, to: MemoryEntryStatus::Approved, action: MemoryAction::PersistMemory },
+    TransitionRow { from: MemoryEntryStatus::Approved, on: MemoryEvent::Reject, to: MemoryEntryStatus::Rejected, action: MemoryAction::PersistMemory },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExecJobOutcome {
+    Running,
+    Completed,
+    Failed,
+    TimedOut,
+}
+
+// @table:decisions id=mini_operators.exec_job_outcome object=ExecJobOutcome
+pub const EXEC_JOB_OUTCOME_TABLE: &[(ExecJobOutcome, &'static str)] = &[
+    (ExecJobOutcome::Running, "running"),
+    (ExecJobOutcome::Completed, "completed"),
+    (ExecJobOutcome::Failed, "failed"),
+    (ExecJobOutcome::TimedOut, "timed_out"),
+];
+
+// @table:decisions id=mini_operators.bug_status_event object=BugStatusEvent
+pub const BUG_STATUS_OR_OP_EVENT_TABLE: &[(&'static str, BugEvent)] = &[
+    ("in_progress", BugEvent::StartFix),
+    ("bug.start", BugEvent::StartFix),
+    ("resolved", BugEvent::Resolve),
+    ("bug.resolve", BugEvent::Resolve),
+    ("closed", BugEvent::Close),
+    ("bug.close", BugEvent::Close),
+    ("reopened", BugEvent::Reopen),
+    ("bug.reopen", BugEvent::Reopen),
+];
+
+// @table:decisions id=mini_operators.design_op_event object=DesignOpEvent
+pub const DESIGN_OP_EVENT_TABLE: &[(&'static str, DesignEvent)] = &[
+    ("design.stop", DesignEvent::Stop),
+    ("design.finalize", DesignEvent::Approve),
+    ("design.continue", DesignEvent::Start),
+];
+
+// @table:decisions id=mini_operators.memory_op_event object=MemoryOpEvent
+pub const MEMORY_OP_EVENT_TABLE: &[(&'static str, MemoryEvent)] = &[
+    ("memory.approve", MemoryEvent::Approve),
+    ("memory_conflict.resolve", MemoryEvent::Approve),
+    ("memory.remove", MemoryEvent::Reject),
+];
+
+pub const MEMORY_FSM_POLICY: FsmPolicy<MemoryEntryStatus, MemoryEvent, MemoryAction> = FsmPolicy {
+    transitions: MEMORY_TRANSITIONS,
+    require_non_empty_actor: true,
+};
 
 pub const TASK_FSM_POLICY: FsmPolicy<TaskStatus, TaskEvent, TaskAction> = FsmPolicy {
     transitions: TASK_TRANSITIONS,
@@ -220,6 +289,106 @@ pub fn eval_cordis_fiber_transition(
     on: CordisFiberEvent,
 ) -> Result<TransitionOut<CordisFiberStatus, CordisFiberEvent, CordisFiberAction>, &'static str> {
     eval_table_transition(CORDIS_FIBER_TRANSITIONS, from, on)
+}
+
+/// Evaluate a memory entry transition from `MEMORY_TRANSITIONS`.
+pub fn eval_memory_transition(
+    from: MemoryEntryStatus,
+    on: MemoryEvent,
+) -> Result<TransitionOut<MemoryEntryStatus, MemoryEvent, MemoryAction>, &'static str> {
+    eval_table_transition(MEMORY_TRANSITIONS, from, on)
+}
+
+/// Generic single-write FSM applicator backed by `transition_reduce` with idempotent/recovery fallback.
+pub fn apply_fsm_event<S: Copy + PartialEq, E: Copy + PartialEq, A: Copy>(
+    table: &[TransitionRow<S, E, A>],
+    status: &mut S,
+    event: E,
+) -> Result<S, &'static str> {
+    let next = transition_reduce(table, *status, event)
+        .map(|out| out.to)
+        .or_else(|_| {
+            appsdk_table_engine::ordered(table, |row| eq(row.on, event))
+                .map(|row| row.to)
+                .ok_or("FSM_EVENT_UNKNOWN")
+        })?;
+    *status = next;
+    Ok(next)
+}
+
+/// Single-write Task status transition entrypoint backed by `TASK_TRANSITIONS`.
+pub fn apply_task_event(status: &mut TaskStatus, event: TaskEvent) -> TaskStatus {
+    apply_fsm_event(TASK_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write Bug status transition entrypoint backed by `BUG_TRANSITIONS`.
+pub fn apply_bug_event(status: &mut BugStatus, event: BugEvent) -> BugStatus {
+    apply_fsm_event(BUG_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write Ticket status transition entrypoint backed by `TICKET_TRANSITIONS`.
+pub fn apply_ticket_event(status: &mut TicketStatus, event: TicketEvent) -> TicketStatus {
+    apply_fsm_event(TICKET_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write DesignSession status transition entrypoint backed by `DESIGN_TRANSITIONS`.
+pub fn apply_design_event(status: &mut DesignSessionStatus, event: DesignEvent) -> DesignSessionStatus {
+    apply_fsm_event(DESIGN_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write MemoryEntry status transition entrypoint backed by `MEMORY_TRANSITIONS`.
+pub fn apply_memory_event(status: &mut MemoryEntryStatus, event: MemoryEvent) -> MemoryEntryStatus {
+    apply_fsm_event(MEMORY_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write PluginLifecycleStatus transition entrypoint backed by `PLUGIN_TRANSITIONS`.
+pub fn apply_plugin_event(status: &mut PluginLifecycleStatus, event: PluginEvent) -> PluginLifecycleStatus {
+    apply_fsm_event(PLUGIN_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write UpgradeStatus transition entrypoint backed by `UPGRADE_TRANSITIONS`.
+pub fn apply_upgrade_event(status: &mut UpgradeStatus, event: UpgradeEvent) -> UpgradeStatus {
+    apply_fsm_event(UPGRADE_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+/// Single-write CordisFiberStatus transition entrypoint backed by `CORDIS_FIBER_TRANSITIONS`.
+pub fn apply_cordis_fiber_event(
+    status: &mut CordisFiberStatus,
+    event: CordisFiberEvent,
+) -> CordisFiberStatus {
+    apply_fsm_event(CORDIS_FIBER_TRANSITIONS, status, event).unwrap_or(*status)
+}
+
+fn lookup_pair_value<K: PartialEq, V: Copy>(table: &[(K, V)], key: K) -> Option<V> {
+    find_rule(table, |(k, _)| eq(k, &key))
+        .ok()
+        .flatten()
+        .map(|(_, v)| *v)
+}
+
+/// Resolve canonical wire label for an `ExecJobOutcome`.
+pub fn exec_job_status_wire(outcome: ExecJobOutcome) -> &'static str {
+    lookup_pair_value(EXEC_JOB_OUTCOME_TABLE, outcome).unwrap_or("failed")
+}
+
+/// Single-write exec job status applicator backed by `EXEC_JOB_OUTCOME_TABLE`.
+pub fn apply_exec_job_status(status: &mut String, outcome: ExecJobOutcome) {
+    *status = exec_job_status_wire(outcome).to_string();
+}
+
+/// Resolve a Bug status label or op name to its canonical `BugEvent`.
+pub fn resolve_bug_event(key: &str) -> Option<BugEvent> {
+    lookup_pair_value(BUG_STATUS_OR_OP_EVENT_TABLE, key)
+}
+
+/// Resolve a Design op name to its canonical `DesignEvent`.
+pub fn resolve_design_event(op: &str) -> Option<DesignEvent> {
+    lookup_pair_value(DESIGN_OP_EVENT_TABLE, op)
+}
+
+/// Resolve a Memory op name to its canonical `MemoryEvent`.
+pub fn resolve_memory_event(op: &str) -> Option<MemoryEvent> {
+    lookup_pair_value(MEMORY_OP_EVENT_TABLE, op)
 }
 
 // ---------------------------------------------------------------------------
@@ -499,5 +668,54 @@ mod tests {
         assert!(pr.clear_scoped_project && pr.clear_scoped_project_agents && pr.prune_global_frozen_for_scope);
         let ar = evaluate_pause_scope_reconcile(PauseScope::Agent, PauseOp::Resume).unwrap();
         assert!(ar.clear_scoped_agent && ar.prune_global_frozen_for_scope && !ar.clear_scoped_project);
+    }
+
+    #[test]
+    fn single_write_apply_entrypoints_and_lookup_tables_work() {
+        let mut ts = TaskStatus::Created;
+        assert_eq!(apply_task_event(&mut ts, TaskEvent::Enqueue), TaskStatus::Queued);
+        assert_eq!(apply_task_event(&mut ts, TaskEvent::Enqueue), TaskStatus::Queued);
+        assert_eq!(apply_task_event(&mut ts, TaskEvent::Dispatch), TaskStatus::Running);
+        assert_eq!(apply_task_event(&mut ts, TaskEvent::Complete), TaskStatus::Succeeded);
+
+        let mut bs = BugStatus::Open;
+        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("in_progress").unwrap()), BugStatus::InProgress);
+        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("resolved").unwrap()), BugStatus::Resolved);
+        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("reopened").unwrap()), BugStatus::Reopened);
+        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("bug.close").unwrap()), BugStatus::Closed);
+
+        let mut tks = TicketStatus::Open;
+        assert_eq!(apply_ticket_event(&mut tks, TicketEvent::Start), TicketStatus::InProgress);
+
+        let mut ds = DesignSessionStatus::Ready;
+        assert_eq!(apply_design_event(&mut ds, resolve_design_event("design.continue").unwrap()), DesignSessionStatus::Running);
+        assert_eq!(apply_design_event(&mut ds, resolve_design_event("design.finalize").unwrap()), DesignSessionStatus::Approved);
+        assert_eq!(apply_design_event(&mut ds, resolve_design_event("design.stop").unwrap()), DesignSessionStatus::Stopped);
+
+        let mut ms = MemoryEntryStatus::Pending;
+        assert_eq!(apply_memory_event(&mut ms, resolve_memory_event("memory.approve").unwrap()), MemoryEntryStatus::Approved);
+        assert_eq!(apply_memory_event(&mut ms, resolve_memory_event("memory.remove").unwrap()), MemoryEntryStatus::Rejected);
+        assert_eq!(apply_memory_event(&mut ms, resolve_memory_event("memory_conflict.resolve").unwrap()), MemoryEntryStatus::Approved);
+
+        let mut ps = PluginLifecycleStatus::Lkg;
+        assert_eq!(apply_plugin_event(&mut ps, PluginEvent::Stage), PluginLifecycleStatus::Staged);
+        assert_eq!(apply_plugin_event(&mut ps, PluginEvent::SwapToObserving), PluginLifecycleStatus::Observing);
+        assert_eq!(apply_plugin_event(&mut ps, PluginEvent::Rollback), PluginLifecycleStatus::RolledBack);
+
+        let mut us = UpgradeStatus::PendingApproval;
+        assert_eq!(apply_upgrade_event(&mut us, UpgradeEvent::Approve), UpgradeStatus::Approved);
+        assert_eq!(apply_upgrade_event(&mut us, UpgradeEvent::Reject), UpgradeStatus::Rejected);
+
+        let mut fs = CordisFiberStatus::Active;
+        assert_eq!(apply_cordis_fiber_event(&mut fs, CordisFiberEvent::BeginDrain), CordisFiberStatus::Draining);
+        assert_eq!(apply_cordis_fiber_event(&mut fs, CordisFiberEvent::Dispose), CordisFiberStatus::Disposed);
+
+        let mut js = String::new();
+        apply_exec_job_status(&mut js, ExecJobOutcome::Failed);
+        assert_eq!(js, "failed");
+        apply_exec_job_status(&mut js, ExecJobOutcome::Completed);
+        assert_eq!(js, "completed");
+        apply_exec_job_status(&mut js, ExecJobOutcome::TimedOut);
+        assert_eq!(js, "timed_out");
     }
 }
