@@ -354,14 +354,15 @@ fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Resul
     if let (Some(tid), Some(head)) = (from_task_id, res.get("head").and_then(Value::as_u64)) {
         if head > prev_seen.unwrap_or(0) {
             if let Some(mut task) = rt.store.snapshot().tasks.get(tid).cloned() {
-                task.extra.insert("lastSeenBoardSeq".to_string(), json!(head));
-                rt.store.update_task_in_memory(task);
                 if let Err(err) = rt.store.append_journal_entry(
                     tid,
                     "task.updated",
                     std::collections::BTreeMap::from([("lastSeenBoardSeq".to_string(), json!(head))]),
                 ) {
                     crate::util::log_warn(&format!("append lastSeenBoardSeq for {tid}"), err);
+                } else {
+                    task.extra.insert("lastSeenBoardSeq".to_string(), json!(head));
+                    rt.store.update_task_in_memory(task);
                 }
             }
         }

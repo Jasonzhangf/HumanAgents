@@ -8,8 +8,7 @@ use crate::runtime::MiniRuntime;
 use crate::scheduler::{SlotPermits, TaskSignal};
 use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
-use crate::watchdog_policy::{evaluate_swarm_stall_cause, SwarmStallInput};
-use mini_config::{ErrorRecoveryClass, TaskEvent, TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::{TaskEvent, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -27,9 +26,9 @@ pub(crate) const RECOVERABLE_BLOCKED_STALE_SECS: i64 = 30;
 pub(crate) const MAX_AUTO_RECOVERY_WAVES: u64 = 3;
 
 pub use crate::queue_watchdog::reconcile_stalled_tasks;
-pub(crate) use crate::queue_watchdog::{extract_project_dispatch_override, format_downstream_watchdog_snapshot, is_recoverable_blocked_task};
+pub(crate) use crate::queue_watchdog::extract_project_dispatch_override;
 
-fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
+pub(crate) fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
     let agent_key = infer_task_agent_key(task);
     let raw_role = task
         .extra
@@ -632,7 +631,7 @@ mod tests {
             code: "BACKEND_RPC_FAILED".into(),
             message: "RCC restarting".into(),
             retryable: true,
-            recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+            recovery_class: Some(mini_config::ErrorRecoveryClass::RecoverableInfra),
             extra: BTreeMap::new(),
         });
         rt.store.update_task_in_memory(rec_blk.clone());
@@ -649,7 +648,7 @@ mod tests {
             code: "BACKEND_RPC_FAILED".into(),
             message: "still failing".into(),
             retryable: true,
-            recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+            recovery_class: Some(mini_config::ErrorRecoveryClass::RecoverableInfra),
             extra: BTreeMap::new(),
         });
         rt.store.update_task_in_memory(max_wave.clone());

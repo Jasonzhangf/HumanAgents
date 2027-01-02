@@ -6,7 +6,7 @@
 //! - `tools::execute_tool_v2` (all 21 real tool primitives)
 
 use crate::turn_loop_backend::invoke_backend_step;
-use crate::dag_executor::{ProviderMode, TurnExecError};
+use crate::dag_executor::TurnExecError;
 use crate::runtime::MiniRuntime;
 use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
@@ -16,14 +16,12 @@ use crate::context_assembly::{
     LiveTurnContext,
 };
 use crate::turn_telemetry::{
-    append_journal_kv, deliver_assistant_chat_message, ensure_sidecar_plugin_loaded,
-    estimate_messages_tokens, is_recoverable_provider_error, merge_reasoning_events,
-    resolve_backend_route_from_config, truncate_chars, update_task_live_progress, BackendStepMeta,
-    ResolvedBackendRoute, StepUsageTelemetry,
+    append_journal_kv, deliver_assistant_chat_message, estimate_messages_tokens, truncate_chars,
+    update_task_live_progress, StepUsageTelemetry,
 };
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
-    EventScope, MessageRole, ModelMessage, ModelToolCall, ToolIdempotencyRecord,
+    EventScope, MessageRole, ModelMessage, ToolIdempotencyRecord,
     CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION, TOOL_SCHEMA_V2_MANIFEST,
 };
 use mini_operators::{

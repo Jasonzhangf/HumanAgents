@@ -1,13 +1,10 @@
 //! Authoritative `ha-ui` state projection, legacy `journal.jsonl` full-field folder,
 //! and `{ globalProjects, workspaces }` enrichment helpers.
 
-use crate::runtime::MiniRuntime;
 use mini_config::entities::{JournalEntry, TaskSnapshot, TaskStage, TaskStatus};
 use mini_config::TaskEvent;
-use mini_config::tables_board_ticket::BoardLane;
-use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 fn copy_str(data: &BTreeMap<String, Value>, key: &str, dst: &mut String) {
     if let Some(s) = data.get(key).and_then(Value::as_str) {
@@ -283,6 +280,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         "archived",
         "lastBoardSeq",
         "lastSeenBoardSeq",
+        "lastTurnEndReview",
         "progressNote",
         "verifyTargetTaskId",
         "assignedVerifier",
@@ -363,6 +361,8 @@ pub use crate::projection_ui::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mini_config::tables_board_ticket::BoardLane;
+    use serde_json::json;
 
     fn blank_task(id: &str) -> TaskSnapshot {
         serde_json::from_value(json!({

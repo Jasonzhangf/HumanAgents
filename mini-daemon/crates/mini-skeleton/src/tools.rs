@@ -4,7 +4,7 @@
 //! (with safe exception for isolated `/Volumes/extension/tmp/` test cleanup).
 
 use crate::plugin_host::PluginHost;
-use crate::util::{atomic_write_bytes, guess_mime, now_rfc3339};
+use crate::util::now_rfc3339;
 use mini_config::{
     BugKind, BugRecord, BugStatus, CheckpointBranchStatus, CheckpointCompactionStatus,
     CheckpointData, CheckpointKind, CompressedCheckpoint, ManagedExecJob, PendingAsk,
@@ -12,12 +12,8 @@ use mini_config::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::process::Command;
-use tokio::time::{timeout, Duration};
 
 /// Base64 encoder (RFC 4648 standard alphabet) avoiding extra Cargo dependencies.
 pub fn encode_base64(input: &[u8]) -> String {
@@ -130,8 +126,14 @@ pub trait ToolRuntimeHooks: Send + Sync {
     }
     fn send_task_message(&self, target_task_id: &str, message: &str, steer: bool, sender_agent_key: Option<&str>) -> Result<Value, String>;
     fn stop_task(&self, target_task_id: &str, reason: &str) -> Result<Value, String>;
+    fn stop_task_as(&self, _caller_task_id: &str, _caller_agent_key: &str, target_task_id: &str, reason: &str) -> Result<Value, String> {
+        self.stop_task(target_task_id, reason)
+    }
     fn query_children(&self, parent_task_id: &str) -> Value;
     fn task_op(&self, task_id: &str, op: &str, args: &Value) -> Result<Value, String>;
+    fn task_op_as(&self, _caller_task_id: &str, _caller_agent_key: &str, task_id: &str, op: &str, args: &Value) -> Result<Value, String> {
+        self.task_op(task_id, op, args)
+    }
     fn persist_pending_ask(&self, task_id: &str, ask: PendingAsk) -> Result<Value, String>;
     fn deliver_user_reply(&self, task_id: &str, agent_key: &str, text: &str, present: bool, title: Option<&str>) -> Result<Value, String>;
     fn save_checkpoint(&self, task_id: &str, cp: CheckpointData) -> Result<Value, String>;
@@ -267,7 +269,7 @@ pub async fn execute_tool_v2(
                 return ToolDispatchResult::err(json!({ "error": "missing `taskId`" }));
             };
             let reason = first_non_empty_str(args, &["reason"]).unwrap_or("stopped by parent");
-            wrap_hook_res(ctx.hooks.stop_task(target, reason))
+            wrap_hook_res(ctx.hooks.stop_task_as(&ctx.task_id, &ctx.agent_key, target, reason))
         }
         Some(T::SwarmOp) => {
             let op = args.get("op").and_then(Value::as_str).unwrap_or("list");
@@ -296,7 +298,7 @@ pub async fn execute_tool_v2(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&ctx.task_id);
             let op = args.get("op").and_then(Value::as_str).unwrap_or("status");
-            wrap_hook_res(ctx.hooks.task_op(target, op, args))
+            wrap_hook_res(ctx.hooks.task_op_as(&ctx.task_id, &ctx.agent_key, target, op, args))
         }
         Some(T::CheckpointOp) => exec_checkpoint_op(args, ctx),
         Some(T::LedgerOp) => {
@@ -637,6 +639,8 @@ pub fn parse_task_status_hint(op: &str) -> Option<TaskStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tokio::process::Command;
 
     #[test]
     fn parse_task_status_hint_never_returns_running() {

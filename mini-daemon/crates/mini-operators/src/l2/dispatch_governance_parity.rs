@@ -6,7 +6,8 @@
 use appsdk_chip_compiler::compile_chips;
 use appsdk_table_engine::find_rule;
 use mini_config::{
-    ResourceOpSpec, ResourceQuerySpec, RESOURCE_OP_DISPATCH_TABLE, RESOURCE_QUERY_DISPATCH_TABLE,
+    DispatchGuardPolicyRow, ResourceOpSpec, ResourceQuerySpec, DISPATCH_GUARD_POLICY_TABLE,
+    RESOURCE_OP_DISPATCH_TABLE, RESOURCE_QUERY_DISPATCH_TABLE,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{
@@ -176,6 +177,7 @@ pub struct DispatchAdjudicatePolicy {
     pub permission: PermissionPolicy,
     pub ops: &'static [ResourceOpSpec],
     pub queries: &'static [ResourceQuerySpec],
+    pub guard_policies: &'static [DispatchGuardPolicyRow],
 }
 
 pub const DEFAULT_DISPATCH_ADJUDICATE_POLICY: DispatchAdjudicatePolicy = DispatchAdjudicatePolicy {
@@ -183,6 +185,7 @@ pub const DEFAULT_DISPATCH_ADJUDICATE_POLICY: DispatchAdjudicatePolicy = Dispatc
     permission: DEFAULT_PERMISSION_POLICY,
     ops: RESOURCE_OP_DISPATCH_TABLE,
     queries: RESOURCE_QUERY_DISPATCH_TABLE,
+    guard_policies: DISPATCH_GUARD_POLICY_TABLE,
 };
 
 /// Input wire for `OpRouteAdjudicateChip` / `QueryRouteAdjudicateChip` (`<= 128` bytes).
@@ -230,17 +233,45 @@ fn check_dispatch_scope_and_guard(
 ) -> Result<(), String> {
     let scope_wire = ScopeWire::new(req.actor, req.project_id, req.channel, req.is_external);
     scope_check_boundary(&policy.scope, scope_wire)?;
-    let requires_human_ui = eq(guard, "human_only");
+    let rule = find_rule(policy.guard_policies, |r| eq(r.guard, guard))
+        .map_err(str::to_string)?
+        .ok_or_else(|| "DISPATCH_GUARD_UNKNOWN".to_string())?;
     let perm_wire = PermissionWire::new(
         req.actor,
         req.channel,
         req.key,
         false,
-        requires_human_ui,
+        rule.requires_human_ui,
     );
     perm_check_special_gates(&policy.permission, perm_wire)?;
-    let confirm_ok = or(not(eq(guard, "human_confirmed")), req.human_confirmed);
-    require(confirm_ok, "DISPATCH_HUMAN_CONFIRM_REQUIRED").map_err(str::to_string)
+    let confirm_ok = or(not(rule.requires_confirmed), req.human_confirmed);
+    require(confirm_ok, "DISPATCH_HUMAN_CONFIRM_REQUIRED").map_err(str::to_string)?;
+    let actor = req.actor.trim();
+    let is_human = eq(actor, policy.permission.human_actor);
+    let is_tm = or(
+        eq(actor, policy.permission.plugin_write_actor),
+        actor.ends_with(":tech_master"),
+    );
+    require(
+        or(not(rule.requires_tech_master_or_human), or(is_human, is_tm)),
+        "DISPATCH_TECH_MASTER_OR_HUMAN_REQUIRED",
+    )
+    .map_err(str::to_string)?;
+    let is_ceo = or(eq(actor, "global:ceo"), eq(actor, "ceo"));
+    require(
+        or(not(rule.requires_human_or_ceo), or(is_human, is_ceo)),
+        "DISPATCH_HUMAN_OR_CEO_REQUIRED",
+    )
+    .map_err(str::to_string)?;
+    let is_sentinel = or(
+        eq(actor, "global:memory"),
+        or(eq(actor, "sentinel"), actor.ends_with(":sentinel")),
+    );
+    require(
+        or(not(rule.requires_human_or_sentinel), or(is_human, is_sentinel)),
+        "DISPATCH_HUMAN_OR_SENTINEL_REQUIRED",
+    )
+    .map_err(str::to_string)
 }
 
 fn build_authorized_dispatch(

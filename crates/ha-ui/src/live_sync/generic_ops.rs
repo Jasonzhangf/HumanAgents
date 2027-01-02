@@ -1316,7 +1316,7 @@ pub fn on_generic_backend_op(
     });
     when(resource == "workspace" && op == "delete", || {
         store.workspaces.retain(|w| w.id != target_id);
-        let extra = mux2_lazy(arg1 == "force", || "\"force\":true", || "");
+        let extra = mux2_lazy(arg1 == "force", || "\"confirmed\":true,\"force\":true", || "\"confirmed\":true");
         notify_push_op(
             store,
             format!("已从列表移除工作区 `{target_id}`（不删磁盘文件）"),
@@ -1421,7 +1421,7 @@ pub fn on_generic_backend_op(
     });
     when(resource == "project" && op == "delete", || {
         store.projects.retain(|p| p.id != target_id);
-        let extra = mux2_lazy(arg1 == "force", || "\"force\":true", || "");
+        let extra = mux2_lazy(arg1 == "force", || "\"confirmed\":true,\"force\":true", || "\"confirmed\":true");
         notify_push_op(
             store,
             format!("已从工作区移除项目 `{target_id}`"),

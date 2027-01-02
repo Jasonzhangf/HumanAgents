@@ -1,7 +1,7 @@
 //! Real HTTP client for OpenAI (`/v1/chat/completions`, `/v1/responses`) and
 //! Anthropic (`/v1/messages`) streaming/non-streaming LLM invocations.
 
-pub use crate::client_helpers::{resolve_provider, ResolvedProvider};
+pub use crate::client_helpers::resolve_provider;
 use crate::client_helpers::{
     build_http_client, classify_responses_output_item, convert_messages_to_responses_input,
     extract_non_stream_usage, format_error_chain, format_tools_for_protocol,
@@ -9,19 +9,16 @@ use crate::client_helpers::{
     ResponsesOutputItemKind, HEADER_HEARTBEAT_INTERVAL, SSE_CHUNK_HEARTBEAT_INTERVAL,
 };
 use crate::anthropic_cache::{apply_anthropic_bp1_bp4, build_anthropic_system_blocks};
-use crate::codex_oauth::{
-    codex_responses_endpoint, get_fresh_token, CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_TOKEN_URL,
-};
+use crate::codex_oauth::{codex_responses_endpoint, get_fresh_token, CODEX_OAUTH_TOKEN_URL};
 use crate::echo::extract_prompt_text;
 use crate::sse_parser::SseStreamState;
 use crate::wire_tools::{
     build_wire_tool_name_map, convert_messages_to_anthropic,
     convert_messages_to_chat_completions, decode_tool_calls_in_slice,
-    decode_tool_names_in_response, encode_wire_tool_name,
+    decode_tool_names_in_response,
 };
-use plugin_common::{emit_stream_delta, opt_bool, opt_str, resolve_data_root, RpcServiceError};
+use plugin_common::{emit_stream_delta, opt_str, resolve_data_root, RpcServiceError};
 use serde_json::{json, Value};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 async fn await_with_heartbeat<T>(

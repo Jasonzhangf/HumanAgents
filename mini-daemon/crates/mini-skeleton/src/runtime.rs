@@ -142,12 +142,13 @@ impl MiniRuntime {
             .or_else(|| (!cluster.role.is_empty()).then_some(cluster.role))
             .unwrap_or_else(|| "primary".to_string());
 
+        let scheduler = Arc::new(RunToYieldScheduler::with_store(32, 8, Arc::clone(&store)));
         Ok(Arc::new(Self {
             config,
             store,
             declarative,
             plugins,
-            scheduler: Arc::new(RunToYieldScheduler::default()),
+            scheduler,
             sse: SseBroadcaster::default(),
             exec_jobs: Arc::new(Mutex::new(BTreeMap::new())),
             live_turn_contexts: Mutex::new(BTreeMap::new()),
@@ -653,6 +654,9 @@ impl MiniRuntime {
         if let Some(le) = &task.last_error {
             data.insert("lastError".to_string(), json!(le));
         }
+        for (k, v) in &task.extra {
+            data.entry(k.clone()).or_insert_with(|| v.clone());
+        }
         // WAL-before-memory: persist journal entry before saving snapshot or updating memory/SSE.
         self.store
             .append_journal_entry(&task.task_id, journal_kind, data)
@@ -693,6 +697,18 @@ impl MiniRuntime {
         owner: Option<String>,
         parent_task_id: Option<String>,
     ) -> Result<TaskSnapshot, String> {
+        self.create_task_with_extra(title, directive, project_id, owner, parent_task_id, BTreeMap::new())
+    }
+
+    pub fn create_task_with_extra(
+        &self,
+        title: String,
+        directive: String,
+        project_id: Option<String>,
+        owner: Option<String>,
+        parent_task_id: Option<String>,
+        extra: BTreeMap<String, Value>,
+    ) -> Result<TaskSnapshot, String> {
         let ts = now_rfc3339();
         let task_id = format!("task-{}", uuid::Uuid::new_v4().simple());
         let owner_key = owner.unwrap_or_else(|| {
@@ -727,7 +743,7 @@ impl MiniRuntime {
             review_receipts: Vec::new(),
             created_at: ts.clone(),
             updated_at: ts,
-            extra: BTreeMap::new(),
+            extra,
         };
         mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Enqueue)
             .map_err(|e| format!("FSM_TRANSITION_REJECTED:{}:Enqueue:{e}", task.task_id))?;

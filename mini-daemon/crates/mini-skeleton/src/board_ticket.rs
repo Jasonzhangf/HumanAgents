@@ -176,7 +176,6 @@ fn enqueue_inbox_wakeup(
     subject: &str,
     body: &str,
 ) {
-    let mut inbox = rt.store.load_agent_inbox().unwrap_or_default();
     let item = AgentInboxMessage {
         item_id: format!("inb-{}", uuid::Uuid::new_v4().simple()),
         to_agent_key: to_agent_key.to_string(),
@@ -189,9 +188,8 @@ fn enqueue_inbox_wakeup(
         delivered_at: None,
         extra: BTreeMap::new(),
     };
-    inbox.push(item);
-    if let Err(err) = rt.store.save_agent_inbox(&inbox) {
-        log_warn("save agent-inbox.json wakeup", err);
+    if let Err(err) = rt.store.update_agent_inbox_locked(|inbox| inbox.push(item)) {
+        log_warn("update agent-inbox.json wakeup", err);
     }
 }
 

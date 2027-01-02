@@ -556,6 +556,41 @@ pub const HARD_REJECT_DECISIONS: &[&str] = &["reject", "deny", "stop", "cancel"]
 
 pub const WORKTREE_CLEANUP_OPS: &[&str] = &["close", "stop", "archive"];
 
+pub const PARENT_CLOSING_TASK_OPS: &[&str] = &[
+    "close",
+    "complete",
+    "succeed",
+    "archive",
+    "fail",
+    "block",
+];
+
+pub const READONLY_TASK_OPS: &[&str] = &["inspect_stall", "status"];
+
+pub const LEADER_ROLE_SUFFIXES: &[&str] = &[":explicit", ":implicit"];
+
+pub fn is_parent_closing_task_op(op: &str) -> bool {
+    appsdk_table_engine::find_rule(PARENT_CLOSING_TASK_OPS, |k| *k == op)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+pub fn is_readonly_task_op(op: &str) -> bool {
+    appsdk_table_engine::find_rule(READONLY_TASK_OPS, |k| *k == op)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+pub fn is_leader_agent_key(agent_key: &str) -> bool {
+    agent_key == "global:ceo"
+        || appsdk_table_engine::find_rule(LEADER_ROLE_SUFFIXES, |suf| agent_key.ends_with(suf))
+            .ok()
+            .flatten()
+            .is_some()
+}
+
 // @table:decisions object=TaskStatusHintRule module=g15_tables
 #[derive(Debug, Clone, Copy)]
 pub struct TaskStatusHintRule {

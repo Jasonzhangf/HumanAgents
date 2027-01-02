@@ -331,7 +331,18 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
     }
 
     let title = truncate_title(&text, 60);
-    let mut task = match rt.create_task(title, text, project_id, Some(agent_key.clone())) {
+    let initial_extra = BTreeMap::from([
+        ("sessionId".to_string(), Value::String(session_id.clone())),
+        ("agentKey".to_string(), Value::String(agent_key.clone())),
+    ]);
+    let task = match rt.create_task_with_extra(
+        title,
+        text,
+        project_id,
+        Some(agent_key.clone()),
+        None,
+        initial_extra,
+    ) {
         Ok(t) => t,
         Err(err) => {
             return (
@@ -340,12 +351,6 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
             );
         }
     };
-    task.extra
-        .insert("sessionId".to_string(), Value::String(session_id.clone()));
-    task.extra
-        .insert("agentKey".to_string(), Value::String(agent_key.clone()));
-    rt.store.update_task_in_memory(task.clone());
-    rt.sync_active_tasks_index();
     let ver = rt.bump_tasks_version();
     let snap = rt.store.snapshot();
     let all_tasks: Vec<_> = snap.tasks.values().collect();

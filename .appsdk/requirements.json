@@ -1592,9 +1592,36 @@
         "version": 2
       },
       "version": 59
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "继续执行",
+          "role": "user",
+          "source": "user request 2027-01-02 (继续执行: Wave 3 P1/P2 guards, durability, zero warnings)"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-w3-p1-p2-guards-durability-v1-20270102",
+        "requirement_id": "humanagent-w3-p1-p2-guards-durability",
+        "text": "Wave 3 P1/P2 compliance, durability, bedrock expansion, and zero compiler warnings: declarative DISPATCH_GUARD_POLICY_TABLE for all 33 guards, confirmed default false, plugin.promote rehearsal receipt check, task_kernel_tool role mask + WAL, agent task.op/swarm.stop ownership & in-flight children guard, durable chat-queues.json + sessionId + lastTurnEndReview + WAL-before-memory, locked agent-inbox/runtime-settings RMW, expanded slow-evolution-bedrock.json, and 0 warnings across all 14 mini-daemon crates.\nappsdk-feature: {\"feature_id\":\"FEAT-w3-p1-p2-guards-durability\",\"files\":[\"crates/ha-ui/src/live_sync/generic_ops.rs\",\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/crates/mini-operators/src/l2/dispatch_governance_parity.rs\",\"mini-daemon/crates/mini-skeleton/src/board_ticket.rs\",\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/http/handlers_plugins.rs\",\"mini-daemon/crates/mini-skeleton/src/http/op_dispatch_table.rs\",\"mini-daemon/crates/mini-skeleton/src/memory_ops.rs\",\"mini-daemon/crates/mini-skeleton/src/swarm_closure.rs\",\"mini-daemon/plugins/plugin-http-llm/src/client_helpers.rs\",\"config/slow-evolution-bedrock.json\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "继续执行",
+          "role": "user",
+          "source": "user request 2027-01-02 (继续执行: Wave 3 P1/P2 guards, durability, zero warnings)"
+        },
+        "requirement_id": "humanagent-w3-p1-p2-guards-durability",
+        "status": "active",
+        "text": "Wave 3 P1/P2 compliance, durability, bedrock expansion, and zero compiler warnings: declarative DISPATCH_GUARD_POLICY_TABLE for all 33 guards, confirmed default false, plugin.promote rehearsal receipt check, task_kernel_tool role mask + WAL, agent task.op/swarm.stop ownership & in-flight children guard, durable chat-queues.json + sessionId + lastTurnEndReview + WAL-before-memory, locked agent-inbox/runtime-settings RMW, expanded slow-evolution-bedrock.json, and 0 warnings across all 14 mini-daemon crates.\nappsdk-feature: {\"feature_id\":\"FEAT-w3-p1-p2-guards-durability\",\"files\":[\"crates/ha-ui/src/live_sync/generic_ops.rs\",\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/crates/mini-operators/src/l2/dispatch_governance_parity.rs\",\"mini-daemon/crates/mini-skeleton/src/board_ticket.rs\",\"mini-daemon/crates/mini-skeleton/src/context_assembly.rs\",\"mini-daemon/crates/mini-skeleton/src/g15_tables.rs\",\"mini-daemon/crates/mini-skeleton/src/http/handlers_plugins.rs\",\"mini-daemon/crates/mini-skeleton/src/http/op_dispatch_table.rs\",\"mini-daemon/crates/mini-skeleton/src/memory_ops.rs\",\"mini-daemon/crates/mini-skeleton/src/swarm_closure.rs\",\"mini-daemon/plugins/plugin-http-llm/src/client_helpers.rs\",\"config/slow-evolution-bedrock.json\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml --workspace --lib --bins --tests\"}",
+        "version": 1
+      },
+      "version": 60
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 59
+  "version": 60
 }

@@ -1,18 +1,14 @@
 //! Checkpoint compaction, directive recovery, and local KV-prefix drift tracking
 //! extracted from `context_assembly.rs`.
 
-use crate::context_assembly::{
-    fnv1a_64_hex, folded_checkpoint_ids, load_checkpoints_for_context, user_msg,
-    DEFAULT_RETAIN_WATERMARK_PERCENT, FOLD_EVENT, HISTORY_DETAIL_CHARS, HISTORY_RECENT,
-    HISTORY_SUMMARY_CHARS, HISTORY_TITLE_CHARS,
-};
+use crate::context_assembly::{fnv1a_64_hex, user_msg, FOLD_EVENT, HISTORY_DETAIL_CHARS, HISTORY_RECENT};
 use crate::prompt_builder::AssembledSystemPrompt;
 use crate::runtime::MiniRuntime;
 use crate::turn_telemetry::{append_journal_kv, truncate_chars};
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use mini_config::{
     CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
-    CompressedCheckpoint, JournalEntry, MessageRole, ModelMessage,
+    CompressedCheckpoint, MessageRole, ModelMessage,
     CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
