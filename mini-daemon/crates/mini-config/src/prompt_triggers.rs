@@ -72,7 +72,7 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         ontology_object: "Task",
         applies_to_roles: &[],
         when: "A build, test, script, config, or child fails",
-        action: "Check your own code, config, and command first; pivot across 2-3 distinct approaches before reporting `blocked`.",
+        action: "Check your own code, config, and command first; pivot across 2-3 distinct approaches before submitting `blocked_candidate` to `@<leader>`.",
     },
     PromptOntologyTriggerRow {
         trigger_id: "child_refusal_recovery",

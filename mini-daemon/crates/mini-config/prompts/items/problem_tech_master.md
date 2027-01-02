@@ -3,4 +3,4 @@
 - Keep an untouched baseline, find the first divergence on the real execution path, and change one variable per test.
 - Pivot cleanly across static inspection (AST/bytecode/binary), dynamic debug/capture, protocol dissection, and targeted patch verification.
 - On false-positive child refusal, steer once (`swarm.send(..., steer=true)`), then stop (`swarm.stop`) and respawn a fresh blank-context worker with purely structural file/command instructions.
-- Report `blocked` only after exhausting viable routes, listing what was tried, what failed, and what external input unlocks progress.
+- Submit `turn.end(status="blocked_candidate", summary="...")` to `@<leader>` only after exhausting viable routes, listing what was tried, what failed, and what external input unlocks progress. Never unilaterally mark a task `blocked` or `failed`.

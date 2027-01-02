@@ -320,8 +320,8 @@ pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &
     LiveJournalTransientStepRule { kind: "task.retry",                action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "正在退避重试" },
     LiveJournalTransientStepRule { kind: "task.empty_response_retry", action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "空响应自动重试" },
     LiveJournalTransientStepRule { kind: "task.stalled",              action: LiveJournalStepAction::Keep,                  status_step_status: "",                fallback_note: "" },
-    LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "推理执行失败" },
-    LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
+    LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "模型传输中断" },
+    LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "运行中断" },
     LiveJournalTransientStepRule { kind: "task.auto_recovery",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "自动恢复核查" },
     LiveJournalTransientStepRule { kind: "task.retry_resumed",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "重试已恢复，继续推理" },
     LiveJournalTransientStepRule { kind: "provider.failover",         action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "已切换备用模型继续推理" },
@@ -418,9 +418,9 @@ pub struct TaskAnomalyFallbackRule {
 // @table:decisions object=TaskAnomalyFallback module=task_fsm_gate_op
 pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
     TaskAnomalyFallbackRule { kind: "task.state_anomaly", fallback_message: "", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "推理执行失败", clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
+    TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "模型传输中断", clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
     TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "执行失败",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "运行中断",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.auto_recovery",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.retry_resumed",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "provider.failover",        fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
@@ -1377,7 +1377,7 @@ mod tests {
         let err_rule = resolve_live_journal_transient_step("task.error").unwrap();
         assert_eq!(err_rule.action, LiveJournalStepAction::RecordTerminalFailure);
         assert_eq!(err_rule.status_step_status, "fail");
-        assert_eq!(err_rule.fallback_note, "推理执行失败");
+        assert_eq!(err_rule.fallback_note, "模型传输中断");
         let stall_rule = resolve_live_journal_transient_step("task.stalled").unwrap();
         assert_eq!(stall_rule.action, LiveJournalStepAction::Keep);
         assert_eq!(stall_rule.status_step_status, "");

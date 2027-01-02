@@ -25,6 +25,101 @@ fn append_ev(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String,
     }
 }
 
+fn top_level_leader_for_project(project_id: Option<&str>) -> String {
+    project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != "global")
+        .map(|p| format!("{p}:explicit"))
+        .unwrap_or_else(|| "global:ceo".to_string())
+}
+
+fn resolve_leader_agent_key(rt: &MiniRuntime, task: &TaskSnapshot) -> Option<String> {
+    if let Some(pid) = task
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        if let Some(parent) = rt.store.snapshot().tasks.get(pid) {
+            let parent_owner = parent.current_owner.trim();
+            if !parent_owner.is_empty() {
+                return Some(parent_owner.to_string());
+            }
+            if let Some(ak) = parent
+                .extra
+                .get("agentKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(ak.to_string());
+            }
+        }
+    }
+    if let Some(leader) = task
+        .extra
+        .get("leaderAgentKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !leader.eq_ignore_ascii_case(task.current_owner.trim()) {
+            return Some(leader.to_string());
+        }
+    }
+    let top_leader = top_level_leader_for_project(task.project_id.as_deref());
+    let cur = task.current_owner.trim();
+    if !cur.eq_ignore_ascii_case(&top_leader) && !cur.eq_ignore_ascii_case("global:ceo") {
+        return Some(top_leader);
+    }
+    None
+}
+
+fn post_blocked_candidate_to_leader(
+    rt: &MiniRuntime,
+    task: &TaskSnapshot,
+    leader_key: &str,
+    reported_status: &str,
+    summary: &str,
+) {
+    let short_summary = crate::turn_telemetry::truncate_chars(summary.trim(), 1_500);
+    let entry = mini_config::BoardEntry {
+        entry_id: format!("brd-blk-{}", uuid::Uuid::new_v4().simple()),
+        root_task_id: task
+            .parent_task_id
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| task.task_id.clone()),
+        from_task_id: Some(task.task_id.clone()),
+        author_agent_key: task.current_owner.clone(),
+        kind: "blocker".to_string(),
+        mentions: vec![leader_key.to_string()],
+        body: format!(
+            "@{leader_key} [blocked_candidate] task={} ({}) reported={} — 请 Leader 判断内部处置或决定是否由你调用 ask.user 征询人类：{}",
+            task.task_id, task.title, reported_status, short_summary
+        ),
+        ticket_id: task.ticket_id.clone(),
+        created_at: now_rfc3339(),
+        ..mini_config::BoardEntry::default()
+    };
+    let (raw_scope, scope_pid) = match task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != "global")
+    {
+        Some(pid) => ("project", pid),
+        None => ("global", "global"),
+    };
+    if let Err(err) = crate::board_ticket::post_scoped_board_message(rt, raw_scope, scope_pid, entry)
+    {
+        log_warn(
+            &format!("post blocked_candidate board entry for {}", task.task_id),
+            err,
+        );
+    }
+}
+
 fn has_running_exec_job(rt: &MiniRuntime, task_id: &str) -> bool {
     rt.exec_jobs
         .lock()
@@ -158,81 +253,95 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
-    // 7. Explicit `turn.end` status handling (strict whitelist for terminal `Succeeded` close).
+    // 7. Explicit `turn.end` status handling:
+    // - Workers/non-leaders CANNOT unilaterally mark a task `Blocked` or `Failed`: reporting
+    //   `blocked` / `blocked_candidate` / `needs_human` / `paused` / `failed` / `error` submits
+    //   a `blocked_candidate` handoff and posts `@<leader>` (`kind = "blocker"`) on the board so
+    //   the leader decides whether to handle internally or call `ask.user`.
+    // - Top-level leaders never turn `turn.end` into agent-judged `Blocked` or `Failed`; semantic
+    //   success/failure of final execution is judged by the human.
     let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
-    if end_st.starts_with("blocked") || matches!(end_st, "needs_human" | "paused") {
-        // Delegated child returning `blocked` must hand back as `ReadyForReview` instead of
-        // rendering false red `异常 · 未处理` or deadlocking its parent in `waiting_children`.
-        if latest
+    let is_blocked_candidate_report = end_st.starts_with("blocked")
+        || matches!(end_st, "needs_human" | "paused" | "failed" | "error");
+    if is_blocked_candidate_report {
+        let has_parent = latest
             .parent_task_id
             .as_deref()
-            .is_some_and(|p| !p.trim().is_empty())
-        {
+            .is_some_and(|p| !p.trim().is_empty());
+        let leader_opt = resolve_leader_agent_key(rt, &latest);
+        if has_parent {
+            let leader_key = leader_opt
+                .unwrap_or_else(|| top_level_leader_for_project(latest.project_id.as_deref()));
             latest.status = TaskStatus::ReadyForReview;
             latest.stage = TaskStage::ReadyForReview;
             latest.last_error = None;
-            latest.extra.insert("outcome".to_string(), json!(end_st));
+            latest
+                .extra
+                .insert("outcome".to_string(), json!("blocked_candidate"));
+            latest.extra.insert(
+                "blockedCandidate".to_string(),
+                json!({
+                    "reportedStatus": end_st,
+                    "leaderAgentKey": leader_key,
+                    "summary": final_summary,
+                }),
+            );
             append_ev(
                 rt,
                 &task_id,
                 "task.handoff",
                 BTreeMap::from([
                     ("stage".to_string(), json!("ready_for_review")),
-                    ("outcome".to_string(), json!(end_st)),
+                    ("outcome".to_string(), json!("blocked_candidate")),
+                    ("reportedStatus".to_string(), json!(end_st)),
+                    ("leaderAgentKey".to_string(), json!(leader_key)),
                     ("reason".to_string(), json!(final_summary)),
                 ]),
             );
+            post_blocked_candidate_to_leader(rt, &latest, &leader_key, end_st, &final_summary);
             commit_and_publish(rt, &latest);
-            rt.handoff_completed_child_to_parent(&latest, end_st, &final_summary);
+            let handoff_text =
+                format!("@{leader_key} [blocked_candidate] (reported={end_st})\n{final_summary}");
+            rt.handoff_completed_child_to_parent(&latest, "blocked_candidate", &handoff_text);
             rt.queue_notify.notify_one();
             return;
         }
-        latest.status = TaskStatus::Blocked;
-        latest.stage = TaskStage::BlockedEscalated;
-        latest.last_error = Some(TaskErrorInfo {
-            code: "task_blocked".to_string(),
-            message: if final_summary.is_empty() {
-                end_st.to_string()
-            } else {
-                final_summary.clone()
-            },
-            retryable: false,
-            recovery_class: Some(ErrorRecoveryClass::RequiresUserDecision),
-            extra: BTreeMap::new(),
-        });
-        append_ev(
-            rt,
-            &task_id,
-            "task.blocked",
-            BTreeMap::from([
-                ("reason".to_string(), json!(final_summary)),
-                ("recoveryClass".to_string(), json!("requires_user_decision")),
-                ("retryable".to_string(), json!(false)),
-            ]),
-        );
-        commit_and_publish(rt, &latest);
-        rt.queue_notify.notify_one();
-        return;
+        if let Some(leader_key) = leader_opt {
+            latest.last_error = None;
+            latest
+                .extra
+                .insert("outcome".to_string(), json!("blocked_candidate"));
+            latest.extra.insert(
+                "blockedCandidate".to_string(),
+                json!({
+                    "reportedStatus": end_st,
+                    "leaderAgentKey": leader_key,
+                    "summary": final_summary,
+                }),
+            );
+            append_ev(
+                rt,
+                &task_id,
+                "task.handoff",
+                BTreeMap::from([
+                    ("outcome".to_string(), json!("blocked_candidate")),
+                    ("leaderAgentKey".to_string(), json!(leader_key)),
+                    ("reportedStatus".to_string(), json!(end_st)),
+                    ("reason".to_string(), json!(final_summary)),
+                ]),
+            );
+            post_blocked_candidate_to_leader(rt, &latest, &leader_key, end_st, &final_summary);
+        } else {
+            latest.last_error = None;
+            latest
+                .extra
+                .insert("reportedTurnEndStatus".to_string(), json!(end_st));
+        }
     }
 
-    let is_failed = matches!(end_st, "failed" | "error");
-    if is_failed {
-        latest.status = TaskStatus::Failed;
-        latest.stage = TaskStage::Closed;
-        append_ev(
-            rt,
-            &task_id,
-            "task.closed",
-            BTreeMap::from([("outcome".to_string(), json!("failed"))]),
-        );
-        commit_and_publish(rt, &latest);
-        rt.handoff_completed_child_to_parent(&latest, "failed", &final_summary);
-        rt.queue_notify.notify_one();
-        return;
-    }
-
-    let is_clean_complete =
-        end_st.is_empty() || mini_config::is_terminal_complete_turn_end_status(end_st);
+    let is_clean_complete = is_blocked_candidate_report
+        || end_st.is_empty()
+        || mini_config::is_terminal_complete_turn_end_status(end_st);
     if !is_clean_complete {
         if latest
             .parent_task_id

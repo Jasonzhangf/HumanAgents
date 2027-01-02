@@ -1376,9 +1376,36 @@
         "version": 1
       },
       "version": 51
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "第一个任务 任务的执行有block也不是worker自己可以做的 他需要把这个blocked作为candidate 然后@他的leader 他的leader来判断不是需要人类介入 对于人类来看 他看不到失败，失败是人类的对最终执行的判断",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-01）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-blocked-candidate-no-user-failure-20270101",
+        "requirement_id": "humanagent-blocked-candidate-no-user-failure",
+        "text": "Route worker/non-leader blocked or failed turn.end reports as blocked_candidate handoffs with @<leader> board blocker notifications, stop top-level turn.end from emitting Failed/Blocked, alias lastError in ha-ui wire_dto, and remove human-facing failure labels.\nappsdk-feature: {\"feature_id\":\"FEAT-blocked-candidate-no-user-failure\",\"files\":[\"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\"crates/ha-ui/src/ops/task_fsm_gate_op.rs\",\"mini-daemon/crates/mini-config/src/prompt_triggers.rs\"],\"acceptance_cmd\":\"cargo test --manifest-path mini-daemon/Cargo.toml -p mini-config --lib --quiet && cargo test --manifest-path mini-daemon/Cargo.toml -p mini-skeleton --test restart_pause_session_parity --quiet && cargo test -p ha-ui --lib --quiet && cargo test -p ha-ui --test error_recovery_ui_whitebox --quiet && pnpm run test:ui:behavior && pnpm run test:ui:design\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "第一个任务 任务的执行有block也不是worker自己可以做的 他需要把这个blocked作为candidate 然后@他的leader 他的leader来判断不是需要人类介入 对于人类来看 他看不到失败，失败是人类的对最终执行的判断",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-01）"
+        },
+        "requirement_id": "humanagent-blocked-candidate-no-user-failure",
+        "status": "active",
+        "text": "Route worker/non-leader blocked or failed turn.end reports as blocked_candidate handoffs with @<leader> board blocker notifications, stop top-level turn.end from emitting Failed/Blocked, alias lastError in ha-ui wire_dto, and remove human-facing failure labels.\nappsdk-feature: {\"feature_id\":\"FEAT-blocked-candidate-no-user-failure\",\"files\":[\"crates/ha-ui/src/chips/borderless_stream_chip.rs\",\"crates/ha-ui/src/ops/task_fsm_gate_op.rs\",\"mini-daemon/crates/mini-config/src/prompt_triggers.rs\"],\"acceptance_cmd\":\"cargo test --manifest-path mini-daemon/Cargo.toml -p mini-config --lib --quiet && cargo test --manifest-path mini-daemon/Cargo.toml -p mini-skeleton --test restart_pause_session_parity --quiet && cargo test -p ha-ui --lib --quiet && cargo test -p ha-ui --test error_recovery_ui_whitebox --quiet && pnpm run test:ui:behavior && pnpm run test:ui:design\"}",
+        "version": 1
+      },
+      "version": 52
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 51
+  "version": 52
 }

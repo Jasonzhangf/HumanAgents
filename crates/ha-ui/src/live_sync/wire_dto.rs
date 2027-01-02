@@ -648,7 +648,7 @@ struct TaskSnapshotWire {
     created_at: Option<String>,
     #[serde(alias = "updated_at", deserialize_with = "wire_string")]
     updated_at: Option<String>,
-    #[serde(deserialize_with = "wire_error")]
+    #[serde(alias = "lastError", alias = "last_error", deserialize_with = "wire_error")]
     error: Option<TaskErrorWire>,
     #[serde(alias = "pending_approval", deserialize_with = "wire_approval")]
     pending_approval: Option<PendingApprovalWire>,

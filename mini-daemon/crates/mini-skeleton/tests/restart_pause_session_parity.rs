@@ -10,7 +10,7 @@ use mini_config::{
 };
 use mini_skeleton::http::legacy_compat::build_agent_sessions_query;
 use mini_skeleton::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnOutcome, MultiTurnRequest};
-use mini_skeleton::turn_settlement::settle_dispatched_turn_ok;
+use mini_skeleton::turn_settlement::{settle_dispatched_turn_err, settle_dispatched_turn_ok};
 use mini_skeleton::{MiniRuntime, MiniRuntimeConfig, ProviderMode};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -427,15 +427,18 @@ async fn turn_settlement_never_prematurely_closes_waiting_or_empty_turns() {
     settle_dispatched_turn_ok(&rt, t6.clone(), base_outcome(&t6.task_id), &cooldowns).await;
     assert_eq!(rt.store.snapshot().tasks[&t6.task_id].status, TaskStatus::Succeeded);
 
-    // 7. Delegated child returning turn.end(status="blocked") -> ReadyForReview (not Blocked),
-    //    wakes parent, and does NOT trap parent in waiting_children.
+    // 7. Delegated child returning turn.end(status="blocked") -> ReadyForReview with
+    //    blocked_candidate handoff + @leader board blocker entry, wakes parent,
+    //    and does NOT trap parent in waiting_children.
     let mut parent = rt.create_task("parent".into(), "coordinate".into(), Some("p".into()), None).expect("parent");
+    parent.current_owner = "p:explicit".to_string();
     parent.status = TaskStatus::Waiting;
     parent.stage = TaskStage::WaitingUser;
     rt.store.update_task_in_memory(parent.clone());
 
     let mut child = mk_running("child-blocked");
     child.parent_task_id = Some(parent.task_id.clone());
+    child.current_owner = "p:worker".to_string();
     rt.store.update_task_in_memory(child.clone());
     let mut child_out = base_outcome(&child.task_id);
     child_out.turn_end_status = Some("blocked".to_string());
@@ -446,23 +449,133 @@ async fn turn_settlement_never_prematurely_closes_waiting_or_empty_turns() {
     assert_eq!(snap_after.tasks[&child.task_id].status, TaskStatus::ReadyForReview);
     assert_eq!(snap_after.tasks[&child.task_id].stage, TaskStage::ReadyForReview);
     assert!(snap_after.tasks[&child.task_id].last_error.is_none());
+    assert_eq!(snap_after.tasks[&child.task_id].extra["outcome"], "blocked_candidate");
     assert_eq!(snap_after.tasks[&parent.task_id].status, TaskStatus::Queued);
+    let board_after_blk = rt.store.read_scoped_board("p").expect("read board p");
+    assert!(
+        board_after_blk.iter().any(|e| {
+            e.from_task_id.as_deref() == Some(child.task_id.as_str())
+                && e.kind == "blocker"
+                && e.mentions.iter().any(|m| m.eq_ignore_ascii_case("p:explicit"))
+                && e.body.contains("blocked_candidate")
+        }),
+        "child blocked must post kind=blocker @leader entry on project board: {board_after_blk:?}"
+    );
+    let child_journal = rt.store.read_journal(&child.task_id).expect("read child journal");
+    assert!(child_journal.records.iter().any(|e| {
+        e.kind == "task.handoff"
+            && e.data.get("outcome").and_then(Value::as_str) == Some("blocked_candidate")
+    }));
+    let parent_journal = rt.store.read_journal(&parent.task_id).expect("read parent journal");
+    assert!(parent_journal.records.iter().any(|e| {
+        e.kind == "task.steered"
+            && e.data
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("[blocked_candidate]"))
+    }));
 
-    // Parent settling after child reached ReadyForReview does NOT re-enter waiting_children.
-    let mut p_run = snap_after.tasks[&parent.task_id].clone();
+    // 7b. Delegated child returning turn.end(status="failed") -> ReadyForReview
+    //     + blocked_candidate + @leader blocker post (never TaskStatus::Failed).
+    let mut child_fail = mk_running("child-failed");
+    child_fail.parent_task_id = Some(parent.task_id.clone());
+    child_fail.current_owner = "p:worker".to_string();
+    rt.store.update_task_in_memory(child_fail.clone());
+    let mut child_fail_out = base_outcome(&child_fail.task_id);
+    child_fail_out.turn_end_status = Some("failed".to_string());
+    child_fail_out.final_reply = "command exited 1".to_string();
+    settle_dispatched_turn_ok(&rt, child_fail.clone(), child_fail_out, &cooldowns).await;
+
+    let snap_after_fail = rt.store.snapshot();
+    assert_eq!(snap_after_fail.tasks[&child_fail.task_id].status, TaskStatus::ReadyForReview);
+    assert_eq!(snap_after_fail.tasks[&child_fail.task_id].stage, TaskStage::ReadyForReview);
+    assert!(snap_after_fail.tasks[&child_fail.task_id].last_error.is_none());
+    assert_eq!(snap_after_fail.tasks[&child_fail.task_id].extra["outcome"], "blocked_candidate");
+    let board_after_fail = rt.store.read_scoped_board("p").expect("read board p after fail");
+    assert!(
+        board_after_fail.iter().any(|e| {
+            e.from_task_id.as_deref() == Some(child_fail.task_id.as_str())
+                && e.kind == "blocker"
+                && e.mentions.iter().any(|m| m.eq_ignore_ascii_case("p:explicit"))
+        }),
+        "child failed must post kind=blocker @leader entry on project board: {board_after_fail:?}"
+    );
+
+    // Parent settling after children reached ReadyForReview does NOT re-enter waiting_children.
+    let mut p_run = snap_after_fail.tasks[&parent.task_id].clone();
     p_run.status = TaskStatus::Running;
     p_run.stage = TaskStage::Executing;
     rt.store.update_task_in_memory(p_run.clone());
     settle_dispatched_turn_ok(&rt, p_run.clone(), base_outcome(&p_run.task_id), &cooldowns).await;
     assert_eq!(rt.store.snapshot().tasks[&parent.task_id].status, TaskStatus::Succeeded);
 
-    // 8. Standalone root returning turn.end(status="blocked") -> Blocked.
-    let t_root_blk = mk_running("root-blocked");
+    // 8. Standalone root leader returning turn.end(status="blocked" | "failed") -> Succeeded
+    //    with no last_error (humans judge final execution failure, not turn.end).
+    let mut t_root_blk = mk_running("root-blocked");
+    t_root_blk.current_owner = "p:explicit".to_string();
+    rt.store.update_task_in_memory(t_root_blk.clone());
     let mut root_out = base_outcome(&t_root_blk.task_id);
     root_out.turn_end_status = Some("blocked".to_string());
     root_out.final_reply = "waiting decision".to_string();
     settle_dispatched_turn_ok(&rt, t_root_blk.clone(), root_out, &cooldowns).await;
-    assert_eq!(rt.store.snapshot().tasks[&t_root_blk.task_id].status, TaskStatus::Blocked);
+    assert_eq!(rt.store.snapshot().tasks[&t_root_blk.task_id].status, TaskStatus::Succeeded);
+    assert!(rt.store.snapshot().tasks[&t_root_blk.task_id].last_error.is_none());
+
+    let mut t_root_fail = mk_running("root-failed");
+    t_root_fail.current_owner = "global:ceo".to_string();
+    t_root_fail.project_id = Some("global".to_string());
+    rt.store.update_task_in_memory(t_root_fail.clone());
+    let mut root_fail_out = base_outcome(&t_root_fail.task_id);
+    root_fail_out.turn_end_status = Some("failed".to_string());
+    root_fail_out.final_reply = "summary for human judgment".to_string();
+    settle_dispatched_turn_ok(&rt, t_root_fail.clone(), root_fail_out, &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&t_root_fail.task_id].status, TaskStatus::Succeeded);
+    assert!(rt.store.snapshot().tasks[&t_root_fail.task_id].last_error.is_none());
+
+    // 8b. Standalone non-leader (`proj-x:implicit` without parent) returning blocked ->
+    //     posts kind=blocker mentioning `@proj-x:explicit` and never becomes Blocked/Failed.
+    let mut t_implicit = rt
+        .create_task("implicit-blk".into(), "work".into(), Some("proj-x".into()), None)
+        .expect("mk implicit");
+    t_implicit.current_owner = "proj-x:implicit".to_string();
+    t_implicit.status = TaskStatus::Running;
+    t_implicit.stage = TaskStage::Executing;
+    rt.store.update_task_in_memory(t_implicit.clone());
+    let mut imp_out = base_outcome(&t_implicit.task_id);
+    imp_out.turn_end_status = Some("blocked".to_string());
+    imp_out.final_reply = "needs leader call".to_string();
+    settle_dispatched_turn_ok(&rt, t_implicit.clone(), imp_out, &cooldowns).await;
+    let imp_after = &rt.store.snapshot().tasks[&t_implicit.task_id];
+    assert_eq!(imp_after.status, TaskStatus::Succeeded);
+    assert!(imp_after.last_error.is_none());
+    let board_x = rt.store.read_scoped_board("proj-x").expect("read board proj-x");
+    assert!(
+        board_x.iter().any(|e| {
+            e.from_task_id.as_deref() == Some(t_implicit.task_id.as_str())
+                && e.kind == "blocker"
+                && e.mentions.iter().any(|m| m.eq_ignore_ascii_case("proj-x:explicit"))
+        }),
+        "standalone non-leader blocked must post @proj-x:explicit blocker: {board_x:?}"
+    );
+
+    // 9. Transport/infra failure after exhausting retries -> Blocked with RecoverableInfra.
+    let mut t_transport = mk_running("transport-err");
+    t_transport.retry_count = 10;
+    rt.store.update_task_in_memory(t_transport.clone());
+    settle_dispatched_turn_err(
+        &rt,
+        t_transport.clone(),
+        "transport_timeout",
+        "upstream 502 bad gateway",
+        &cooldowns,
+    )
+    .await;
+    let tr_after = &rt.store.snapshot().tasks[&t_transport.task_id];
+    assert_eq!(tr_after.status, TaskStatus::Blocked);
+    assert_eq!(
+        tr_after.last_error.as_ref().and_then(|e| e.recovery_class),
+        Some(ErrorRecoveryClass::RecoverableInfra)
+    );
 
     // 9. Non-whitelisted turn.end statuses (`partial`, `awaiting_final_handoff`) NEVER close as Succeeded.
     let t_partial_root = mk_running("partial-root");

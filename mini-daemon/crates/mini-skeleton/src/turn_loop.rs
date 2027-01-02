@@ -634,8 +634,9 @@ pub async fn run_multi_turn_agent_with_permits(
         stopped = false;
     }
 
-    // Wire `ScopedBoardRouteChip` completion auto-mention routing when task exists in store.
-    if !stopped && !awaiting_human && !frozen_for_restart {
+    // Skip auto-`done` routing on blocked/failed candidates; `turn_settlement` posts `blocker`.
+    let is_blk = turn_end_status.as_deref().is_some_and(|s| s.starts_with("blocked") || matches!(s, "needs_human" | "paused" | "failed" | "error"));
+    if !stopped && !awaiting_human && !frozen_for_restart && !is_blk {
         if let Some(task_snap) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
             if let Err(err) = crate::board_ticket::route_swarm_completion(
                 &rt,

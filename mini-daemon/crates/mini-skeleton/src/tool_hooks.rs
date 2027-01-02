@@ -387,6 +387,24 @@ impl ToolRuntimeHooks for MiniRuntime {
             });
         let mut extra = BTreeMap::new();
         extra.insert("agentKey".to_string(), json!(owner_key));
+        let leader_key = self
+            .store
+            .snapshot()
+            .tasks
+            .get(&req.parent_task_id)
+            .and_then(|p| {
+                let owner = p.current_owner.trim();
+                (!owner.is_empty()).then(|| owner.to_string()).or_else(|| {
+                    p.extra.get("agentKey").and_then(Value::as_str)
+                        .map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
+                })
+            })
+            .unwrap_or_else(|| {
+                req.project_id.as_deref().filter(|p| !p.trim().is_empty() && *p != "global")
+                    .map(|p| format!("{p}:explicit"))
+                    .unwrap_or_else(|| "global:ceo".to_string())
+            });
+        extra.insert("leaderAgentKey".to_string(), json!(leader_key));
         if let Some(ref role) = req.subagent_role.filter(|s| !s.trim().is_empty()) {
             extra.insert("subagentRole".to_string(), json!(role));
         }
