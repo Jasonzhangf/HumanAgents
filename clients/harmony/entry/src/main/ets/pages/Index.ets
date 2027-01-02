@@ -5,7 +5,9 @@ import { webview } from '@kit.ArkWeb';
 import { connection, http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bootstrapScriptForOrigin } from '../client/bootstrap';
-import { EndpointPickerBridge, pickerProxyPermission } from '../client/bridge';
+import { EndpointPickerBridge, SessionCacheBridgeHandlers, pickerProxyPermission } from '../client/bridge';
+import { SessionCacheStore } from '../client/session-cache';
+import { ApplySessionPageInput, CachedSidebarSummaries } from '../client/session-cache-policy';
 import {
   DEFAULT_PRESET_ENDPOINTS,
   extractCandidateEndpointsFromMeta,
@@ -225,6 +227,7 @@ class WebSession {
 struct Index {
   private context?: common.UIAbilityContext;
   private store?: EndpointStore;
+  private sessionCache?: SessionCacheStore;
   private uiOtaUpdater?: UiOtaUpdater;
   private nextSessionId: number = 0;
   private floatingController?: GlobalFloatingController;
@@ -280,6 +283,7 @@ struct Index {
     try {
       this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.store = new EndpointStore(this.context);
+      this.sessionCache = new SessionCacheStore(this.context);
       this.uiOtaUpdater = new UiOtaUpdater(this.context);
       const saved = this.store.load();
       this.autoFloatEnabled = this.store.loadAutoFloatOnExit();
@@ -621,10 +625,54 @@ struct Index {
         ensureCurrentSession();
         this.applyPendingUiOta();
       },
+      this.buildSessionCacheHandlers(ensureCurrentSession),
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');
     this.floatingController?.update(this.latestFloatingSnapshot);
     return new WebSession(id, endpoints, bridge, this.autoFloatEnabled, this.autoCheckUiOta, relayConfig);
+  }
+
+  private buildSessionCacheHandlers(ensureCurrentSession: () => void): SessionCacheBridgeHandlers {
+    return {
+      getSession: (endpoint: string, agentKey: string, sessionId: string): Object | null => {
+        ensureCurrentSession();
+        return this.sessionCache?.getSession(endpoint, agentKey, sessionId) ?? null;
+      },
+      putSession: (payloadJson: string): Object | null => {
+        ensureCurrentSession();
+        if (!this.sessionCache || !payloadJson) {
+          return null;
+        }
+        try {
+          const parsed = JSON.parse(payloadJson) as ApplySessionPageInput;
+          return this.sessionCache.putSession(parsed);
+        } catch (error) {
+          hilog.warn(0x0000, 'HumanAgent', 'putSession JSON parse failed: %{public}s', String(error));
+          return null;
+        }
+      },
+      getSummaries: (endpoint: string): Object | null => {
+        ensureCurrentSession();
+        return this.sessionCache?.getSummaries(endpoint) ?? null;
+      },
+      putSummaries: (endpoint: string, payloadJson: string): Object | null => {
+        ensureCurrentSession();
+        if (!this.sessionCache || !payloadJson) {
+          return null;
+        }
+        try {
+          const parsed = JSON.parse(payloadJson) as Partial<CachedSidebarSummaries>;
+          return this.sessionCache.putSummaries(endpoint, parsed);
+        } catch (error) {
+          hilog.warn(0x0000, 'HumanAgent', 'putSummaries JSON parse failed: %{public}s', String(error));
+          return null;
+        }
+      },
+      evict: (): number => {
+        ensureCurrentSession();
+        return this.sessionCache?.evictNow() ?? 0;
+      },
+    };
   }
 
   private buildUiOtaStatus(): UiOtaStatus {

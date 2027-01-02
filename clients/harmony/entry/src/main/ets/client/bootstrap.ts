@@ -46,6 +46,7 @@ export function bootstrapScript(
         supportsZTermRelay: true,
         supportsNetworkLifecycle: true,
         supportsUiBundleOta: true,
+        supportsSessionCache: true,
         nativeHapOtaSupported: false
       },
       preferences: {

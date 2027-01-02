@@ -10,6 +10,9 @@ interface PickerCommand {
   statusText?: string;
   headline?: string;
   endpoint?: string;
+  agentKey?: string;
+  sessionId?: string;
+  payloadJson?: string;
   authToken?: string;
   relayConfig?: Object;
   manifestJson?: string;
@@ -19,6 +22,43 @@ interface PickerCommand {
   buildId?: string;
   manual?: boolean;
 }
+
+export interface SessionCacheBridgeHandlers {
+  getSession: (endpoint: string, agentKey: string, sessionId: string) => Object | null;
+  putSession: (payloadJson: string) => Object | null;
+  getSummaries: (endpoint: string) => Object | null;
+  putSummaries: (endpoint: string, payloadJson: string) => Object | null;
+  evict: () => number;
+}
+
+type SessionCacheActionFn = (command: PickerCommand, handlers: SessionCacheBridgeHandlers) => string;
+
+const SESSION_CACHE_ACTION_HANDLERS: Record<string, SessionCacheActionFn> = {
+  sessionCacheGet: (command, handlers) => JSON.stringify({
+    ok: true,
+    entry: handlers.getSession(
+      String(command.endpoint ?? ''),
+      String(command.agentKey ?? ''),
+      String(command.sessionId ?? ''),
+    ),
+  }),
+  sessionCachePut: (command, handlers) => JSON.stringify({
+    ok: true,
+    entry: handlers.putSession(String(command.payloadJson ?? '')),
+  }),
+  sessionCacheGetSummaries: (command, handlers) => JSON.stringify({
+    ok: true,
+    summaries: handlers.getSummaries(String(command.endpoint ?? '')),
+  }),
+  sessionCachePutSummaries: (command, handlers) => JSON.stringify({
+    ok: true,
+    summaries: handlers.putSummaries(String(command.endpoint ?? ''), String(command.payloadJson ?? '')),
+  }),
+  sessionCacheEvict: (_command, handlers) => JSON.stringify({
+    ok: true,
+    evicted: handlers.evict(),
+  }),
+};
 
 export class EndpointPickerBridge {
   private readonly openPicker: () => void;
@@ -39,6 +79,7 @@ export class EndpointPickerBridge {
   private readonly confirmUiOtaBootHealthy?: () => boolean;
   private readonly rollbackUiOta?: () => Object;
   private readonly applyPendingUiOta?: () => void;
+  private readonly sessionCache?: SessionCacheBridgeHandlers;
 
   constructor(
     openPicker: () => void,
@@ -59,6 +100,7 @@ export class EndpointPickerBridge {
     confirmUiOtaBootHealthy?: () => boolean,
     rollbackUiOta?: () => Object,
     applyPendingUiOta?: () => void,
+    sessionCache?: SessionCacheBridgeHandlers,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -78,6 +120,7 @@ export class EndpointPickerBridge {
     this.confirmUiOtaBootHealthy = confirmUiOtaBootHealthy;
     this.rollbackUiOta = rollbackUiOta;
     this.applyPendingUiOta = applyPendingUiOta;
+    this.sessionCache = sessionCache;
   }
 
   postCommand(json: string): string {
@@ -85,6 +128,11 @@ export class EndpointPickerBridge {
       throw new Error('原生命令必须是 JSON 字符串');
     }
     const command = JSON.parse(json) as PickerCommand | null;
+    const actionKey = typeof command?.action === 'string' ? command.action : '';
+    const cacheHandler = SESSION_CACHE_ACTION_HANDLERS[actionKey];
+    if (cacheHandler && command) {
+      return this.sessionCache ? cacheHandler(command, this.sessionCache) : '{"ok":false,"error":"session cache unavailable"}';
+    }
     switch (command?.action) {
       case 'openEndpointPicker': {
         this.openPicker();
