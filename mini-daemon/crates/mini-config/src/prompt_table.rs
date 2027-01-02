@@ -619,6 +619,23 @@ mod tests {
                 "role `{}` missing Ontology trigger table",
                 role.role_id
             );
+            assert!(
+                compiled.contains("Sole Owner & Default to Action"),
+                "role `{}` missing Sole Owner & Default to Action principle",
+                role.role_id
+            );
+            assert!(
+                compiled.contains("[Ownership]"),
+                "role `{}` missing [Ownership] Ontology trigger",
+                role.role_id
+            );
+            if matches!(role.role_id, "explicit" | "ceo") {
+                assert!(
+                    compiled.contains("Wake-Up Drive Loop"),
+                    "role `{}` missing Wake-Up Drive Loop",
+                    role.role_id
+                );
+            }
             for pat in forbidden {
                 assert!(
                     !compiled.contains(pat),
