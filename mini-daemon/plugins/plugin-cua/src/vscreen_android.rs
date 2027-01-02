@@ -139,13 +139,17 @@ async fn probe_adb(timeout_ms: u64) -> AdbProbe {
     }
 }
 
-fn select_device<'a>(probe: &'a AdbProbe, params: &'a Value) -> Result<(&'a Path, &'a str), RpcServiceError> {
+fn select_device<'a>(
+    method: &str,
+    probe: &'a AdbProbe,
+    params: &'a Value,
+) -> Result<(&'a Path, &'a str), RpcServiceError> {
     let bin = probe
         .bin
         .as_deref()
-        .ok_or_else(|| not_supported("adb", "adb binary not found (set HA_ADB_BIN or install platform-tools)"))?;
+        .ok_or_else(|| not_supported(method, "adb binary not found (set HA_ADB_BIN or install platform-tools)"))?;
     if probe.devices.is_empty() {
-        return Err(device_not_connected("adb"));
+        return Err(device_not_connected(method));
     }
     if let Some(requested) = opt_str(params, "serial").or_else(|| opt_str(params, "device")) {
         if let Some(found) = probe.devices.iter().find(|s| s.as_str() == requested) {
@@ -153,7 +157,7 @@ fn select_device<'a>(probe: &'a AdbProbe, params: &'a Value) -> Result<(&'a Path
         }
         return Err(RpcServiceError::new(
             ERR_ANDROID_DEVICE_NOT_CONNECTED,
-            format!("ANDROID_DEVICE_NOT_CONNECTED: device `{requested}` is not online"),
+            format!("ANDROID_DEVICE_NOT_CONNECTED: {method} device `{requested}` is not online"),
         ));
     }
     Ok((bin, probe.devices[0].as_str()))
@@ -161,10 +165,19 @@ fn select_device<'a>(probe: &'a AdbProbe, params: &'a Value) -> Result<(&'a Path
 
 fn validate_android_storage_path(raw: &str) -> Result<String, RpcServiceError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\0') {
+    if trimmed.is_empty()
+        || trimmed.contains(['\'', '\n', '\r', '\0'])
+        || trimmed.split('/').any(|seg| seg == "..")
+    {
         return Err(RpcServiceError::invalid_params("invalid Android storage path"));
     }
-    if !trimmed.starts_with("/sdcard") && !trimmed.starts_with("/storage/emulated/0") {
+    let allowed = ["/sdcard", "/storage/emulated/0"].iter().any(|root| {
+        trimmed == *root
+            || trimmed
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.starts_with('/'))
+    });
+    if !allowed {
         return Err(RpcServiceError::invalid_params(
             "Android storage path must stay under /sdcard or /storage/emulated/0",
         ));
@@ -251,32 +264,32 @@ pub async fn handle_route(
     let timeout_ms = opt_u64(&params, "timeoutMs").unwrap_or(15_000);
     match route.kind {
         RouteKind::AndroidStoragePolicy => {
-            return handle_host_config_route(route.method, "android-storage-policy.json", &params, platform_name);
+            handle_host_config_route(route.method, "android-storage-policy.json", &params, platform_name)
         }
         RouteKind::AndroidDeviceSecurity => {
-            return handle_host_config_route(route.method, "android-device-security.json", &params, platform_name);
+            handle_host_config_route(route.method, "android-device-security.json", &params, platform_name)
         }
-        _ => {}
-    }
-
-    let probe = probe_adb(timeout_ms).await;
-    let adb_available = probe.bin.is_some();
-    let connected = !probe.devices.is_empty();
-
-    match route.kind {
-        RouteKind::VScreenStatus => Ok(json!({
-            "ok": true,
-            "method": route.method,
-            "platform": platform_name,
-            "available": false,
-            "supported": false,
-            "adbAvailable": adb_available,
-            "adbPath": probe.bin.as_ref().map(|p| p.display().to_string()),
-            "connectedDevices": probe.devices,
-            "probeError": probe.probe_error,
-            "reason": if connected { "NOT_SUPPORTED_ON_HOST" } else if adb_available { "ANDROID_DEVICE_NOT_CONNECTED" } else { "NOT_SUPPORTED_ON_HOST" },
-        })),
+        RouteKind::VScreenStatus => {
+            let probe = probe_adb(timeout_ms).await;
+            let adb_available = probe.bin.is_some();
+            let connected = !probe.devices.is_empty();
+            Ok(json!({
+                "ok": true,
+                "method": route.method,
+                "platform": platform_name,
+                "available": false,
+                "supported": false,
+                "adbAvailable": adb_available,
+                "adbPath": probe.bin.as_ref().map(|p| p.display().to_string()),
+                "connectedDevices": probe.devices,
+                "probeError": probe.probe_error,
+                "reason": if !connected && adb_available { "ANDROID_DEVICE_NOT_CONNECTED" } else { "NOT_SUPPORTED_ON_HOST" },
+            }))
+        }
         RouteKind::AndroidStatus => {
+            let probe = probe_adb(timeout_ms).await;
+            let adb_available = probe.bin.is_some();
+            let connected = !probe.devices.is_empty();
             let reason = if !adb_available {
                 Some("NOT_SUPPORTED_ON_HOST")
             } else if !connected {
@@ -298,29 +311,15 @@ pub async fn handle_route(
                 "reason": reason,
             }))
         }
-        RouteKind::VScreenAction => {
-            if !adb_available {
-                return Err(not_supported(route.method, "virtual screen requires Android host or ADB bridge"));
-            }
-            if !connected {
-                return Err(device_not_connected(route.method));
-            }
-            Err(not_supported(
-                route.method,
-                "virtual display bridge is not installed on connected device",
-            ))
-        }
-        RouteKind::AndroidBridgeRequired => {
-            if !adb_available {
-                return Err(not_supported(route.method, "adb binary not available on host"));
-            }
-            if !connected {
-                return Err(device_not_connected(route.method));
-            }
-            Err(not_supported(
-                route.method,
-                "operation requires the Android device agent bridge",
-            ))
+        RouteKind::VScreenAction | RouteKind::AndroidBridgeRequired => {
+            let probe = probe_adb(timeout_ms).await;
+            let (_bin, serial) = select_device(route.method, &probe, &params)?;
+            let detail = if route.kind == RouteKind::VScreenAction {
+                format!("virtual display bridge is not installed on connected device `{serial}`")
+            } else {
+                format!("operation requires the Android device agent bridge on `{serial}`")
+            };
+            Err(not_supported(route.method, &detail))
         }
         RouteKind::AndroidSandboxExec => {
             let cmd = opt_str(&params, "command")
@@ -332,7 +331,8 @@ pub async fn handle_route(
                     format!("host safety red-line blocked command: {cmd}"),
                 ));
             }
-            let (bin, serial) = select_device(&probe, &params)?;
+            let probe = probe_adb(timeout_ms).await;
+            let (bin, serial) = select_device(route.method, &probe, &params)?;
             let res = run_adb_shell(bin, serial, cmd, timeout_ms).await?;
             Ok(json!({
                 "ok": res["ok"],
@@ -344,29 +344,29 @@ pub async fn handle_route(
             }))
         }
         RouteKind::AndroidStorageUsage => {
-            let (bin, serial) = select_device(&probe, &params)?;
             let target = validate_android_storage_path(opt_str(&params, "path").unwrap_or("/sdcard"))?;
+            let probe = probe_adb(timeout_ms).await;
+            let (bin, serial) = select_device(route.method, &probe, &params)?;
             let shell_cmd = format!("du -sk '{target}'");
             run_adb_shell(bin, serial, &shell_cmd, timeout_ms).await
         }
         RouteKind::AndroidStorageList => {
-            let (bin, serial) = select_device(&probe, &params)?;
             let target = validate_android_storage_path(opt_str(&params, "path").unwrap_or("/sdcard"))?;
+            let probe = probe_adb(timeout_ms).await;
+            let (bin, serial) = select_device(route.method, &probe, &params)?;
             let shell_cmd = format!("ls -la '{target}'");
             run_adb_shell(bin, serial, &shell_cmd, timeout_ms).await
         }
         RouteKind::AndroidStorageRead => {
-            let (bin, serial) = select_device(&probe, &params)?;
             let target = validate_android_storage_path(
                 opt_str(&params, "path")
                     .ok_or_else(|| RpcServiceError::invalid_params("missing `path` parameter"))?,
             )?;
             let max_bytes = opt_u64(&params, "maxBytes").unwrap_or(65_536).clamp(1, 262_144);
+            let probe = probe_adb(timeout_ms).await;
+            let (bin, serial) = select_device(route.method, &probe, &params)?;
             let shell_cmd = format!("head -c {max_bytes} '{target}'");
             run_adb_shell(bin, serial, &shell_cmd, timeout_ms).await
-        }
-        RouteKind::AndroidStoragePolicy | RouteKind::AndroidDeviceSecurity => {
-            Err(not_supported(route.method, "unreachable config route"))
         }
     }
 }
@@ -415,6 +415,7 @@ mod tests {
             .await
             .expect_err("must fail honestly");
         assert_eq!(err_missing.code, ERR_NOT_SUPPORTED_ON_HOST);
+        assert!(err_missing.message.contains("vscreen.create"));
 
         // Case 2: adb present, 0 devices -> ANDROID_DEVICE_NOT_CONNECTED
         let adb_empty = make_fake_adb(&tmp, "adb-empty", "#!/bin/sh\necho 'List of devices attached'\necho ''\n");
@@ -428,6 +429,7 @@ mod tests {
         .await
         .expect_err("must report disconnected");
         assert_eq!(err_empty.code, ERR_ANDROID_DEVICE_NOT_CONNECTED);
+        assert!(err_empty.message.contains("android.sandbox.exec"));
 
         // Case 3: adb present with device -> real shell exec + path guard + dangerous cmd block
         let adb_live = make_fake_adb(
@@ -456,14 +458,31 @@ mod tests {
         .await
         .is_err());
 
-        assert!(handle_route(
-            lookup_route("android.storage_read").expect("route"),
-            json!({ "path": "/etc/passwd" }),
-            false,
-            "macos",
-        )
-        .await
-        .is_err());
+        for bad_path in [
+            "/etc/passwd",
+            "/sdcard2/secret",
+            "/storage/emulated/01/secret",
+            "/sdcard/'; id #",
+            "/sdcard/ok\nid",
+            "/sdcard/ok\rid",
+            "/sdcard/../etc/passwd",
+        ] {
+            assert!(
+                handle_route(
+                    lookup_route("android.storage_read").expect("route"),
+                    json!({ "path": bad_path }),
+                    false,
+                    "macos",
+                )
+                .await
+                .is_err(),
+                "must reject unsafe Android storage path: {bad_path:?}"
+            );
+        }
+        assert!(validate_android_storage_path("/sdcard").is_ok());
+        assert!(validate_android_storage_path("/sdcard/Download/a.txt").is_ok());
+        assert!(validate_android_storage_path("/storage/emulated/0").is_ok());
+        assert!(validate_android_storage_path("/storage/emulated/0/Download/a.txt").is_ok());
 
         let bridge_err = handle_route(
             lookup_route("android.a11y.action").expect("route"),
@@ -474,6 +493,7 @@ mod tests {
         .await
         .expect_err("bridge required");
         assert_eq!(bridge_err.code, ERR_NOT_SUPPORTED_ON_HOST);
+        assert!(bridge_err.message.contains("android.a11y.action"));
 
         // Storage policy read/write persists under dataRoot with honest enforcementSupported=false
         let put_pol = handle_route(

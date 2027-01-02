@@ -7,6 +7,7 @@
 
 mod stdio_client;
 
+use appsdk_table_engine::find_rule;
 use mini_config::{PluginKind, PluginRiskTier};
 use plugin_common::{
     atomic_write_json_file, build_meta, http_post_json_plain, is_hermetic_mode, now_ms, opt_str,
@@ -200,7 +201,9 @@ async fn handle_method(
         "live"
     };
 
-    if let Some((_, kind)) = MCP_SUB_MUTATION_TABLE.iter().find(|(m, _)| *m == method) {
+    if let Some((_, kind)) = find_rule(MCP_SUB_MUTATION_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("subscription table error: {e}")))?
+    {
         let id = opt_str(&params, "id")
             .or_else(|| opt_str(&params, "subscriptionId"))
             .ok_or_else(|| RpcServiceError::invalid_params("missing `id` or `subscriptionId`"))?;
