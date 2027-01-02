@@ -136,6 +136,15 @@ pub trait ToolRuntimeHooks: Send + Sync {
     fn ledger_op(&self, op: &str, args: &Value) -> Result<Value, String>;
 }
 
+/// Return the first non-empty (trimmed) string value among `keys`.
+pub(crate) fn first_non_empty_str<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| {
+        args.get(*k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    })
+}
+
 /// Outcome returned by executing a single tool primitive.
 #[derive(Debug, Clone)]
 pub struct ToolDispatchResult {
@@ -190,34 +199,29 @@ pub async fn execute_tool_v2(
         "turn.end" => ToolDispatchResult::ok_end(json!({
             "ended": true,
             "summary": args.get("summary").and_then(Value::as_str).unwrap_or(""),
-            "status": args.get("status").and_then(Value::as_str).unwrap_or("completed"),
+            "status": first_non_empty_str(args, &["status"]).unwrap_or("completed"),
         })),
         "swarm.spawn" => {
-            let title = args.get("title").and_then(Value::as_str).unwrap_or("Child Task").to_string();
-            let directive = args.get("directive").or_else(|| args.get("prompt")).and_then(Value::as_str).unwrap_or("").to_string();
+            let title = first_non_empty_str(args, &["title"]).unwrap_or("Child Task").to_string();
+            let directive = first_non_empty_str(args, &["directive", "prompt"]).unwrap_or("").to_string();
             if directive.trim().is_empty() {
                 return ToolDispatchResult::err(json!({ "error": "swarm.spawn requires a non-empty `directive`" }));
             }
-            let project_id = args.get("projectId").and_then(Value::as_str).map(ToOwned::to_owned).or_else(|| ctx.project_id.clone());
-            let owner = args
-                .get("owner")
-                .or_else(|| args.get("agentKey"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let subagent_role = args.get("subagentRole").and_then(Value::as_str).map(ToOwned::to_owned);
-            let task_kind = args.get("taskKind").and_then(Value::as_str).map(ToOwned::to_owned);
+            let project_id = first_non_empty_str(args, &["projectId"])
+                .map(ToOwned::to_owned)
+                .or_else(|| ctx.project_id.clone());
+            let owner = first_non_empty_str(args, &["owner", "agentKey"]).map(ToOwned::to_owned);
+            let subagent_role = first_non_empty_str(args, &["subagentRole"]).map(ToOwned::to_owned);
+            let task_kind = first_non_empty_str(args, &["taskKind"]).map(ToOwned::to_owned);
             let bug_ids = args
                 .get("bugIds")
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
                 .unwrap_or_default();
-            let workspace_cwd = args
-                .get("workspaceCwd")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
+            let workspace_cwd = first_non_empty_str(args, &["workspaceCwd"])
                 .map(ToOwned::to_owned)
                 .or_else(|| Some(ctx.workspace_root.display().to_string()));
-            let session_id = args.get("sessionId").and_then(Value::as_str).map(ToOwned::to_owned);
+            let session_id = first_non_empty_str(args, &["sessionId"]).map(ToOwned::to_owned);
             wrap_hook_res(ctx.hooks.spawn_child_task_with_meta(SpawnChildRequest {
                 parent_task_id: ctx.task_id.clone(),
                 title,
@@ -232,7 +236,7 @@ pub async fn execute_tool_v2(
             }))
         }
         "swarm.send" => {
-            let Some(target) = args.get("taskId").or_else(|| args.get("target")).and_then(Value::as_str) else {
+            let Some(target) = first_non_empty_str(args, &["taskId", "target"]) else {
                 return ToolDispatchResult::err(json!({ "error": "missing `taskId`" }));
             };
             let msg = args.get("message").and_then(Value::as_str).unwrap_or("");
@@ -240,10 +244,10 @@ pub async fn execute_tool_v2(
             wrap_hook_res(ctx.hooks.send_task_message(target, msg, steer, Some(&ctx.agent_key)))
         }
         "swarm.stop" => {
-            let Some(target) = args.get("taskId").or_else(|| args.get("target")).and_then(Value::as_str) else {
+            let Some(target) = first_non_empty_str(args, &["taskId", "target"]) else {
                 return ToolDispatchResult::err(json!({ "error": "missing `taskId`" }));
             };
-            let reason = args.get("reason").and_then(Value::as_str).unwrap_or("stopped by parent");
+            let reason = first_non_empty_str(args, &["reason"]).unwrap_or("stopped by parent");
             wrap_hook_res(ctx.hooks.stop_task(target, reason))
         }
         "swarm.op" => {
@@ -383,9 +387,13 @@ fn exec_write_file(args: &Value, ws: &Path) -> ToolDispatchResult {
 
 fn exec_edit_file(args: &Value, ws: &Path) -> ToolDispatchResult {
     let (Some(rel), Some(old_str), Some(new_str)) = (
-        args.get("path").and_then(Value::as_str),
-        args.get("target").or_else(|| args.get("old")).and_then(Value::as_str),
-        args.get("replacement").or_else(|| args.get("new")).and_then(Value::as_str),
+        first_non_empty_str(args, &["path"]),
+        first_non_empty_str(args, &["target", "old"]),
+        first_non_empty_str(args, &["replacement", "new"]).or_else(|| {
+            args.get("replacement")
+                .or_else(|| args.get("new"))
+                .and_then(Value::as_str)
+        }),
     ) else {
         return ToolDispatchResult::err(json!({ "error": "missing `path`, `target`, or `replacement`" }));
     };
@@ -628,7 +636,7 @@ async fn exec_plugin_bridge(plugins: &Arc<PluginHost>, args: &Value) -> ToolDisp
 }
 
 fn exec_ask_user(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
-    let question = args.get("question").and_then(Value::as_str).unwrap_or("Please clarify.").to_string();
+    let question = first_non_empty_str(args, &["question"]).unwrap_or("Please clarify.").to_string();
     let options = args
         .get("options")
         .and_then(Value::as_array)
@@ -655,13 +663,12 @@ fn exec_ask_user(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
 }
 
 fn exec_user_output(args: &Value, ctx: &ToolExecContext, present: bool) -> ToolDispatchResult {
-    let text = args
-        .get("text")
-        .or_else(|| args.get("message"))
-        .or_else(|| args.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let title = args.get("title").and_then(Value::as_str);
+    let Some(text) = first_non_empty_str(args, &["text", "message", "content"]) else {
+        return ToolDispatchResult::err(json!({
+            "error": "user.reply/user.present requires non-empty `text` or `content`"
+        }));
+    };
+    let title = first_non_empty_str(args, &["title"]);
     wrap_hook_res(ctx.hooks.deliver_user_reply(&ctx.task_id, &ctx.agent_key, text, present, title))
 }
 
@@ -712,7 +719,7 @@ fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult
 }
 
 async fn exec_code_op(args: &Value, ws: &Path) -> ToolDispatchResult {
-    let query = args.get("query").or_else(|| args.get("symbol")).and_then(Value::as_str).unwrap_or("");
+    let query = first_non_empty_str(args, &["query", "symbol"]).unwrap_or("");
     let sub = args.get("op").and_then(Value::as_str).unwrap_or("search");
     if let Ok(home) = std::env::var("HOME") {
         let nn_code = PathBuf::from(home).join(".local/bin/nn-code");

@@ -446,3 +446,87 @@ async fn empty_task_id_fallback_board_post_list_and_completion_hygiene() {
 
     rt.shutdown().await;
 }
+
+#[tokio::test]
+async fn empty_string_aliases_fallback_cleanly_and_block_empty_user_bubbles() {
+    let tmp = TempDir::new("empty-alias");
+    let rt = boot_rt(tmp.0.clone(), None).await;
+    let parent = rt
+        .create_task("Root".into(), "coord".into(), Some("proj-a".into()), Some("proj-a:explicit".into()))
+        .expect("create parent");
+    let ctx = make_ctx(&rt, &parent.task_id, "proj-a");
+
+    // 1. user.present with {"text": "", "content": "Real report"} must deliver "Real report".
+    let pres = execute_tool_v2(
+        "user.present",
+        &json!({ "text": "", "content": "Real report", "title": "Bug 清理结果" }),
+        &ctx,
+    )
+    .await;
+    assert!(pres.ok, "user.present failed: {:?}", pres.output);
+    assert_eq!(pres.output["text"], "Real report");
+
+    // 2. user.reply with all empty aliases must fail and NOT write an empty chat bubble.
+    let empty_reply = execute_tool_v2(
+        "user.reply",
+        &json!({ "text": "", "message": "   ", "content": "" }),
+        &ctx,
+    )
+    .await;
+    assert!(!empty_reply.ok);
+    let chat_path = tmp.0.join("chat").join("proj-a_explicit.jsonl");
+    let chat_text = fs::read_to_string(&chat_path).expect("read chat wal");
+    assert!(chat_text.contains("Real report"));
+    assert!(!chat_text.contains("\"content\":\"\""));
+
+    // 3. swarm.spawn skips empty owner/projectId/directive aliases cleanly.
+    let spawned = execute_tool_v2(
+        "swarm.spawn",
+        &json!({
+            "title": "Review Slice",
+            "owner": "",
+            "agentKey": "proj-a:reviewer",
+            "projectId": "",
+            "directive": "",
+            "prompt": "verify changes"
+        }),
+        &ctx,
+    )
+    .await;
+    assert!(spawned.ok, "swarm.spawn failed: {:?}", spawned.output);
+    assert_eq!(spawned.output["task"]["currentOwner"], "proj-a:reviewer");
+    assert_eq!(spawned.output["task"]["projectId"], "proj-a");
+    assert_eq!(spawned.output["task"]["directive"], "verify changes");
+    let cid = spawned.output["task"]["taskId"].as_str().expect("child id");
+
+    // 4. swarm.send skips empty taskId and uses target alias.
+    let sent = execute_tool_v2(
+        "swarm.send",
+        &json!({ "taskId": "", "target": cid, "message": "ping" }),
+        &ctx,
+    )
+    .await;
+    assert!(sent.ok, "swarm.send failed: {:?}", sent.output);
+
+    // 5. edit_file prefers non-empty `new` over empty `replacement`, while allowing explicit deletion.
+    let sample = tmp.0.join("sample.txt");
+    fs::write(&sample, "hello world").expect("write sample");
+    let ed1 = execute_tool_v2(
+        "edit_file",
+        &json!({ "path": sample.display().to_string(), "target": "world", "replacement": "", "new": "rust" }),
+        &ctx,
+    )
+    .await;
+    assert!(ed1.ok);
+    assert_eq!(fs::read_to_string(&sample).expect("read sample"), "hello rust");
+    let ed2 = execute_tool_v2(
+        "edit_file",
+        &json!({ "path": sample.display().to_string(), "target": " rust", "replacement": "" }),
+        &ctx,
+    )
+    .await;
+    assert!(ed2.ok);
+    assert_eq!(fs::read_to_string(&sample).expect("read sample"), "hello");
+
+    rt.shutdown().await;
+}

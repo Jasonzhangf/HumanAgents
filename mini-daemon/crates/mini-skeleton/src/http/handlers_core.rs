@@ -162,7 +162,7 @@ pub async fn create_task(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let title = body.get("title").and_then(Value::as_str).unwrap_or("New Task").to_string();
-    let directive = body.get("directive").or_else(|| body.get("message")).and_then(Value::as_str).unwrap_or("").to_string();
+    let directive = crate::tools::first_non_empty_str(&body, &["directive", "message"]).unwrap_or("").to_string();
     let project_id = body.get("projectId").and_then(Value::as_str).map(ToOwned::to_owned);
     let owner = body.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
     match rt.create_task(title, directive, project_id, owner) {
@@ -233,7 +233,7 @@ pub async fn task_steer(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let message = body.get("message").or_else(|| body.get("directive")).and_then(Value::as_str).unwrap_or("").to_string();
+    let message = crate::tools::first_non_empty_str(&body, &["message", "directive"]).unwrap_or("").to_string();
     let action = body.get("action").and_then(Value::as_str).unwrap_or("steer").to_string();
     if action == "stop" {
         rt.scheduler.stop(&id, &message);
@@ -287,7 +287,7 @@ pub async fn task_kernel_tool(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let tool = body.get("tool").or_else(|| body.get("name")).and_then(Value::as_str).unwrap_or("");
+    let tool = crate::tools::first_non_empty_str(&body, &["tool", "name"]).unwrap_or("");
     let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
     let ws = body
         .get("workspaceRoot")
@@ -322,12 +322,7 @@ pub async fn post_chat(
     if is_ui_chat {
         return super::handlers_parity::handle_ui_chat_submit(&rt, &body);
     }
-    let message = body
-        .get("input")
-        .or_else(|| body.get("text"))
-        .or_else(|| body.get("message"))
-        .or_else(|| body.get("prompt"))
-        .and_then(Value::as_str)
+    let message = crate::tools::first_non_empty_str(&body, &["input", "text", "message", "prompt"])
         .unwrap_or("")
         .to_string();
     let role = body.get("role").and_then(Value::as_str).unwrap_or("explicit").to_string();
@@ -648,9 +643,8 @@ pub async fn acp_handler(
     let rpc_id = body.get("id").cloned().unwrap_or(json!(1));
     let message = body
         .get("params")
-        .and_then(|p| p.get("prompt").or_else(|| p.get("message")))
-        .or_else(|| body.get("prompt").or_else(|| body.get("message")))
-        .and_then(Value::as_str)
+        .and_then(|p| crate::tools::first_non_empty_str(p, &["prompt", "message"]))
+        .or_else(|| crate::tools::first_non_empty_str(&body, &["prompt", "message"]))
         .unwrap_or("")
         .to_string();
     let req = TurnRequest {
