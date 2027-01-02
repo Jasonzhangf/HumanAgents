@@ -8,6 +8,8 @@ pub mod config_loader;
 pub mod error;
 pub(crate) mod idempotency;
 pub mod ledger;
+pub mod memory_store;
+pub mod retention;
 pub mod wal;
 pub(crate) mod wal_tail;
 
@@ -21,6 +23,16 @@ pub use aux_ledgers::ChatHistoryTailPage;
 pub use config_loader::{kernel_config_from_toml_map, load_rcc_config, parse_simple_toml};
 pub use error::{StoreError, StoreResult};
 pub use ledger::{EntityRecord, LeaseState, RuntimeSnapshot};
+pub use memory_store::{
+    advance_consolidation_watermark, delete_tagged_memory, list_tagged_memory_index,
+    load_consolidation_watermark, normalize_and_validate_memory_tags, read_tagged_memory_detail,
+    render_l1_memory_context, upsert_tagged_memory, ConsolidationWatermark, MemoryScope,
+    TaggedMemoryDetail, TaggedMemoryIndexRow, TaggedMemoryUpsert, CORE_MEMORY_TAGS,
+};
+pub use retention::{
+    is_interactive_chat_filename, offload_terminal_task_dir, run_retention_cleanup,
+    RetentionCleanupOptions, RetentionCleanupReport, DEFAULT_BACKSTOP_DAYS, DEFAULT_RETENTION_DAYS,
+};
 pub use wal::{
     parse_journal_lenient, parse_jsonl_crash_tolerant, CorruptLine, JsonlReplay, JsonlStore,
 };

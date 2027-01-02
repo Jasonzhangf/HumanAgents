@@ -451,6 +451,11 @@ impl JsonlStore {
             }
         }
         completed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        if completed.len() < 30 {
+            let need = 30 - completed.len();
+            completed.extend(crate::retention::load_cold_recent_closed_tasks(self, need, &folder));
+            completed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        }
         for task in completed.into_iter().take(30) {
             next.tasks.insert(task.task_id.clone(), task);
         }
@@ -671,7 +676,7 @@ impl JsonlStore {
 
     pub fn load_task(&self, task_id: &str) -> StoreResult<Option<TaskSnapshot>> {
         validate_safe_segment("task_id", task_id)?;
-        read_json_optional(&self.task_snapshot_path(task_id))
+        read_json_optional(&self.resolve_task_dir(task_id).join("snapshot.json"))
     }
 
     /// Atomic read-check-modify-write under the per-task path lock with epoch CAS.
