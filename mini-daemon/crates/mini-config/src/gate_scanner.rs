@@ -22,6 +22,7 @@ pub struct GateConfig {
     pub max_file_loc: usize,
     pub max_total_prod_loc: Option<usize>,
     pub enforce_zero_control_flow: bool,
+    pub enforce_no_wild_status_write: bool,
     pub g15_ratchet: &'static [(&'static str, usize)],
 }
 
@@ -32,6 +33,7 @@ impl GateConfig {
             max_file_loc: 1_000,
             max_total_prod_loc: None,
             enforce_zero_control_flow: false,
+            enforce_no_wild_status_write: false,
             g15_ratchet: &[],
         }
     }
@@ -42,6 +44,7 @@ impl GateConfig {
             max_file_loc: 1_000,
             max_total_prod_loc: None,
             enforce_zero_control_flow: true,
+            enforce_no_wild_status_write: false,
             g15_ratchet: &[],
         }
     }
@@ -52,8 +55,14 @@ impl GateConfig {
             max_file_loc: 1_000,
             max_total_prod_loc: Some(300),
             enforce_zero_control_flow: false,
+            enforce_no_wild_status_write: false,
             g15_ratchet: &[],
         }
+    }
+
+    pub const fn with_no_wild_status_write(mut self) -> Self {
+        self.enforce_no_wild_status_write = true;
+        self
     }
 
     pub const fn with_g15_ratchet(mut self, ratchet: &'static [(&'static str, usize)]) -> Self {
@@ -336,6 +345,22 @@ fn contains_prod_panic(line: &str) -> bool {
 
 fn contains_prod_allow(line: &str) -> bool {
     line.contains("#[allow(")
+}
+
+const STATUS_WRITE_EXEMPT: &[&str] = &["projection.rs", "boot_recovery.rs", "http/cua_mcp_routes.rs"];
+
+fn contains_wild_status_write(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(pos) = rest.find(".status") {
+        let after = &rest[pos + ".status".len()..];
+        if !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            if let Some(eq) = after.trim_start().strip_prefix('=') {
+                if !eq.starts_with('=') && !eq.starts_with('>') { return true; }
+            }
+        }
+        rest = after;
+    }
+    false
 }
 
 fn detect_control_flow_keyword(line: &str) -> Option<&'static str> {
@@ -729,6 +754,8 @@ pub fn scan_crate(src_dir: &Path, cfg: &GateConfig) -> Vec<GateViolation> {
             }
         }
 
+        let check_status_write =
+            cfg.enforce_no_wild_status_write && !STATUS_WRITE_EXEMPT.contains(&rel.as_str());
         for (idx, line) in lines.iter().enumerate() {
             let line_no = idx + 1;
             if contains_let_discard(line) {
@@ -761,6 +788,14 @@ pub fn scan_crate(src_dir: &Path, cfg: &GateConfig) -> Vec<GateViolation> {
                     line: line_no,
                     rule: "G_NO_PROD_ALLOW",
                     detail: "forbidden `#[allow(...)]` suppression in production code".to_string(),
+                });
+            }
+            if check_status_write && contains_wild_status_write(line) {
+                violations.push(GateViolation {
+                    file: file.clone(),
+                    line: line_no,
+                    rule: "G_NO_WILD_STATUS_WRITE",
+                    detail: "forbidden direct `.status =` write outside projection/boot_recovery/cua_mcp_routes".to_string(),
                 });
             }
             if cfg.enforce_zero_control_flow {
@@ -951,5 +986,14 @@ mod inner_tests {
                 (16, "parse_ops".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn detects_wild_status_write_only_on_assignment() {
+        assert!(contains_wild_status_write("t.status = st;"));
+        assert!(contains_wild_status_write("if a == b { task.status=TaskStatus::Queued; }"));
+        assert!(!contains_wild_status_write("if t.status == TaskStatus::Queued {}"));
+        assert!(!contains_wild_status_write("t.status != x && t.status_code = 200;"));
+        assert!(!contains_wild_status_write("t.status => ok"));
     }
 }
