@@ -9,8 +9,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use mini_config::{
-    BoardEntry, BugStatus, ChatSessionRecord, MemoryEntryStatus, TaskStage, TaskStatus,
-    VaultSecretEntry,
+    BoardEntry, BugEvent, ChatSessionRecord, TaskEvent, TaskStage, TaskStatus, VaultSecretEntry,
 };
 use mini_operators::{
     op_route_adjudicate_chip, query_route_adjudicate_chip, DispatchRouteRequest,
@@ -179,15 +178,16 @@ async fn dispatch_kernel_op(
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| build_bug_record(id.to_string(), body));
-            if op_key == "bug.reopen" {
-                bug.status = BugStatus::Reopened;
-                bug.reopen_count = bug.reopen_count.saturating_add(1);
-            } else if body.get("status").and_then(Value::as_str) == Some("resolved") || op_key == "bug.resolve" {
-                bug.status = BugStatus::Resolved;
-            } else if body.get("status").and_then(Value::as_str) == Some("closed") || op_key == "bug.close" {
-                bug.status = BugStatus::Closed;
-            } else if op_key == "bug.start" {
-                bug.status = BugStatus::InProgress;
+            let bug_event = mini_operators::resolve_bug_event(op_key).or_else(|| {
+                body.get("status")
+                    .and_then(Value::as_str)
+                    .and_then(mini_operators::resolve_bug_event)
+            });
+            if let Some(ev) = bug_event {
+                mini_operators::apply_bug_event(&mut bug.status, ev);
+                if ev == BugEvent::Reopen {
+                    bug.reopen_count = bug.reopen_count.saturating_add(1);
+                }
             }
             if let Some(res) = body.get("resolution").and_then(Value::as_str) {
                 bug.resolution = Some(res.to_string());
@@ -202,10 +202,8 @@ async fn dispatch_kernel_op(
                 return super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts);
             }
             if let Some(mut mem) = rt.store.snapshot().memory.get(id).cloned() {
-                if op_key == "memory.approve" {
-                    mem.status = MemoryEntryStatus::Approved;
-                } else if op_key == "memory.remove" {
-                    mem.status = MemoryEntryStatus::Rejected;
+                if let Some(ev) = mini_operators::resolve_memory_event(op_key) {
+                    mini_operators::apply_memory_event(&mut mem.status, ev);
                 }
                 mem.updated_at = ts;
                 let saved = rt.append_memory(mem).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -392,7 +390,7 @@ async fn dispatch_kernel_op(
                     .cas_update_task(target_task, existing.owner_epoch, |t| {
                         t.pending_ask = None;
                         t.pending_approval = None;
-                        t.status = TaskStatus::Queued;
+                        mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
                         t.stage = TaskStage::Dispatching;
                     })
                     .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;

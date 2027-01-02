@@ -3,6 +3,7 @@
 
 use crate::runtime::MiniRuntime;
 use mini_config::entities::{JournalEntry, TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::TaskEvent;
 use mini_config::tables_board_ticket::BoardLane;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,7 +75,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.pending_approval = None;
         task.extra.remove("pausedFreeze");
     } else if entry.kind == "task.waiting" {
-        task.status = TaskStatus::Waiting;
+        mini_operators::apply_task_event(&mut task.status, TaskEvent::YieldWait);
         task.stage = TaskStage::WaitingUser;
         if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
             task.pending_ask = Some(pa);
@@ -93,7 +94,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             .and_then(|v| serde_json::from_value(v).ok())
         {
             task.pending_ask = Some(pa);
-            task.status = TaskStatus::Waiting;
+            mini_operators::apply_task_event(&mut task.status, TaskEvent::YieldWait);
             task.stage = TaskStage::WaitingUser;
         }
     } else if entry.kind == "checkpoint" {
@@ -133,7 +134,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
             }
         }
     } else if entry.kind == "task.accepted" {
-        task.status = TaskStatus::Succeeded;
+        mini_operators::apply_task_event(&mut task.status, TaskEvent::Complete);
         task.stage = TaskStage::Closed;
         task.pending_ask = None;
         task.pending_approval = None;
@@ -142,7 +143,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.pending_approval = None;
         let is_paused = d.get("paused").and_then(Value::as_bool) == Some(true)
             || d.get("stage").and_then(Value::as_str) == Some("dispatching");
-        task.status = TaskStatus::Stopped;
+        mini_operators::apply_task_event(&mut task.status, TaskEvent::Stop);
         if is_paused {
             task.stage = TaskStage::Dispatching;
             task.extra.insert("pausedFreeze".to_string(), Value::Bool(true));

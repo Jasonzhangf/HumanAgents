@@ -11,7 +11,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
 use futures_util::stream::Stream;
 use mini_config::{
-    TaskStatus, WorkspaceRecord, CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
+    TaskEvent, TaskStatus, WorkspaceRecord, CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
     HTTP_ROUTE_MANIFEST, KERNEL_VERSION, TOOL_SCHEMA_V2_MANIFEST,
 };
 use mini_store::RuntimeSnapshot;
@@ -285,7 +285,7 @@ pub async fn task_steer(
         Ok(entry) => {
             if action == "stop" {
                 if let Some(mut task) = rt.store.snapshot().tasks.get(&id).cloned() {
-                    task.status = TaskStatus::Stopped;
+                    mini_operators::apply_task_event(&mut task.status, TaskEvent::Stop);
                     task.owner_epoch = task.owner_epoch.saturating_add(1);
                     task.updated_at = now_rfc3339();
                     if let Err(err) = rt.upsert_task(task) {

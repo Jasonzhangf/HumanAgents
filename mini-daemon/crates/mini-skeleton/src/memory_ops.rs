@@ -3,7 +3,7 @@
 
 use crate::runtime::MiniRuntime;
 use crate::turn_telemetry::truncate_chars;
-use mini_config::{BoardEntry, BugStatus, MemoryEntryStatus};
+use mini_config::{BoardEntry, MemoryEntryStatus};
 use mini_store::memory_store::{
     advance_consolidation_watermark, delete_tagged_memory, list_tagged_memory_index,
     read_tagged_memory_detail, render_l1_memory_context, upsert_tagged_memory, MemoryScope,
@@ -86,17 +86,6 @@ const LEDGER_OP_TABLE: &[LedgerOpRoute] = &[
     ticket_route("ticket.triage", "ticket.triage", false),
     ticket_route("ticket.start", "ticket.start", false),
     ticket_route("ticket.audit", "ticket.audit", false),
-];
-
-// @table:decisions object=BugStatusRule module=memory_ops
-struct BugStatusRule {
-    label: &'static str,
-    status: BugStatus,
-}
-
-const BUG_STATUS_TABLE: &[BugStatusRule] = &[
-    BugStatusRule { label: "resolved", status: BugStatus::Resolved },
-    BugStatusRule { label: "closed", status: BugStatus::Closed },
 ];
 
 // @table:decisions object=MemoryScopeRule module=memory_ops
@@ -224,8 +213,11 @@ fn handle_bug_update(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Resul
         .cloned()
         .unwrap_or_else(|| crate::tools::build_bug_record(id.to_string(), args));
     if let Some(st) = opt_trimmed(args, "status") {
-        if let Some(rule) = appsdk_table_engine::find_rule(BUG_STATUS_TABLE, |r| r.label == st)? {
-            bug.status = rule.status;
+        if let Some(ev) = mini_operators::resolve_bug_event(st) {
+            mini_operators::apply_bug_event(&mut bug.status, ev);
+            if ev == mini_config::BugEvent::Reopen {
+                bug.reopen_count = bug.reopen_count.saturating_add(1);
+            }
         }
     }
     bug.updated_at = crate::util::now_rfc3339();

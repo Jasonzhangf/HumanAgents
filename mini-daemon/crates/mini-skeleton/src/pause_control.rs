@@ -6,7 +6,7 @@
 use crate::projection::is_task_archived;
 use crate::runtime::MiniRuntime;
 use crate::util::{log_warn, now_rfc3339};
-use mini_config::{TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::{TaskEvent, TaskSnapshot, TaskStage, TaskStatus};
 use mini_operators::{
     evaluate_pause_entry_disposition, evaluate_pause_scope_reconcile, PauseEntryDisposition,
     PauseEntryFacts, PauseOp, PauseScope,
@@ -486,7 +486,7 @@ impl MiniRuntime {
             }
             let stamp = now_rfc3339();
             let updated = match self.cas_update_task_with_retry(tid, existing.owner_epoch, |t| {
-                t.status = TaskStatus::Stopped;
+                mini_operators::apply_task_event(&mut t.status, TaskEvent::Stop);
                 t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();
                 t.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
@@ -578,7 +578,7 @@ impl MiniRuntime {
             );
             let stamp = now_rfc3339();
             let updated = match self.cas_update_task_with_retry(&tid, existing.owner_epoch, |t| {
-                t.status = TaskStatus::Queued;
+                mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
                 t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();
                 t.extra.remove("pausedFreeze");

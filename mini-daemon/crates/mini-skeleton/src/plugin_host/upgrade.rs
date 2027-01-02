@@ -4,8 +4,8 @@
 
 use crate::util::{atomic_write_bytes, atomic_write_ptr, now_ms, read_ptr, validate_safe_id};
 use mini_config::{
-    PluginKind, PluginRiskTier, RehearsalReceipt, UpgradeInboxEntry, UpgradeInboxState,
-    UpgradeStatus,
+    PluginKind, PluginRiskTier, RehearsalReceipt, UpgradeEvent, UpgradeInboxEntry,
+    UpgradeInboxState, UpgradeStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -185,11 +185,11 @@ impl UpgradeManager {
             .find(|r| r.request_id == request_id)
             .ok_or_else(|| format!("upgrade request not found: {request_id}"))?;
         if approve {
-            entry.status = UpgradeStatus::Approved;
+            mini_operators::apply_upgrade_event(&mut entry.status, UpgradeEvent::Approve);
             entry.approved_at_ms = Some(ts);
             entry.reject_reason = None;
         } else {
-            entry.status = UpgradeStatus::Rejected;
+            mini_operators::apply_upgrade_event(&mut entry.status, UpgradeEvent::Reject);
             entry.reject_reason = reason;
         }
         entry.decided_by = Some(actor.to_string());
