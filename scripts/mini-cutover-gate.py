@@ -563,6 +563,23 @@ def check_gate8_recovery_and_approval_integrity(base_url):
     return True, ", ".join(notes) + ", staleQueued=0, orphanWaiting=0"
 
 
+def _copy_journal_bounded(src_jp, dst_jp):
+    sz = os.path.getsize(src_jp)
+    if sz <= 512 * 1024:
+        shutil.copy2(src_jp, dst_jp)
+    else:
+        with open(src_jp, "rb") as rf:
+            first = rf.readline()
+            rf.seek(max(0, sz - 256 * 1024))
+            rf.readline()  # discard partial line
+            tail = rf.read()
+        with open(dst_jp, "wb") as wf:
+            wf.write(first)
+            wf.write(tail)
+        mt = os.path.getmtime(src_jp)
+        os.utime(dst_jp, (mt, mt))
+
+
 def build_shadow_root(live_root, shadow_root):
     os.makedirs(os.path.join(shadow_root, "tasks"), exist_ok=True)
     for fname in ["node.json", "workspaces.json", "config.toml", "inference-pause.json", "startup-inference-gate.json"]:
@@ -586,23 +603,45 @@ def build_shadow_root(live_root, shadow_root):
                 continue
             dst_dir = os.path.join(shadow_root, "tasks", tid)
             os.makedirs(dst_dir, exist_ok=True)
-            dst_jp = os.path.join(dst_dir, "journal.jsonl")
-            sz = os.path.getsize(jp)
-            if sz <= 512 * 1024:
-                shutil.copy2(jp, dst_jp)
-            else:
-                with open(jp, "rb") as rf:
-                    first = rf.readline()
-                    rf.seek(max(0, sz - 256 * 1024))
-                    rf.readline()  # discard partial line
-                    tail = rf.read()
-                with open(dst_jp, "wb") as wf:
-                    wf.write(first)
-                    wf.write(tail)
-                mt = os.path.getmtime(jp)
-                os.utime(dst_jp, (mt, mt))
+            _copy_journal_bounded(jp, os.path.join(dst_dir, "journal.jsonl"))
         except OSError:
             continue
+    cold_src = "/Volumes/extension/offload/humanagent/tasks"
+    if os.path.isdir(cold_src):
+        cold_candidates = []
+        for tid in os.listdir(cold_src):
+            jp = os.path.join(cold_src, tid, "journal.jsonl")
+            try:
+                if not os.path.isfile(jp):
+                    continue
+                mt = os.path.getmtime(jp)
+                if now - mt <= 7 * 86400:
+                    cold_candidates.append((mt, tid, jp))
+            except OSError:
+                continue
+        cold_candidates.sort(key=lambda item: item[0], reverse=True)
+        shadow_cold = os.path.join(shadow_root, "cold-tasks")
+        per_proj = {}
+        copied_total = 0
+        for _mt, tid, jp in cold_candidates:
+            if copied_total >= 200:
+                break
+            try:
+                with open(jp, "r", encoding="utf-8", errors="ignore") as rf:
+                    first = json.loads(rf.readline())
+                pid = first.get("projectId") or (first.get("data") or {}).get("projectId") or "global"
+            except Exception:
+                pid = "global"
+            if per_proj.get(pid, 0) >= 5:
+                continue
+            try:
+                dst_dir = os.path.join(shadow_cold, tid)
+                os.makedirs(dst_dir, exist_ok=True)
+                _copy_journal_bounded(jp, os.path.join(dst_dir, "journal.jsonl"))
+                per_proj[pid] = per_proj.get(pid, 0) + 1
+                copied_total += 1
+            except OSError:
+                continue
     # Do NOT copy active-tasks-index.json so we prove zero-loss recovery even with an empty/stale index!
 
 
@@ -622,6 +661,9 @@ def run_shadow_gates(binary, golden_dir):
     env["HA_DISABLE_QUEUE_PUMP"] = "1"
     env["HA_ZTERM_RELAY_URL_OVERRIDE"] = f"http://127.0.0.1:{relay.port}/relay/"
     env["HA_ZTERM_RELAY_TOKEN_OVERRIDE"] = "mock-token"
+    shadow_cold = os.path.join(shadow_root, "cold-tasks")
+    if os.path.isdir(shadow_cold):
+        env["HA_COLD_TASKS_DIR"] = shadow_cold
     proc = None
     results = []
     try:

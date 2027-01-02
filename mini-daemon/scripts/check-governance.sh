@@ -14,12 +14,12 @@ else
   TABLE_TOOL="${REPO_TABLE_TOOL}"
   TABLE_TOOL_MODE="repo"
 fi
-if [[ -x "${HOME}/.local/bin/chip-netlist" ]]; then
+if [[ -n "${CHIP_NETLIST_PATH:-}" ]]; then
+  CHIP_NETLIST_CMD=("python3" "${CHIP_NETLIST_PATH}" "build")
+elif [[ -x "${HOME}/.local/bin/chip-netlist" ]]; then
   CHIP_NETLIST_CMD=("${HOME}/.local/bin/chip-netlist" "build")
 elif command -v chip-netlist >/dev/null 2>&1; then
   CHIP_NETLIST_CMD=("chip-netlist" "build")
-elif command -v appsdk >/dev/null 2>&1; then
-  CHIP_NETLIST_CMD=("appsdk" "netlist" "build")
 else
   CHIP_NETLIST_CMD=("python3" "${ROOT}/../scripts/tools/chip-netlist.py" "build")
 fi
