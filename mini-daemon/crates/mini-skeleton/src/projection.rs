@@ -369,7 +369,7 @@ fn semantic_stage_label(status: TaskStatus, stage: TaskStage, archived: bool) ->
         (TaskStatus::ReadyForReview, _) | (_, TaskStage::ReadyForReview) => "待验收",
         (TaskStatus::Succeeded, _) => "已完成",
         (TaskStatus::Stopped, _) => "已停止",
-        (TaskStatus::Failed, _) => "执行失败",
+        (TaskStatus::Failed, _) => "已结束",
     }
 }
 

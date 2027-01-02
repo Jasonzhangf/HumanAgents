@@ -860,3 +860,125 @@ fn implicit_leader_and_stalled_running_task_never_render_state_anomaly_card() {
     assert!(!c3.contains("恢复继续"), "must never render 恢复继续 button for internal/stalled task: {c3}");
     assert!(!c3.contains("v2-live-stream-head is-error"), "must never mark stalled running task head as error: {c3}");
 }
+
+#[test]
+fn mini_daemon_last_error_wire_alias_renders_auto_recovery_without_failure_labels() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [{
+            "taskId": "task-last-err-1",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "currentOwner": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "传输层临时中断",
+            "status": "blocked",
+            "stage": "blocked_escalated",
+            "lastError": {
+                "code": "transport_timeout",
+                "message": "上游网关暂时超时，等待恢复",
+                "retryable": true,
+                "recoveryClass": "recoverable_infra"
+            },
+            "createdAt": "2027-01-01T01:00:00Z",
+            "updatedAt": "2027-01-01T01:05:00Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let c3 = render_c3();
+    let interactive_pane = c3
+        .split(r#"data-session-pane="interactive""#)
+        .nth(1)
+        .unwrap_or(&c3)
+        .split(r#"data-session-pane="board""#)
+        .next()
+        .unwrap_or(&c3);
+    assert!(
+        interactive_pane.contains("等待自动恢复"),
+        "lastError with recoverable_infra must render 等待自动恢复: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains("上游网关暂时超时，等待恢复"),
+        "lastError message must be deserialized and displayed: {interactive_pane}"
+    );
+    for forbidden in ["任务执行失败", "执行失败", "已失败"] {
+        assert!(
+            !interactive_pane.contains(forbidden),
+            "must never render human-facing failure label '{forbidden}': {interactive_pane}"
+        );
+    }
+}
+
+#[test]
+fn legacy_failed_and_blocked_without_error_never_render_failure_labels() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [
+            {
+                "taskId": "task-leg-fail",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "currentOwner": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "历史中断任务",
+                "status": "failed",
+                "stage": "blocked_escalated",
+                "createdAt": "2027-01-01T02:00:00Z",
+                "updatedAt": "2027-01-01T02:05:00Z"
+            },
+            {
+                "taskId": "task-leg-blk",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "currentOwner": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "历史暂停任务",
+                "status": "blocked",
+                "stage": "blocked_escalated",
+                "createdAt": "2027-01-01T02:10:00Z",
+                "updatedAt": "2027-01-01T02:15:00Z"
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let c3 = render_c3();
+    let interactive_pane = c3
+        .split(r#"data-session-pane="interactive""#)
+        .nth(1)
+        .unwrap_or(&c3)
+        .split(r#"data-session-pane="board""#)
+        .next()
+        .unwrap_or(&c3);
+    assert!(
+        interactive_pane.contains("传输或运行中断，请查看轨迹了解详情。"),
+        "failed without error must use interruption copy: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains("当前执行暂停，等待处理，请查看轨迹了解详情。"),
+        "blocked without error must use paused/waiting copy: {interactive_pane}"
+    );
+    for forbidden in ["任务执行失败", "执行失败", "已失败"] {
+        assert!(
+            !interactive_pane.contains(forbidden),
+            "legacy failed/blocked without error must never render '{forbidden}': {interactive_pane}"
+        );
+    }
+}

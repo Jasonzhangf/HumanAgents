@@ -128,7 +128,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             "type": "object",
             "properties": {
                 "summary": { "type": "string", "description": "Final summary of the turn outcome." },
-                "status": { "type": "string", "description": "Completion status (e.g. completed, blocked)." }
+                "status": { "type": "string", "description": "Completion status (e.g. completed, handed_off, blocked_candidate). Workers never self-block or self-fail: submit blocked_candidate to @your leader; top-level leaders must call ask.user only when human input is genuinely required." }
             },
             "required": ["summary"]
         }),
