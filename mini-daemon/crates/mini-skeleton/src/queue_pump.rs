@@ -31,20 +31,19 @@ pub(crate) use crate::queue_watchdog::{extract_project_dispatch_override, format
 
 fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
     let agent_key = infer_task_agent_key(task);
-    let role = task
+    let raw_role = task
         .extra
         .get("subagentRole")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             agent_key
                 .rsplit(':')
                 .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("explicit")
-                .to_string()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("reviewer")
         });
+    let role = crate::g15_tables::normalize_runtime_role(raw_role).to_string();
     (agent_key, role)
 }
 
@@ -304,26 +303,36 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                     guard.remove(&task.task_id);
                 }
                 let (agent_key, role) = infer_agent_and_role(&task);
+                // Fail-closed FSM + WAL-before-memory: reject dispatch before registering active,
+                // changing stage/epoch, updating memory, publishing SSE, or spawning execution.
+                let next_epoch = task.owner_epoch.saturating_add(1);
+                let updated = match MiniRuntime::try_apply_mem_durable(
+                    &rt.store,
+                    &task,
+                    TaskEvent::Dispatch,
+                    "task.started",
+                    BTreeMap::from([
+                        ("holder".to_string(), json!(agent_key)),
+                        ("ownerEpoch".to_string(), json!(next_epoch)),
+                    ]),
+                    |t| {
+                        t.stage = TaskStage::Executing;
+                        t.current_owner = agent_key.clone();
+                        t.owner_epoch = next_epoch;
+                        t.updated_at = now_rfc3339();
+                    },
+                ) {
+                    Ok(u) => u,
+                    Err(err) => {
+                        log_warn(&format!("queue_pump dispatch rejected for {}", task.task_id), err);
+                        continue;
+                    }
+                };
+                task = updated;
                 let sig_rx = rt.scheduler.register_active(
                     &task.task_id,
                     task.project_id.clone(),
                     agent_key.clone(),
-                );
-                if let Err(err) =
-                    mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Dispatch)
-                {
-                    crate::util::log_warn("fsm task transition rejected", err);
-                }
-                task.stage = TaskStage::Executing;
-                task.current_owner = agent_key.clone();
-                task.owner_epoch = task.owner_epoch.saturating_add(1);
-                task.updated_at = now_rfc3339();
-                rt.store.update_task_in_memory(task.clone());
-                append_lifecycle_event(
-                    &rt,
-                    &task.task_id,
-                    "task.started",
-                    BTreeMap::from([("holder".to_string(), json!(agent_key))]),
                 );
                 publish_task_state(&rt, &task);
 

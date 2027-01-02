@@ -19,10 +19,31 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 
-fn append_ev(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String, Value>) {
-    if let Err(err) = rt.store.append_journal_entry(task_id, kind, data) {
-        log_warn(&format!("turn_settlement append {kind} for {task_id}"), err);
-    }
+/// Fail-closed FSM transition + WAL-before-memory commit helper for `turn_settlement`.
+/// Rejects illegal FSM transitions or WAL write errors without mutating stage, memory, or SSE.
+fn commit_transition_durable<F>(
+    rt: &MiniRuntime,
+    latest: &mut TaskSnapshot,
+    event: TaskEvent,
+    journal_kind: &str,
+    journal_data: BTreeMap<String, Value>,
+    mutate: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&mut TaskSnapshot),
+{
+    let updated = MiniRuntime::try_apply_mem_durable(
+        &rt.store,
+        latest,
+        event,
+        journal_kind,
+        journal_data,
+        mutate,
+    )?;
+    *latest = updated;
+    rt.sync_active_tasks_index();
+    rt.publish_task_updated_inline(latest);
+    Ok(())
 }
 
 fn top_level_leader_for_project(project_id: Option<&str>) -> String {
@@ -168,42 +189,53 @@ pub async fn settle_dispatched_turn_ok(
 
     // 3. Explicit user stop (not restart freeze).
     if outcome.stopped {
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::Stop) {
-            log_warn("fsm task transition rejected", err);
+        if let Err(err) = commit_transition_durable(
+            rt,
+            &mut latest,
+            TaskEvent::Stop,
+            "task.stopped",
+            BTreeMap::new(),
+            |t| {
+                if t.stage == TaskStage::Closed {
+                    t.stage = TaskStage::Dispatching;
+                }
+            },
+        ) {
+            log_warn("turn_settlement stop rejected", err);
+            return;
         }
-        if latest.stage == TaskStage::Closed {
-            latest.stage = TaskStage::Dispatching;
-        }
-        append_ev(rt, &task_id, "task.stopped", BTreeMap::new());
-        commit_and_publish(rt, &latest);
         rt.offload_closed_task_best_effort(&task_id);
         return;
     }
 
     // 4. Pending human input / approval.
     if outcome.awaiting_human || latest.pending_ask.is_some() || latest.pending_approval.is_some() {
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::YieldWait) {
-            log_warn("fsm task transition rejected", err);
+        if let Err(err) = commit_transition_durable(
+            rt,
+            &mut latest,
+            TaskEvent::YieldWait,
+            "task.waiting",
+            BTreeMap::new(),
+            |t| t.stage = TaskStage::WaitingUser,
+        ) {
+            log_warn("turn_settlement waiting rejected", err);
         }
-        latest.stage = TaskStage::WaitingUser;
-        append_ev(rt, &task_id, "task.waiting", BTreeMap::new());
-        commit_and_publish(rt, &latest);
         return;
     }
 
     // 5. Reached per-turn step cap without ending -> continue in next dispatch cycle.
     if outcome.hit_step_limit {
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::Resume) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::Dispatching;
-        append_ev(
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::Resume,
             "task.queued",
             BTreeMap::from([("reason".to_string(), json!("continue_after_step_limit"))]),
-        );
-        commit_and_publish(rt, &latest);
+            |t| t.stage = TaskStage::Dispatching,
+        ) {
+            log_warn("turn_settlement step_limit resume rejected", err);
+            return;
+        }
         rt.queue_notify.notify_one();
         return;
     }
@@ -214,52 +246,59 @@ pub async fn settle_dispatched_turn_ok(
             && outcome.tool_calls_executed == 0
             && outcome.turn_end_status.is_none());
     if is_empty_exit {
-        latest.retry_count = latest.retry_count.saturating_add(1);
-        match mini_operators::eval_transient_retry(latest.retry_count) {
+        let next_retry = latest.retry_count.saturating_add(1);
+        match mini_operators::eval_transient_retry(next_retry) {
             Ok(out) if out.action != RetryDecisionAction::QuarantineTask => {
+                if let Err(err) = commit_transition_durable(
+                    rt,
+                    &mut latest,
+                    TaskEvent::Resume,
+                    "task.retry",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!("empty_turn_output")),
+                        ("attempt".to_string(), json!(next_retry)),
+                    ]),
+                    |t| {
+                        t.retry_count = next_retry;
+                        t.stage = TaskStage::Dispatching;
+                    },
+                ) {
+                    log_warn("turn_settlement empty retry rejected", err);
+                    return;
+                }
                 cooldowns
                     .lock()
                     .await
                     .insert(task_id.clone(), now_ms().saturating_add(5_000));
-                if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::Resume) {
-                    log_warn("fsm task transition rejected", err);
-                }
-                latest.stage = TaskStage::Dispatching;
-                append_ev(
-                    rt,
-                    &task_id,
-                    "task.retry",
-                    BTreeMap::from([
-                        ("reason".to_string(), json!("empty_turn_output")),
-                        ("attempt".to_string(), json!(latest.retry_count)),
-                    ]),
-                );
             }
             _ => {
-                if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::EscalateBlock) {
-                    log_warn("fsm task transition rejected", err);
-                }
-                latest.stage = TaskStage::BlockedEscalated;
-                latest.last_error = Some(TaskErrorInfo {
-                    code: "empty_turn_output".to_string(),
-                    message: "repeated empty turn output without progress".to_string(),
-                    retryable: true,
-                    recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
-                    extra: BTreeMap::new(),
-                });
-                append_ev(
+                if let Err(err) = commit_transition_durable(
                     rt,
-                    &task_id,
+                    &mut latest,
+                    TaskEvent::EscalateBlock,
                     "task.blocked",
                     BTreeMap::from([
                         ("reason".to_string(), json!("empty_turn_output")),
                         ("recoveryClass".to_string(), json!("recoverable_infra")),
                         ("retryable".to_string(), json!(true)),
                     ]),
-                );
+                    |t| {
+                        t.retry_count = next_retry;
+                        t.stage = TaskStage::BlockedEscalated;
+                        t.last_error = Some(TaskErrorInfo {
+                            code: "empty_turn_output".to_string(),
+                            message: "repeated empty turn output without progress".to_string(),
+                            retryable: true,
+                            recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+                            extra: BTreeMap::new(),
+                        });
+                    },
+                ) {
+                    log_warn("turn_settlement empty escalate rejected", err);
+                    return;
+                }
             }
         }
-        commit_and_publish(rt, &latest);
         rt.queue_notify.notify_one();
         return;
     }
@@ -273,29 +312,29 @@ pub async fn settle_dispatched_turn_ok(
         crate::task_lifecycle::collect_inflight_descendants(&rt.store.snapshot().tasks, &task_id);
     if !inflight_children.is_empty() {
         let count = inflight_children.len();
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::YieldWait) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::WaitingUser;
-        latest
-            .extra
-            .insert("waitingReason".to_string(), json!("waiting_children"));
-        latest.extra.insert("activeChildCount".to_string(), json!(count));
-        latest.extra.insert(
-            "waitDetail".to_string(),
-            json!(format!("等待 {count} 个子任务完成")),
-        );
-        append_ev(
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::YieldWait,
             "task.waiting",
             BTreeMap::from([
                 ("reason".to_string(), json!("waiting_children")),
                 ("activeChildCount".to_string(), json!(count)),
                 ("activeChildren".to_string(), json!(inflight_children)),
             ]),
-        );
-        commit_and_publish(rt, &latest);
+            |t| {
+                t.stage = TaskStage::WaitingUser;
+                t.extra
+                    .insert("waitingReason".to_string(), json!("waiting_children"));
+                t.extra.insert("activeChildCount".to_string(), json!(count));
+                t.extra.insert(
+                    "waitDetail".to_string(),
+                    json!(format!("等待 {count} 个子任务完成")),
+                );
+            },
+        ) {
+            log_warn("turn_settlement waiting_children rejected", err);
+        }
         return;
     }
 
@@ -329,25 +368,10 @@ pub async fn settle_dispatched_turn_ok(
         if has_parent {
             let leader_key = leader_opt
                 .unwrap_or_else(|| top_level_leader_for_project(latest.project_id.as_deref()));
-            if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::SubmitReview) {
-                log_warn("fsm task transition rejected", err);
-            }
-            latest.stage = TaskStage::ReadyForReview;
-            latest.last_error = None;
-            latest
-                .extra
-                .insert("outcome".to_string(), json!("blocked_candidate"));
-            latest.extra.insert(
-                "blockedCandidate".to_string(),
-                json!({
-                    "reportedStatus": end_st,
-                    "leaderAgentKey": leader_key,
-                    "summary": final_summary,
-                }),
-            );
-            append_ev(
+            if let Err(err) = commit_transition_durable(
                 rt,
-                &task_id,
+                &mut latest,
+                TaskEvent::SubmitReview,
                 "task.handoff",
                 BTreeMap::from([
                     ("stage".to_string(), json!("ready_for_review")),
@@ -356,9 +380,25 @@ pub async fn settle_dispatched_turn_ok(
                     ("leaderAgentKey".to_string(), json!(leader_key)),
                     ("reason".to_string(), json!(final_summary)),
                 ]),
-            );
+                |t| {
+                    t.stage = TaskStage::ReadyForReview;
+                    t.last_error = None;
+                    t.extra
+                        .insert("outcome".to_string(), json!("blocked_candidate"));
+                    t.extra.insert(
+                        "blockedCandidate".to_string(),
+                        json!({
+                            "reportedStatus": end_st,
+                            "leaderAgentKey": leader_key,
+                            "summary": final_summary,
+                        }),
+                    );
+                },
+            ) {
+                log_warn("turn_settlement blocked_candidate submit_review rejected", err);
+                return;
+            }
             post_blocked_candidate_to_leader(rt, &latest, &leader_key, end_st, &final_summary);
-            commit_and_publish(rt, &latest);
             let handoff_text =
                 format!("@{leader_key} [blocked_candidate] (reported={end_st})\n{final_summary}");
             rt.handoff_completed_child_to_parent(&latest, "blocked_candidate", &handoff_text);
@@ -378,8 +418,7 @@ pub async fn settle_dispatched_turn_ok(
                     "summary": final_summary,
                 }),
             );
-            append_ev(
-                rt,
+            if let Err(err) = rt.store.append_journal_entry(
                 &task_id,
                 "task.handoff",
                 BTreeMap::from([
@@ -388,7 +427,9 @@ pub async fn settle_dispatched_turn_ok(
                     ("reportedStatus".to_string(), json!(end_st)),
                     ("reason".to_string(), json!(final_summary)),
                 ]),
-            );
+            ) {
+                log_warn("turn_settlement append blocked_candidate handoff", err);
+            }
             post_blocked_candidate_to_leader(rt, &latest, &leader_key, end_st, &final_summary);
         } else {
             latest.last_error = None;
@@ -407,38 +448,39 @@ pub async fn settle_dispatched_turn_ok(
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty())
         {
-            if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::SubmitReview) {
-                log_warn("fsm task transition rejected", err);
-            }
-            latest.stage = TaskStage::ReadyForReview;
-            latest.last_error = None;
-            latest.extra.insert("outcome".to_string(), json!(end_st));
-            append_ev(
+            if let Err(err) = commit_transition_durable(
                 rt,
-                &task_id,
+                &mut latest,
+                TaskEvent::SubmitReview,
                 "task.handoff",
                 BTreeMap::from([
                     ("stage".to_string(), json!("ready_for_review")),
                     ("outcome".to_string(), json!(end_st)),
                     ("reason".to_string(), json!(final_summary)),
                 ]),
-            );
-            commit_and_publish(rt, &latest);
+                |t| {
+                    t.stage = TaskStage::ReadyForReview;
+                    t.last_error = None;
+                    t.extra.insert("outcome".to_string(), json!(end_st));
+                },
+            ) {
+                log_warn("turn_settlement child submit_review rejected", err);
+                return;
+            }
             rt.handoff_completed_child_to_parent(&latest, end_st, &final_summary);
             rt.queue_notify.notify_one();
             return;
         }
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::YieldWait) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::WaitingUser;
-        append_ev(
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::YieldWait,
             "task.waiting",
             BTreeMap::from([("reason".to_string(), json!(end_st))]),
-        );
-        commit_and_publish(rt, &latest);
+            |t| t.stage = TaskStage::WaitingUser,
+        ) {
+            log_warn("turn_settlement non-clean wait rejected", err);
+        }
         return;
     }
 
@@ -449,33 +491,35 @@ pub async fn settle_dispatched_turn_ok(
     let has_pending_timer = load_pending_timer_task_ids(&rt.store).contains(&task_id);
     let has_exec_job = has_running_exec_job(rt, &task_id);
     if has_live_children || has_pending_timer || has_exec_job {
+        let count = blocking_children.len();
         let reason = if has_live_children {
-            let count = blocking_children.len();
-            latest
-                .extra
-                .insert("waitingReason".to_string(), json!("waiting_children"));
-            latest.extra.insert("activeChildCount".to_string(), json!(count));
-            latest.extra.insert(
-                "waitDetail".to_string(),
-                json!(format!("等待 {count} 个子任务完成")),
-            );
             "waiting_children"
         } else if has_pending_timer {
             "waiting_timer"
         } else {
             "waiting_managed_exec"
         };
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::YieldWait) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::WaitingUser;
-        append_ev(
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::YieldWait,
             "task.waiting",
             BTreeMap::from([("reason".to_string(), json!(reason))]),
-        );
-        commit_and_publish(rt, &latest);
+            |t| {
+                if has_live_children {
+                    t.extra
+                        .insert("waitingReason".to_string(), json!("waiting_children"));
+                    t.extra.insert("activeChildCount".to_string(), json!(count));
+                    t.extra.insert(
+                        "waitDetail".to_string(),
+                        json!(format!("等待 {count} 个子任务完成")),
+                    );
+                }
+                t.stage = TaskStage::WaitingUser;
+            },
+        ) {
+            log_warn("turn_settlement dep_guard wait rejected", err);
+        }
         return;
     }
 
@@ -495,18 +539,15 @@ pub async fn settle_dispatched_turn_ok(
         latest = refreshed;
     }
     if parked_for_verifier {
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::SubmitReview) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::ReadyForReview;
         let awaiting_verifier = latest
             .extra
             .get("awaitingVerifier")
             .cloned()
             .unwrap_or(Value::Null);
-        append_ev(
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::SubmitReview,
             "task.handoff",
             BTreeMap::from([
                 ("stage".to_string(), json!("ready_for_review")),
@@ -514,22 +555,25 @@ pub async fn settle_dispatched_turn_ok(
                 ("awaitingVerifier".to_string(), awaiting_verifier),
                 ("reason".to_string(), json!(final_summary)),
             ]),
-        );
-        commit_and_publish(rt, &latest);
+            |t| t.stage = TaskStage::ReadyForReview,
+        ) {
+            log_warn("turn_settlement verifier park rejected", err);
+            return;
+        }
         rt.queue_notify.notify_one();
         return;
     }
-    if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::Complete) {
-        log_warn("fsm task transition rejected", err);
-    }
-    latest.stage = TaskStage::Closed;
-    append_ev(
+    if let Err(err) = commit_transition_durable(
         rt,
-        &task_id,
+        &mut latest,
+        TaskEvent::Complete,
         "task.closed",
         BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
-    );
-    commit_and_publish(rt, &latest);
+        |t| t.stage = TaskStage::Closed,
+    ) {
+        log_warn("turn_settlement complete rejected", err);
+        return;
+    }
     rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
     let settled_children =
         crate::task_lifecycle::settle_ready_for_review_children_on_parent_close(rt, &task_id);
@@ -583,26 +627,28 @@ pub async fn settle_dispatched_turn_err(
             RetryDecisionAction::FailoverBackend => "failover_backend",
             _ => "retry_same_backend",
         };
-        cooldowns
-            .lock()
-            .await
-            .insert(task_id.clone(), now_ms().saturating_add(delay_ms));
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::Resume) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::Dispatching;
-        append_ev(
+        let attempt = latest.retry_count;
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::Resume,
             "task.retry",
             BTreeMap::from([
-                ("attempt".to_string(), json!(latest.retry_count)),
+                ("attempt".to_string(), json!(attempt)),
                 ("maxRetries".to_string(), json!(10)),
                 ("delayMs".to_string(), json!(delay_ms)),
                 ("action".to_string(), json!(action_str)),
                 ("error".to_string(), json!(err_message)),
             ]),
-        );
+            |t| t.stage = TaskStage::Dispatching,
+        ) {
+            log_warn("turn_settlement error retry rejected", err);
+            return;
+        }
+        cooldowns
+            .lock()
+            .await
+            .insert(task_id.clone(), now_ms().saturating_add(delay_ms));
         let scope = EventScope::from_project_agent(
             latest.project_id.as_deref(),
             Some(&latest.current_owner),
@@ -623,20 +669,21 @@ pub async fn settle_dispatched_turn_err(
         }
     } else {
         cooldowns.lock().await.remove(&task_id);
-        if let Err(err) = mini_operators::try_apply_task_event(&mut latest.status, TaskEvent::EscalateBlock) {
-            log_warn("fsm task transition rejected", err);
-        }
-        latest.stage = TaskStage::BlockedEscalated;
-        append_ev(
+        if let Err(err) = commit_transition_durable(
             rt,
-            &task_id,
+            &mut latest,
+            TaskEvent::EscalateBlock,
             "task.blocked",
             BTreeMap::from([
                 ("reason".to_string(), json!(err_message)),
                 ("recoveryClass".to_string(), json!("recoverable_infra")),
                 ("retryable".to_string(), json!(true)),
             ]),
-        );
+            |t| t.stage = TaskStage::BlockedEscalated,
+        ) {
+            log_warn("turn_settlement error escalate rejected", err);
+            return;
+        }
         if latest
             .parent_task_id
             .as_deref()
@@ -645,21 +692,13 @@ pub async fn settle_dispatched_turn_err(
             let leader_key = resolve_leader_agent_key(rt, &latest)
                 .unwrap_or_else(|| top_level_leader_for_project(latest.project_id.as_deref()));
             post_blocked_candidate_to_leader(rt, &latest, &leader_key, "retry_exhausted", err_message);
-            commit_and_publish(rt, &latest);
             let msg = format!("@{leader_key} [blocked_exhausted] {err_message}");
             rt.handoff_completed_child_to_parent(&latest, "blocked_exhausted", &msg);
             rt.queue_notify.notify_one();
             return;
         }
     }
-    commit_and_publish(rt, &latest);
     rt.queue_notify.notify_one();
-}
-
-fn commit_and_publish(rt: &MiniRuntime, task: &TaskSnapshot) {
-    rt.store.update_task_in_memory(task.clone());
-    rt.sync_active_tasks_index();
-    rt.publish_task_updated_inline(task);
 }
 
 /// Wait until a task watch channel receives `Stop` or `Freeze`.

@@ -240,6 +240,12 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
     if let Some(tc) = d.get("turnCount").and_then(Value::as_u64) {
         task.turn_count = task.turn_count.max(tc);
     }
+    if let Some(cc) = d.get("crashCount").and_then(Value::as_u64) {
+        task.crash_count = task.crash_count.max(cc as u32);
+    }
+    if let Some(q) = d.get("quarantined").and_then(Value::as_bool) {
+        task.quarantined = q;
+    }
     if let Some(arr) = d.get("bugIds").and_then(Value::as_array) {
         for v in arr {
             if let Some(s) = v.as_str() {

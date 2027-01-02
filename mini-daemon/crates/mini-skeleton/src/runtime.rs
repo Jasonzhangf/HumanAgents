@@ -12,8 +12,8 @@ use crate::util::{log_warn, now_ms, now_rfc3339};
 use arc_swap::ArcSwap;
 use mini_config::{
     BugRecord, DesignSession, EventScope, JournalEntry, KernelConfigFile, ManagedExecJob,
-    MemoryEntry, MemoryEntryStatus, RccConfigFile, SessionRecord, TaskCategory, TaskKind,
-    TaskSnapshot, TaskStage, TaskStatus, WorkspaceRecord,
+    MemoryEntry, MemoryEntryStatus, RccConfigFile, SessionRecord, TaskCategory, TaskEvent,
+    TaskKind, TaskSnapshot, TaskStage, TaskStatus, WorkspaceRecord,
 };
 use mini_store::{load_rcc_config, JsonlStore, RuntimeSnapshot};
 use serde::Serialize;
@@ -237,9 +237,7 @@ impl MiniRuntime {
                 }
             }
 
-            self.full_hydration_complete.store(true, Ordering::SeqCst);
-        crate::boot_recovery::finalize_post_hydration_recovery(self);
-        self.boot_ready.store(true, Ordering::SeqCst);
+            self.boot_ready.store(true, Ordering::SeqCst);
             let ver = self.bump_tasks_version();
             if let Err(err) = self.sse.publish(
                 "boot.ready",
@@ -631,7 +629,6 @@ impl MiniRuntime {
         task: TaskSnapshot,
         journal_kind: &str,
     ) -> Result<TaskSnapshot, String> {
-        self.store.save_task(&task).map_err(|e| e.to_string())?;
         let mut data = BTreeMap::from([
             ("title".to_string(), json!(task.title)),
             ("directive".to_string(), json!(task.directive)),
@@ -656,18 +653,20 @@ impl MiniRuntime {
         if let Some(le) = &task.last_error {
             data.insert("lastError".to_string(), json!(le));
         }
-        if let Err(err) = self.store.append_journal_entry(&task.task_id, journal_kind, data) {
-            log_warn(&format!("append {journal_kind} journal"), err);
-        }
+        // WAL-before-memory: persist journal entry before saving snapshot or updating memory/SSE.
+        self.store
+            .append_journal_entry(&task.task_id, journal_kind, data)
+            .map_err(|e| format!("WAL_APPEND_FAILED:{}:{journal_kind}:{e}", task.task_id))?;
         if journal_kind == "task.created" && task.status == TaskStatus::Queued {
-            if let Err(err) = self.store.append_journal_entry(
-                &task.task_id,
-                "task.queued",
-                BTreeMap::from([("reason".to_string(), json!("task_created"))]),
-            ) {
-                log_warn("append task.queued journal", err);
-            }
+            self.store
+                .append_journal_entry(
+                    &task.task_id,
+                    "task.queued",
+                    BTreeMap::from([("reason".to_string(), json!("task_created"))]),
+                )
+                .map_err(|e| format!("WAL_APPEND_FAILED:{}:task.queued:{e}", task.task_id))?;
         }
+        self.store.save_task(&task).map_err(|e| e.to_string())?;
         self.publish_task_updated_inline(&task);
         if task.status == TaskStatus::Queued {
             self.queue_notify.notify_one();
@@ -702,7 +701,7 @@ impl MiniRuntime {
                 .map(|p| format!("{p}:explicit"))
                 .unwrap_or_else(|| "global:ceo".to_string())
         });
-        let task = TaskSnapshot {
+        let mut task = TaskSnapshot {
             task_id,
             title,
             directive,
@@ -710,7 +709,7 @@ impl MiniRuntime {
             parent_task_id,
             ticket_id: None,
             bug_ids: Vec::new(),
-            status: TaskStatus::Queued,
+            status: TaskStatus::Created,
             stage: TaskStage::Dispatching,
             category: TaskCategory::Standard,
             kind: TaskKind::Work,
@@ -730,6 +729,8 @@ impl MiniRuntime {
             updated_at: ts,
             extra: BTreeMap::new(),
         };
+        mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Enqueue)
+            .map_err(|e| format!("FSM_TRANSITION_REJECTED:{}:Enqueue:{e}", task.task_id))?;
         self.upsert_task_with_event(task, "task.created")
     }
 

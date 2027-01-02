@@ -139,14 +139,29 @@ pub(crate) fn recover_task_map(
         // is eligible to resume automatically on boot.
         if is_paused_stop {
             if !task.directive.trim().is_empty() && !task.quarantined {
+                let mut next_status = task.status;
                 if let Err(err) =
-                    mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Resume)
+                    mini_operators::try_apply_task_event(&mut next_status, TaskEvent::Resume)
                 {
                     crate::util::log_warn("fsm task transition rejected", err);
+                    continue;
                 }
+                let next_epoch = task.owner_epoch.saturating_add(1);
+                if let Err(err) = store.append_journal_entry(
+                    &task.task_id,
+                    "task.queued",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!("boot_pause_cleared")),
+                        ("ownerEpoch".to_string(), json!(next_epoch)),
+                    ]),
+                ) {
+                    log_warn(&format!("boot_recovery append task.queued for {}", task.task_id), err);
+                    continue;
+                }
+                task.status = next_status;
                 task.stage = TaskStage::Dispatching;
                 task.extra.remove("pausedFreeze");
-                task.owner_epoch = task.owner_epoch.saturating_add(1);
+                task.owner_epoch = next_epoch;
                 report.requeued_tasks += 1;
                 resumed_ids.push(task.task_id.clone());
             }
@@ -169,6 +184,12 @@ pub(crate) fn recover_task_map(
             continue;
         }
 
+        let was_running = task.status == TaskStatus::Running;
+        let effective_crash_count = if was_running {
+            task.crash_count.saturating_add(1)
+        } else {
+            task.crash_count
+        };
         let waiting_human = task.status == TaskStatus::Waiting
             && (task.pending_ask.is_some() || task.pending_approval.is_some());
         let outcome = chip
@@ -177,7 +198,7 @@ pub(crate) fn recover_task_map(
                 mini_operators::BootReconcileRequest {
                     is_terminal: false,
                     waiting_human,
-                    crash_count: task.crash_count,
+                    crash_count: effective_crash_count,
                     retry_count: task.retry_count,
                     recent_startup_crashes: 0,
                     task_age_days: 0,
@@ -199,7 +220,7 @@ pub(crate) fn recover_task_map(
             && task.pending_ask.is_none()
             && task.pending_approval.is_none()
             && !task.directive.trim().is_empty()
-            && task.crash_count < tunables.poison_pill_crash_threshold;
+            && effective_crash_count < tunables.poison_pill_crash_threshold;
 
         let is_owner_review_resumable = task.status == TaskStatus::ReadyForReview
             && task.parent_task_id.is_none()
@@ -208,33 +229,77 @@ pub(crate) fn recover_task_map(
             && task.pending_approval.is_none()
             && !task.directive.trim().is_empty();
 
-        // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
+        // Fail-closed FSM + WAL-before-memory: persist crash_count/quarantined BEFORE mutating snapshot.
         if outcome.quarantine_poison_pill && !is_blocked_resumable {
-            task.quarantined = true;
+            let mut next_status = task.status;
             if let Err(err) =
-                mini_operators::try_apply_task_event(&mut task.status, TaskEvent::EscalateBlock)
+                mini_operators::try_apply_task_event(&mut next_status, TaskEvent::EscalateBlock)
             {
                 crate::util::log_warn("fsm task transition rejected", err);
+                continue;
             }
+            let next_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
+            if let Err(err) = store.append_journal_entry(
+                &task.task_id,
+                "poison.quarantined",
+                BTreeMap::from([
+                    ("crashCount".to_string(), json!(effective_crash_count)),
+                    ("quarantined".to_string(), json!(true)),
+                    ("ownerEpoch".to_string(), json!(next_epoch)),
+                ]),
+            ) {
+                log_warn(&format!("boot_recovery append poison.quarantined for {}", task.task_id), err);
+                continue;
+            }
+            task.crash_count = effective_crash_count;
+            task.quarantined = true;
+            task.status = next_status;
             task.stage = TaskStage::BlockedEscalated;
-            task.owner_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
+            task.owner_epoch = next_epoch;
             report.quarantined_tasks.push(task.task_id.clone());
-        } else if task.status == TaskStatus::Running
+        } else if was_running
             || (task.status == TaskStatus::Created && !task.directive.trim().is_empty())
             || is_orphan_waiting
             || is_blocked_resumable
             || is_owner_review_resumable
         {
+            let mut next_status = task.status;
+            if let Err(err) =
+                mini_operators::try_apply_task_event(&mut next_status, TaskEvent::Resume)
+            {
+                crate::util::log_warn("fsm task transition rejected", err);
+                continue;
+            }
+            let (ev_kind, ev_data) = if was_running {
+                (
+                    "task.lease_recovered",
+                    BTreeMap::from([
+                        ("crashCount".to_string(), json!(effective_crash_count)),
+                        ("ownerEpoch".to_string(), json!(outcome.next_epoch)),
+                    ]),
+                )
+            } else {
+                (
+                    "task.queued",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!("boot_recovery")),
+                        ("ownerEpoch".to_string(), json!(outcome.next_epoch)),
+                    ]),
+                )
+            };
+            if let Err(err) = store.append_journal_entry(&task.task_id, ev_kind, ev_data) {
+                log_warn(&format!("boot_recovery append {ev_kind} for {}", task.task_id), err);
+                continue;
+            }
+            if was_running {
+                task.crash_count = effective_crash_count;
+            }
             if is_blocked_resumable {
                 task.retry_count = 0;
                 task.last_error = None;
                 task.extra.remove("autoRecoveryWaves");
             }
-            if let Err(err) =
-                mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Resume)
-            {
-                crate::util::log_warn("fsm task transition rejected", err);
-            }
+            task.status = next_status;
             task.stage = TaskStage::Dispatching;
             task.owner_epoch = outcome.next_epoch;
             report.requeued_tasks += 1;
@@ -327,55 +392,55 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
     }
 
     let stamp = now_rfc3339();
-    for mut blocked in blocked_to_resume {
-        if let Err(err) =
-            mini_operators::try_apply_task_event(&mut blocked.status, TaskEvent::Resume)
-        {
-            crate::util::log_warn("fsm task transition rejected", err);
-        }
-        blocked.stage = TaskStage::Dispatching;
-        blocked.retry_count = 0;
-        blocked.last_error = None;
-        blocked.extra.remove("autoRecoveryWaves");
-        blocked.updated_at = stamp.clone();
-        rt.store.update_task_in_memory(blocked.clone());
-        if let Err(err) = rt.store.append_journal_entry(
-            &blocked.task_id,
+    for blocked in blocked_to_resume {
+        match MiniRuntime::try_apply_mem_durable(
+            &rt.store,
+            &blocked,
+            TaskEvent::Resume,
             "task.queued",
             BTreeMap::from([("reason".to_string(), json!("boot_blocked_auto_resume"))]),
+            |t| {
+                t.stage = TaskStage::Dispatching;
+                t.retry_count = 0;
+                t.last_error = None;
+                t.extra.remove("autoRecoveryWaves");
+                t.updated_at = stamp.clone();
+            },
         ) {
-            log_warn("append boot blocked auto-resume journal", err);
+            Ok(updated) => {
+                if let Ok(mut guard) = rt.resumed_task_ids.lock() {
+                    guard.insert(updated.task_id.clone());
+                }
+                rt.publish_task_updated_inline(&updated);
+            }
+            Err(err) => log_warn("boot_recovery blocked_to_resume rejected", err),
         }
-        if let Ok(mut guard) = rt.resumed_task_ids.lock() {
-            guard.insert(blocked.task_id.clone());
-        }
-        rt.publish_task_updated_inline(&blocked);
     }
-    for (mut parent, review_only) in to_wake {
-        if let Err(err) =
-            mini_operators::try_apply_task_event(&mut parent.status, TaskEvent::Resume)
-        {
-            crate::util::log_warn("fsm task transition rejected", err);
-        }
-        parent.stage = TaskStage::Dispatching;
-        parent.updated_at = stamp.clone();
-        rt.store.update_task_in_memory(parent.clone());
+    for (parent, review_only) in to_wake {
         let reason = if review_only {
             "boot_child_ready_for_review_wake"
         } else {
             "boot_post_hydration_reconcile"
         };
-        if let Err(err) = rt.store.append_journal_entry(
-            &parent.task_id,
+        match MiniRuntime::try_apply_mem_durable(
+            &rt.store,
+            &parent,
+            TaskEvent::Resume,
             "task.queued",
             BTreeMap::from([("reason".to_string(), json!(reason))]),
+            |t| {
+                t.stage = TaskStage::Dispatching;
+                t.updated_at = stamp.clone();
+            },
         ) {
-            log_warn("append post-hydration wake journal", err);
+            Ok(updated) => {
+                if let Ok(mut guard) = rt.resumed_task_ids.lock() {
+                    guard.insert(updated.task_id.clone());
+                }
+                rt.publish_task_updated_inline(&updated);
+            }
+            Err(err) => log_warn("boot_recovery wake rejected", err),
         }
-        if let Ok(mut guard) = rt.resumed_task_ids.lock() {
-            guard.insert(parent.task_id.clone());
-        }
-        rt.publish_task_updated_inline(&parent);
     }
 
     rt.sync_active_tasks_index();

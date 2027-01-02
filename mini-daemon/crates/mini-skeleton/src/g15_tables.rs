@@ -5,7 +5,7 @@
 //! `appsdk_table_engine::find_rule` (Fail-Closed on duplicate keys) and
 //! dispatched via typed enum `match` at call sites.
 
-use mini_config::{ErrorRecoveryClass, TaskStatus, TicketEvent};
+use mini_config::{ErrorRecoveryClass, TaskEvent, TaskStatus, TicketEvent};
 
 // ---------------------------------------------------------------------------
 // 1. CLI flags, commands, and daemon subcommands (`cli.rs`)
@@ -201,6 +201,7 @@ pub const CLUSTER_OP_TABLE: &[ClusterOpRule] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalDeltaFormat {
+    ToolCall,
     ToolResult,
     ModelText,
     InboundMessage,
@@ -215,6 +216,7 @@ pub struct JournalDeltaRule {
 }
 
 pub const JOURNAL_DELTA_FORMAT_TABLE: &[JournalDeltaRule] = &[
+    JournalDeltaRule { kind: "tool.call", format: JournalDeltaFormat::ToolCall, directive_source: false },
     JournalDeltaRule { kind: "tool.result", format: JournalDeltaFormat::ToolResult, directive_source: false },
     JournalDeltaRule { kind: "model.text", format: JournalDeltaFormat::ModelText, directive_source: false },
     JournalDeltaRule { kind: "task.steered", format: JournalDeltaFormat::InboundMessage, directive_source: true },
@@ -378,9 +380,77 @@ pub const SUBAGENT_ROLE_WIRE_TABLE: &[SubagentRoleWireRule] = &[
     SubagentRoleWireRule { raw: "worker", canonical: "worker", is_alias: false },
     SubagentRoleWireRule { raw: "planner", canonical: "worker", is_alias: true },
     SubagentRoleWireRule { raw: "reviewer", canonical: "reviewer", is_alias: false },
+    SubagentRoleWireRule { raw: "verifier", canonical: "reviewer", is_alias: true },
     SubagentRoleWireRule { raw: "auditor", canonical: "auditor", is_alias: false },
     SubagentRoleWireRule { raw: "tech_master", canonical: "tech_master", is_alias: false },
     SubagentRoleWireRule { raw: "techmaster", canonical: "tech_master", is_alias: true },
+];
+
+// @table:decisions object=RuntimeRoleWireRule module=g15_tables
+pub const RUNTIME_ROLE_WIRE_TABLE: &[SubagentRoleWireRule] = &[
+    SubagentRoleWireRule { raw: "ceo", canonical: "ceo", is_alias: false },
+    SubagentRoleWireRule { raw: "explicit", canonical: "explicit", is_alias: false },
+    SubagentRoleWireRule { raw: "implicit", canonical: "implicit", is_alias: false },
+    SubagentRoleWireRule { raw: "memory", canonical: "memory", is_alias: false },
+    SubagentRoleWireRule { raw: "patrol", canonical: "patrol", is_alias: false },
+];
+
+pub const SHORT_WORKER_ROLE_PREFIXES: &[&str] = &["w"];
+
+/// Normalize any raw role or agent suffix (including numbered suffixes like `reviewer-1`,
+/// `verifier-2`, `worker-3`, `w1`, `planner`, `techmaster`) via declarative tables.
+/// Unknown or unrecognized roles fail closed to least-privilege readonly `"reviewer"`.
+pub fn normalize_runtime_role(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return "reviewer";
+    }
+    let base = match lower.rsplit_once('-') {
+        Some((prefix, suffix))
+            if !prefix.is_empty()
+                && !suffix.is_empty()
+                && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            prefix
+        }
+        _ => lower.as_str(),
+    };
+    if let Ok(Some(rule)) =
+        appsdk_table_engine::find_rule(RUNTIME_ROLE_WIRE_TABLE, |r| r.raw == base)
+    {
+        return rule.canonical;
+    }
+    if let Ok(Some(rule)) =
+        appsdk_table_engine::find_rule(SUBAGENT_ROLE_WIRE_TABLE, |r| r.raw == base)
+    {
+        return rule.canonical;
+    }
+    let is_short_worker = appsdk_table_engine::find_rule(SHORT_WORKER_ROLE_PREFIXES, |p| {
+        base.strip_prefix(*p)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    })
+    .ok()
+    .flatten()
+    .is_some();
+    if is_short_worker {
+        return "worker";
+    }
+    "reviewer"
+}
+
+/// Mutating tool primitives requiring pre-flight `"in_flight"` WAL idempotency records.
+pub const MUTATING_IDEMPOTENT_TOOLS: &[&str] = &[
+    "swarm.spawn",
+    "exec_command",
+    "write_file",
+    "edit_file",
+    "exec.op",
+    "schedule.op",
+    "ledger.op",
+    "task.op",
+    "swarm.send",
+    "swarm.stop",
+    "fs.op",
 ];
 
 // ---------------------------------------------------------------------------
@@ -491,25 +561,34 @@ pub const WORKTREE_CLEANUP_OPS: &[&str] = &["close", "stop", "archive"];
 pub struct TaskStatusHintRule {
     pub op: &'static str,
     pub status: TaskStatus,
+    pub event: TaskEvent,
     pub queues_for_pump: bool,
 }
 
 pub const TASK_STATUS_HINT_TABLE: &[TaskStatusHintRule] = &[
-    TaskStatusHintRule { op: "enqueue", status: TaskStatus::Queued, queues_for_pump: true },
-    TaskStatusHintRule { op: "reopen", status: TaskStatus::Queued, queues_for_pump: true },
-    TaskStatusHintRule { op: "resume", status: TaskStatus::Queued, queues_for_pump: true },
-    TaskStatusHintRule { op: "dispatch", status: TaskStatus::Queued, queues_for_pump: true },
-    TaskStatusHintRule { op: "start", status: TaskStatus::Queued, queues_for_pump: true },
-    TaskStatusHintRule { op: "wait", status: TaskStatus::Waiting, queues_for_pump: false },
-    TaskStatusHintRule { op: "yield", status: TaskStatus::Waiting, queues_for_pump: false },
-    TaskStatusHintRule { op: "block", status: TaskStatus::Blocked, queues_for_pump: false },
-    TaskStatusHintRule { op: "review", status: TaskStatus::ReadyForReview, queues_for_pump: false },
-    TaskStatusHintRule { op: "complete", status: TaskStatus::Succeeded, queues_for_pump: false },
-    TaskStatusHintRule { op: "succeed", status: TaskStatus::Succeeded, queues_for_pump: false },
-    TaskStatusHintRule { op: "close", status: TaskStatus::Succeeded, queues_for_pump: false },
-    TaskStatusHintRule { op: "stop", status: TaskStatus::Stopped, queues_for_pump: false },
-    TaskStatusHintRule { op: "fail", status: TaskStatus::Failed, queues_for_pump: false },
+    TaskStatusHintRule { op: "enqueue", status: TaskStatus::Queued, event: TaskEvent::Enqueue, queues_for_pump: true },
+    TaskStatusHintRule { op: "reopen", status: TaskStatus::Queued, event: TaskEvent::Reopen, queues_for_pump: true },
+    TaskStatusHintRule { op: "resume", status: TaskStatus::Queued, event: TaskEvent::Resume, queues_for_pump: true },
+    TaskStatusHintRule { op: "dispatch", status: TaskStatus::Queued, event: TaskEvent::Resume, queues_for_pump: true },
+    TaskStatusHintRule { op: "start", status: TaskStatus::Queued, event: TaskEvent::Resume, queues_for_pump: true },
+    TaskStatusHintRule { op: "wait", status: TaskStatus::Waiting, event: TaskEvent::YieldWait, queues_for_pump: false },
+    TaskStatusHintRule { op: "yield", status: TaskStatus::Waiting, event: TaskEvent::YieldWait, queues_for_pump: false },
+    TaskStatusHintRule { op: "block", status: TaskStatus::Blocked, event: TaskEvent::EscalateBlock, queues_for_pump: false },
+    TaskStatusHintRule { op: "review", status: TaskStatus::ReadyForReview, event: TaskEvent::SubmitReview, queues_for_pump: false },
+    TaskStatusHintRule { op: "complete", status: TaskStatus::Succeeded, event: TaskEvent::Complete, queues_for_pump: false },
+    TaskStatusHintRule { op: "succeed", status: TaskStatus::Succeeded, event: TaskEvent::Complete, queues_for_pump: false },
+    TaskStatusHintRule { op: "close", status: TaskStatus::Succeeded, event: TaskEvent::Complete, queues_for_pump: false },
+    TaskStatusHintRule { op: "stop", status: TaskStatus::Stopped, event: TaskEvent::Stop, queues_for_pump: false },
+    TaskStatusHintRule { op: "fail", status: TaskStatus::Failed, event: TaskEvent::Fail, queues_for_pump: false },
 ];
+
+/// Map a task `sub_op` string to its canonical `TaskEvent` via `TASK_STATUS_HINT_TABLE`.
+pub fn parse_task_op_event(op: &str) -> Option<TaskEvent> {
+    appsdk_table_engine::find_rule(TASK_STATUS_HINT_TABLE, |r| r.op == op)
+        .ok()
+        .flatten()
+        .map(|r| r.event)
+}
 
 // @table:decisions object=BlockedCandidateStatusRule module=g15_tables
 #[derive(Debug, Clone, Copy)]

@@ -276,29 +276,36 @@ pub async fn task_steer(
     let message = crate::tools::first_non_empty_str(&body, &["message", "directive"]).unwrap_or("").to_string();
     let action = body.get("action").and_then(Value::as_str).unwrap_or("steer").to_string();
     if action == "stop" {
-        rt.scheduler.stop(&id, &message);
+        if let Some(mut task) = rt.store.snapshot().tasks.get(&id).cloned() {
+            if let Err(err) =
+                mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Stop)
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "ok": false, "error": format!("FSM_TRANSITION_REJECTED:{id}:Stop:{err}") })),
+                );
+            }
+            let data = BTreeMap::from([("action".to_string(), json!(action)), ("message".to_string(), json!(message))]);
+            let entry = match rt.append_task_journal(&id, "task.steer", data) {
+                Ok(e) => e,
+                Err(e) => {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e })));
+                }
+            };
+            task.owner_epoch = task.owner_epoch.saturating_add(1);
+            task.updated_at = now_rfc3339();
+            if let Err(err) = rt.upsert_task(task) {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err })));
+            }
+            rt.scheduler.stop(&id, &message);
+            return (StatusCode::OK, Json(json!({ "ok": true, "journal": entry })));
+        }
     } else {
         rt.scheduler.steer(&id, &message);
     }
     let data = BTreeMap::from([("action".to_string(), json!(action)), ("message".to_string(), json!(message))]);
     match rt.append_task_journal(&id, "task.steer", data) {
-        Ok(entry) => {
-            if action == "stop" {
-                if let Some(mut task) = rt.store.snapshot().tasks.get(&id).cloned() {
-                    if let Err(err) =
-                        mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Stop)
-                    {
-                        crate::util::log_warn("fsm task transition rejected", err);
-                    }
-                    task.owner_epoch = task.owner_epoch.saturating_add(1);
-                    task.updated_at = now_rfc3339();
-                    if let Err(err) = rt.upsert_task(task) {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": err })));
-                    }
-                }
-            }
-            (StatusCode::OK, Json(json!({ "ok": true, "journal": entry })))
-        }
+        Ok(entry) => (StatusCode::OK, Json(json!({ "ok": true, "journal": entry }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e }))),
     }
 }

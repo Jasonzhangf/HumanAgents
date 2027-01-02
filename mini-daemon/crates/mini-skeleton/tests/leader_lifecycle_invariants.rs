@@ -107,7 +107,7 @@ async fn close_archive_and_stop_emit_soft_advisory_instead_of_hard_blocking() {
         .expect("create worker");
 
     for op in ["close", "archive", "stop"] {
-        set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+        set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::ReadyForReview, TaskStage::ReadyForReview);
         set_task_state(&rt, &sub.task_id, "proj-a:implicit", TaskStatus::Waiting, TaskStage::WaitingUser);
         set_task_state(&rt, &worker.task_id, "proj-a:worker", TaskStatus::Running, TaskStage::Executing);
 
@@ -123,7 +123,7 @@ async fn close_archive_and_stop_emit_soft_advisory_instead_of_hard_blocking() {
     }
 
     // Once all descendants terminate, leader closes without advisory.
-    set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+    set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::ReadyForReview, TaskStage::ReadyForReview);
     set_task_state(&rt, &sub.task_id, "proj-a:implicit", TaskStatus::Succeeded, TaskStage::Closed);
     set_task_state(&rt, &worker.task_id, "proj-a:worker", TaskStatus::Succeeded, TaskStage::Closed);
     let closed = rt

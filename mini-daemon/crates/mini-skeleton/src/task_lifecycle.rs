@@ -411,36 +411,31 @@ pub(crate) fn settle_ready_for_review_children_on_parent_close(
     let mut settled = Vec::new();
     let stamp = now_rfc3339();
     for (cid, epoch) in candidates {
-        match rt.cas_update_task_with_retry(&cid, epoch, |t| {
-            if let Err(err) =
-                mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Complete)
-            {
-                crate::util::log_warn("fsm task transition rejected", err);
-            }
-            t.stage = TaskStage::Closed;
-            t.extra
-                .insert("closedByParentTaskId".to_string(), json!(parent_id));
-            t.extra.insert(
-                "closeReason".to_string(),
-                json!("parent_closed_settled_handoff"),
-            );
-            t.updated_at = stamp.clone();
-        }) {
+        match rt.try_transition_task_cas_durable(
+            &cid,
+            epoch,
+            TaskEvent::Complete,
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".to_string(), json!("succeeded")),
+                ("closedByParentTaskId".to_string(), json!(parent_id)),
+                (
+                    "closeReason".to_string(),
+                    json!("parent_closed_settled_handoff"),
+                ),
+            ]),
+            |t| {
+                t.stage = TaskStage::Closed;
+                t.extra
+                    .insert("closedByParentTaskId".to_string(), json!(parent_id));
+                t.extra.insert(
+                    "closeReason".to_string(),
+                    json!("parent_closed_settled_handoff"),
+                );
+                t.updated_at = stamp.clone();
+            },
+        ) {
             Ok(updated) => {
-                if let Err(err) = rt.store.append_journal_entry(
-                    &cid,
-                    "task.closed",
-                    BTreeMap::from([
-                        ("outcome".to_string(), json!("succeeded")),
-                        ("closedByParentTaskId".to_string(), json!(parent_id)),
-                        (
-                            "closeReason".to_string(),
-                            json!("parent_closed_settled_handoff"),
-                        ),
-                    ]),
-                ) {
-                    log_warn(&format!("append child task.closed for {cid}"), err);
-                }
                 rt.publish_task_updated_inline(&updated);
                 rt.offload_closed_task_best_effort(&cid);
                 settled.push(cid);

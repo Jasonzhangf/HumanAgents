@@ -216,43 +216,51 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
         return;
     }
     let stamp = now_rfc3339();
-    for (mut task, reason, watchdog_note) in reconciled {
-        if reason == "reconcile_recoverable_blocked" {
-            let next_wave = task
-                .extra
-                .get("autoRecoveryWaves")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .saturating_add(1);
-            task.extra
-                .insert("autoRecoveryWaves".to_string(), json!(next_wave));
-            task.retry_count = 0;
-        }
+    for (task, reason, watchdog_note) in reconciled {
+        let updated = match MiniRuntime::try_apply_mem_durable(
+            &rt.store,
+            &task,
+            TaskEvent::Resume,
+            "task.queued",
+            BTreeMap::from([("reason".to_string(), json!(reason))]),
+            |t| {
+                if reason == "reconcile_recoverable_blocked" {
+                    let next_wave = t
+                        .extra
+                        .get("autoRecoveryWaves")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .saturating_add(1);
+                    t.extra
+                        .insert("autoRecoveryWaves".to_string(), json!(next_wave));
+                    t.retry_count = 0;
+                }
+                if watchdog_note.is_some() {
+                    t.extra
+                        .insert("lastSupervisionWakeMs".to_string(), json!(now_epoch_ms));
+                }
+                t.stage = TaskStage::Dispatching;
+                t.updated_at = stamp.clone();
+            },
+        ) {
+            Ok(u) => u,
+            Err(err) => {
+                crate::util::log_warn(
+                    &format!("queue_watchdog resume rejected for {}", task.task_id),
+                    err,
+                );
+                continue;
+            }
+        };
         if let Some(note) = watchdog_note {
-            task.extra
-                .insert("lastSupervisionWakeMs".to_string(), json!(now_epoch_ms));
             append_lifecycle_event(
                 rt,
-                &task.task_id,
+                &updated.task_id,
                 "task.steered",
                 BTreeMap::from([("message".to_string(), json!(note))]),
             );
         }
-        if let Err(err) =
-            mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Resume)
-        {
-            crate::util::log_warn("fsm task transition rejected", err);
-        }
-        task.stage = TaskStage::Dispatching;
-        task.updated_at = stamp.clone();
-        rt.store.update_task_in_memory(task.clone());
-        append_lifecycle_event(
-            rt,
-            &task.task_id,
-            "task.queued",
-            BTreeMap::from([("reason".to_string(), json!(reason))]),
-        );
-        publish_task_state(rt, &task);
+        publish_task_state(rt, &updated);
     }
     rt.sync_active_tasks_index();
     rt.queue_notify.notify_one();

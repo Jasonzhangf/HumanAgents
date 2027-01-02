@@ -193,6 +193,32 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let mode = body.get("mode").and_then(Value::as_str).unwrap_or("");
+    let route = crate::task_lifecycle::resolve_interactive_submit_route(
+        rt,
+        &agent_key,
+        &session_id,
+        explicit_tid,
+        mode,
+    );
+    if matches!(route, crate::task_lifecycle::InteractiveSubmitRoute::CreateNew) {
+        let intake_paused = rt
+            .store
+            .load_runtime_settings()
+            .ok()
+            .flatten()
+            .and_then(|s| s.get("intakePaused").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if intake_paused {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "ok": false,
+                    "error": "INTAKE_PAUSED",
+                    "code": "INTAKE_PAUSED",
+                })),
+            );
+        }
+    }
 
     if let Err(err) = rt
         .store
@@ -213,13 +239,7 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
         crate::util::log_warn("ui chat publish chat.message", err);
     }
 
-    match crate::task_lifecycle::resolve_interactive_submit_route(
-        rt,
-        &agent_key,
-        &session_id,
-        explicit_tid,
-        mode,
-    ) {
+    match route {
         crate::task_lifecycle::InteractiveSubmitRoute::SteerActive { task_id } => {
             if let Err(err) =
                 rt.send_task_message_inner(&task_id, &text, true, Some("human"), false)

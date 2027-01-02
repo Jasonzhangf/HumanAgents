@@ -162,10 +162,11 @@ pub async fn run_multi_turn_agent_with_permits(
     };
 
     let scope = EventScope::from_project_agent(req.project_id.as_deref(), Some(&req.agent_key));
+    let normalized_role = crate::g15_tables::normalize_runtime_role(&req.role);
     let role_allowed = pinned
         .bundle
         .role_prompts
-        .get(&req.role)
+        .get(normalized_role)
         .map(|r| r.allowed_tools.clone())
         .unwrap_or_default();
     let assembled = assemble_or_resume_turn_context(
@@ -438,11 +439,39 @@ pub async fn run_multi_turn_agent_with_permits(
                 break;
             }
             let known = TOOL_SCHEMA_V2_MANIFEST.iter().any(|t| t.name == tc.name);
-            let allowed = known && (role_allowed.is_empty() || role_allowed.contains(&tc.name));
+            let mask_allowed = known && !role_allowed.is_empty() && role_allowed.contains(&tc.name);
+            let perm_matrix_ok = if mask_allowed {
+                let has_matrix_row = appsdk_table_engine::find_rule(
+                    mini_config::PERMISSION_MATRIX,
+                    |row| row.actor == normalized_role && row.channel == "tool" && row.target == tc.name,
+                )
+                .ok()
+                .flatten()
+                .is_some();
+                if has_matrix_row {
+                    let wire = mini_operators::PermissionWire::new(
+                        normalized_role,
+                        "tool",
+                        &tc.name,
+                        false,
+                        false,
+                    );
+                    mini_operators::perm_authorize_matrix(
+                        &mini_operators::DEFAULT_PERMISSION_POLICY,
+                        wire,
+                    )
+                    .is_ok()
+                } else {
+                    true
+                }
+            } else {
+                false
+            };
+            let allowed = mask_allowed && perm_matrix_ok;
             if !allowed {
                 messages.push(ModelMessage {
                     role: MessageRole::Tool,
-                    content: json!({ "ok": false, "error": "TOOL_MASK_DENIED", "tool": tc.name }).to_string(),
+                    content: json!({ "ok": false, "error": "TOOL_MASK_DENIED", "tool": tc.name, "role": normalized_role }).to_string(),
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: Some(tc.id.clone()),
@@ -453,15 +482,65 @@ pub async fn run_multi_turn_agent_with_permits(
 
             // Reconcile-Before-Act: check `tool-idempotency.jsonl` before executing!
             if let Ok(Some(prev)) = rt.store.find_tool_idempotency(&tc.id) {
+                let is_in_flight = prev.status == "in_flight"
+                    || prev.outcome.as_ref().and_then(Value::as_str) == Some("in_flight");
+                let content = if is_in_flight {
+                    json!({
+                        "ok": false,
+                        "deduplicated": true,
+                        "previousOutcome": "in_flight",
+                        "advisory": "tool call was interrupted in-flight before crash; verify external state before retrying",
+                    })
+                } else {
+                    json!({ "ok": true, "deduplicated": true, "previousOutcome": prev.outcome })
+                };
                 messages.push(ModelMessage {
                     role: MessageRole::Tool,
-                    content: json!({ "ok": true, "deduplicated": true, "previousOutcome": prev.outcome }).to_string(),
+                    content: content.to_string(),
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: Some(tc.id.clone()),
                     extra: BTreeMap::new(),
                 });
                 continue;
+            }
+
+            let is_mutating_tool = appsdk_table_engine::find_rule(
+                crate::g15_tables::MUTATING_IDEMPOTENT_TOOLS,
+                |t| *t == tc.name.as_str(),
+            )
+            .ok()
+            .flatten()
+            .is_some();
+            let preflight_ts = now_rfc3339();
+            if is_mutating_tool {
+                if let Err(err) = rt.store.record_tool_idempotency(&ToolIdempotencyRecord {
+                    tool_call_id: tc.id.clone(),
+                    task_id: req.task_id.clone(),
+                    tool_name: tc.name.clone(),
+                    status: "in_flight".to_string(),
+                    outcome: Some(json!("in_flight")),
+                    created_at: preflight_ts.clone(),
+                    updated_at: preflight_ts.clone(),
+                    extra: BTreeMap::new(),
+                }) {
+                    log_warn("record pre-flight in_flight tool idempotency", &err);
+                    messages.push(ModelMessage {
+                        role: MessageRole::Tool,
+                        content: json!({
+                            "ok": false,
+                            "error": "IDEMPOTENCY_PREFLIGHT_WRITE_FAILED",
+                            "tool": tc.name,
+                            "detail": err.to_string(),
+                        })
+                        .to_string(),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: Some(tc.id.clone()),
+                        extra: BTreeMap::new(),
+                    });
+                    continue;
+                }
             }
 
             append_journal_kv(
@@ -525,7 +604,7 @@ pub async fn run_multi_turn_agent_with_permits(
                 tool_name: tc.name.clone(),
                 status: if res.ok { "succeeded" } else { "failed" }.to_string(),
                 outcome: Some(sanitized_output),
-                created_at: ts.clone(),
+                created_at: preflight_ts,
                 updated_at: ts,
                 extra: BTreeMap::new(),
             }) {

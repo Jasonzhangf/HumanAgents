@@ -149,16 +149,6 @@ impl CordisRegistry {
         Ok(())
     }
 
-    pub fn set_status(&mut self, fiber_id: &str, status: CordisFiberStatus) -> Result<(), String> {
-        let fiber = self
-            .fibers
-            .get_mut(fiber_id)
-            .ok_or_else(|| format!("cordis fiber not found: {fiber_id}"))?;
-        fiber.snapshot.status = status;
-        fiber.snapshot.updated_at_ms = now_ms();
-        Ok(())
-    }
-
     /// Dispose or shadow-drain a fiber according to `CascadeMode`.
     /// - `ShadowDrainInPlace`: keeps child fibers attached/active while draining old slot effects LIFO.
     /// - `CascadeSuspendDependents`: suspends/disposes descendants in reverse breadth-first order (children before parent).

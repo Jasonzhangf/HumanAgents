@@ -91,7 +91,7 @@ impl ToolRuntimeHooks for MiniRuntime {
             &pre_snap.tasks, req.project_id.as_deref(), &owner_key,
             req.workspace_mode.as_deref(), inherited_cwd.as_deref(), &req.parent_task_id,
         );
-        let task = TaskSnapshot {
+        let mut task = TaskSnapshot {
             task_id: task_id.clone(),
             title: req.title,
             directive: req.directive,
@@ -99,7 +99,7 @@ impl ToolRuntimeHooks for MiniRuntime {
             parent_task_id: Some(req.parent_task_id),
             ticket_id: None,
             bug_ids: req.bug_ids,
-            status: TaskStatus::Queued,
+            status: TaskStatus::Created,
             stage: TaskStage::Dispatching,
             category: TaskCategory::Standard,
             kind: TaskKind::Work,
@@ -119,18 +119,8 @@ impl ToolRuntimeHooks for MiniRuntime {
             updated_at: ts,
             extra,
         };
-        self.store.save_task(&task).map_err(|e| e.to_string())?;
-        if let Some(target_id) = req.verify_target_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(mut target) = self.store.snapshot().tasks.get(target_id).cloned() {
-                target.extra.insert("assignedVerifier".to_string(), json!(task.current_owner));
-                target.extra.insert("assignedVerifierTaskId".to_string(), json!(task.task_id));
-                self.store.update_task_in_memory(target.clone());
-                if let Err(err) = self.store.append_journal_entry(target_id, "task.updated", BTreeMap::from([("assignedVerifier".to_string(), json!(task.current_owner)), ("assignedVerifierTaskId".to_string(), json!(task.task_id))])) {
-                    log_warn("append assignedVerifier task.updated journal", err);
-                }
-                self.publish_task_updated_inline(&target);
-            }
-        }
+        mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Enqueue)
+            .map_err(|e| format!("FSM_TRANSITION_REJECTED:{task_id}:Enqueue:{e}"))?;
         let mut created_data = BTreeMap::from([
             ("title".to_string(), json!(task.title)),
             ("directive".to_string(), json!(task.directive)),
@@ -153,15 +143,29 @@ impl ToolRuntimeHooks for MiniRuntime {
         if let Some(ref cwd) = inherited_cwd {
             created_data.insert("workspaceCwd".to_string(), json!(cwd));
         }
-        if let Err(err) = self.store.append_journal_entry(&task_id, "task.created", created_data) {
-            log_warn("append task.created journal", err);
-        }
-        if let Err(err) = self.store.append_journal_entry(
-            &task_id,
-            "task.queued",
-            BTreeMap::from([("reason".to_string(), json!("swarm.spawn"))]),
-        ) {
-            log_warn("append task.queued journal", err);
+        // WAL-before-memory: persist task.created + task.queued BEFORE saving snapshot/memory.
+        self.store
+            .append_journal_entry(&task_id, "task.created", created_data)
+            .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:task.created:{e}"))?;
+        self.store
+            .append_journal_entry(
+                &task_id,
+                "task.queued",
+                BTreeMap::from([("reason".to_string(), json!("swarm.spawn"))]),
+            )
+            .map_err(|e| format!("WAL_APPEND_FAILED:{task_id}:task.queued:{e}"))?;
+        self.store.save_task(&task).map_err(|e| e.to_string())?;
+        if let Some(target_id) = req.verify_target_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(mut target) = self.store.snapshot().tasks.get(target_id).cloned() {
+                target.extra.insert("assignedVerifier".to_string(), json!(task.current_owner));
+                target.extra.insert("assignedVerifierTaskId".to_string(), json!(task.task_id));
+                if let Err(err) = self.store.append_journal_entry(target_id, "task.updated", BTreeMap::from([("assignedVerifier".to_string(), json!(task.current_owner)), ("assignedVerifierTaskId".to_string(), json!(task.task_id))])) {
+                    log_warn("append assignedVerifier task.updated journal", err);
+                } else {
+                    self.store.update_task_in_memory(target.clone());
+                    self.publish_task_updated_inline(&target);
+                }
+            }
         }
         self.sync_active_tasks_index();
         self.publish_task_updated_inline(&task);
@@ -205,23 +209,20 @@ impl ToolRuntimeHooks for MiniRuntime {
     }
 
     fn stop_task(&self, target_task_id: &str, reason: &str) -> Result<Value, String> {
-        let signaled = self.scheduler.stop(target_task_id, reason);
         let existing = self
             .ensure_task_loaded(target_task_id)?
             .ok_or_else(|| format!("task not found: {target_task_id}"))?;
-        let updated = self.cas_update_task_with_retry(target_task_id, existing.owner_epoch, |t| {
-            if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Stop) {
-                crate::util::log_warn("fsm task transition rejected", err);
-            }
-            t.stage = TaskStage::Closed;
-        })?;
-        if let Err(err) = self.store.append_journal_entry(
+        let updated = self.try_transition_task_cas_durable(
             target_task_id,
+            existing.owner_epoch,
+            TaskEvent::Stop,
             "task.stopped",
             BTreeMap::from([("reason".to_string(), json!(reason))]),
-        ) {
-            log_warn("append task.stopped journal", err);
-        }
+            |t| {
+                t.stage = TaskStage::Closed;
+            },
+        )?;
+        let signaled = self.scheduler.stop(target_task_id, reason);
         self.sync_active_tasks_index();
         self.publish_task_updated_inline(&updated);
         self.offload_closed_task_best_effort(target_task_id);
@@ -252,25 +253,21 @@ impl ToolRuntimeHooks for MiniRuntime {
     fn persist_pending_ask(&self, task_id: &str, ask: PendingAsk) -> Result<Value, String> {
         let existing = self.ensure_task_loaded(task_id)?;
         if let Some(t) = existing {
-            let updated = self.cas_update_task_with_retry(task_id, t.owner_epoch, |task| {
-                if let Err(err) =
-                    mini_operators::try_apply_task_event(&mut task.status, TaskEvent::YieldWait)
-                {
-                    crate::util::log_warn("fsm task transition rejected", err);
-                }
-                task.stage = TaskStage::WaitingUser;
-                task.pending_ask = Some(ask.clone());
-            })?;
-            if let Err(err) = self.store.append_journal_entry(
+            let ask_clone = ask.clone();
+            let updated = self.try_transition_task_cas_durable(
                 task_id,
+                t.owner_epoch,
+                TaskEvent::YieldWait,
                 "task.waiting",
                 BTreeMap::from([
                     ("reason".to_string(), json!("ask.user")),
                     ("pendingAsk".to_string(), serde_json::to_value(&ask).unwrap_or(Value::Null)),
                 ]),
-            ) {
-                log_warn("append ask.user task.waiting journal", err);
-            }
+                move |task| {
+                    task.stage = TaskStage::WaitingUser;
+                    task.pending_ask = Some(ask_clone.clone());
+                },
+            )?;
             if let Err(err) = self.sse.publish(
                 "task.waiting_user",
                 EventScope::from_project_agent(
