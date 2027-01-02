@@ -213,54 +213,37 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
         crate::util::log_warn("ui chat publish chat.message", err);
     }
 
-    if mode == "steer" {
-        let target_tid = explicit_tid
-            .map(ToOwned::to_owned)
-            .filter(|tid| rt.scheduler.is_active(tid))
-            .or_else(|| {
-                let mut candidates: Vec<_> = rt
-                    .store
-                    .snapshot()
-                    .tasks
-                    .values()
-                    .filter(|t| {
-                        rt.scheduler.is_active(&t.task_id)
-                            && (t.current_owner == agent_key
-                                || t.extra
-                                    .get("agentKey")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|k| k == agent_key))
-                    })
-                    .cloned()
-                    .collect();
-                candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-                candidates.into_iter().next().map(|t| t.task_id)
-            });
-        if let Some(active_tid) = target_tid {
-            let signaled = rt.scheduler.steer(&active_tid, &text);
-            if let Err(err) = rt.append_task_journal(
-                &active_tid,
-                "task.steered",
-                BTreeMap::from([("message".to_string(), json!(text))]),
-            ) {
-                crate::util::log_warn("ui chat steer append journal", err);
+    match crate::task_lifecycle::resolve_interactive_submit_route(
+        rt,
+        &agent_key,
+        &session_id,
+        explicit_tid,
+        mode,
+    ) {
+        crate::task_lifecycle::InteractiveSubmitRoute::SteerActive { task_id } => {
+            if let Err(err) =
+                rt.send_task_message_inner(&task_id, &text, true, Some("human"), false)
+            {
+                crate::util::log_warn("ui chat steer active task", err);
             }
             let ver = rt.bump_tasks_version();
             let snap = rt.store.snapshot();
             let all_tasks: Vec<_> = snap.tasks.values().collect();
             let projection = crate::projection::build_ui_projection(&all_tasks, ver);
             let mut payload = json!({
-                "taskId": active_tid,
+                "taskId": task_id,
                 "agentKey": agent_key,
                 "tasksVersion": ver,
                 "projection": projection,
             });
-            if let Some(t) = snap.tasks.get(&active_tid) {
+            let projected_task = snap.tasks.get(&task_id).map(|t| {
                 payload["status"] = json!(t.status);
                 payload["stage"] = json!(t.stage);
                 payload["ownerEpoch"] = json!(t.owner_epoch);
-                payload["task"] = crate::projection::project_task_for_ui(t);
-            }
+                let proj = crate::projection::project_task_for_ui(t);
+                payload["task"] = proj.clone();
+                proj
+            });
             if let Err(err) = rt.sse.publish("task.updated", scope, &payload) {
                 crate::util::log_warn("ui chat steer publish task.updated", err);
             }
@@ -269,65 +252,62 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
                 Json(json!({
                     "ok": true,
                     "steered": true,
-                    "signaled": signaled,
-                    "taskId": active_tid,
+                    "taskId": task_id,
+                    "task": projected_task,
                     "agentKey": agent_key,
                     "sessionId": session_id,
                 })),
             );
         }
-    }
-
-    // Resume the most recent waiting task with a pending human ask/approval instead of duplicating it.
-    let waiting_tid = {
-        let mut waiting: Vec<_> = rt
-            .store
-            .snapshot()
-            .tasks
-            .values()
-            .filter(|t| {
-                !crate::projection::is_task_archived(t)
-                    && t.status == mini_config::TaskStatus::Waiting
-                    && (t.pending_ask.is_some() || t.pending_approval.is_some())
-                    && (t.current_owner == agent_key
-                        || t.extra
-                            .get("agentKey")
-                            .and_then(Value::as_str)
-                            .is_some_and(|k| k == agent_key))
-                    && t.extra
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("main")
-                        == session_id
-            })
-            .cloned()
-            .collect();
-        waiting.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        waiting.into_iter().next().map(|t| t.task_id)
-    };
-    if let Some(wtid) = waiting_tid {
-        match rt.apply_task_op(
-            &wtid,
-            "approve",
-            &json!({ "decision": "approve", "actor": "human", "note": text }),
-        ) {
-            Ok(updated) => {
-                return (
-                    StatusCode::OK,
-                    Json(json!({
-                        "ok": true,
-                        "resumed": true,
-                        "taskId": wtid,
-                        "task": crate::projection::project_task_for_ui(&updated),
-                        "agentKey": agent_key,
-                        "sessionId": session_id,
-                    })),
-                );
+        crate::task_lifecycle::InteractiveSubmitRoute::SteerAndWake { task_id } => {
+            if let Err(err) =
+                rt.send_task_message_inner(&task_id, &text, true, Some("human"), false)
+            {
+                crate::util::log_warn("ui chat steer and wake task", err);
             }
-            Err(err) => {
-                crate::util::log_warn("ui chat resume waiting task failed", err);
+            let projected_task = rt
+                .store
+                .snapshot()
+                .tasks
+                .get(&task_id)
+                .map(crate::projection::project_task_for_ui);
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "steered": true,
+                    "taskId": task_id,
+                    "task": projected_task,
+                    "agentKey": agent_key,
+                    "sessionId": session_id,
+                })),
+            );
+        }
+        crate::task_lifecycle::InteractiveSubmitRoute::ApproveWaiting { task_id } => {
+            match rt.apply_task_op(
+                &task_id,
+                "approve",
+                &json!({ "decision": "approve", "actor": "human", "note": text }),
+            ) {
+                Ok(updated) => {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": true,
+                            "resumed": true,
+                            "taskId": task_id,
+                            "task": crate::projection::project_task_for_ui(&updated),
+                            "agentKey": agent_key,
+                            "sessionId": session_id,
+                        })),
+                    );
+                }
+                Err(err) => {
+                    crate::util::log_warn("ui chat resume waiting task failed", err);
+                }
             }
         }
+        crate::task_lifecycle::InteractiveSubmitRoute::CreateNew => {}
     }
 
     let title = truncate_title(&text, 60);
@@ -465,45 +445,82 @@ pub async fn agent_state(
         .iter()
         .map(crate::projection::project_task_for_ui)
         .collect();
-    let (context_budget, allowed_paths, tickets_total, closed_tickets_total) =
+    let include_inbox = q
+        .get("includeInbox")
+        .map(|s| s != "false" && s != "0")
+        .unwrap_or(true);
+    let include_tickets = q
+        .get("includeTickets")
+        .map(|s| s != "false" && s != "0")
+        .unwrap_or(true);
+    let include_board = q
+        .get("includeBoard")
+        .map(|s| s != "false" && s != "0")
+        .unwrap_or(true);
+    let include_scope = q
+        .get("includeScope")
+        .map(|s| s != "false" && s != "0")
+        .unwrap_or(true);
+    let inbox_limit = q
+        .get("inboxLimit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let (context_budget, raw_allowed_paths, tickets_total, closed_tickets_total) =
         super::legacy_compat::agent_state_extra_fields(&rt, &key);
+    let allowed_paths = if include_scope { raw_allowed_paths } else { Vec::new() };
     let settings = super::op_kernel_handlers::load_settings_obj(&rt);
     let sandbox_mode = settings
         .get("sandboxMode")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or("normal");
-    let inbox: Vec<_> = rt
-        .store
-        .load_agent_inbox()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| m.to_agent_key == key)
-        .collect();
-    let mut matching_tickets: Vec<_> = rt
-        .store
-        .list_tickets()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|tk| tk.assignee_agent_key == key || tk.from_agent_key == key)
-        .collect();
-    matching_tickets.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    let total_matching_tickets = matching_tickets.len();
-    let tickets_page: Vec<_> = matching_tickets
-        .into_iter()
-        .skip(tickets_offset)
-        .take(tickets_limit)
-        .collect();
-    let tickets_has_more = tickets_offset.saturating_add(tickets_page.len()) < total_matching_tickets;
-    let board_scope = key
-        .split(':')
-        .next()
-        .filter(|p| !p.is_empty() && *p != "global")
-        .map(|p| format!("project:{p}"))
-        .unwrap_or_else(|| "global".to_string());
-    let mut board_entries = rt.store.read_scoped_board(&board_scope).unwrap_or_default();
-    let board_start = board_entries.len().saturating_sub(20);
-    let board_tail = board_entries.split_off(board_start);
+    let inbox = if include_inbox {
+        let mut items: Vec<_> = rt
+            .store
+            .load_agent_inbox()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.to_agent_key == key)
+            .collect();
+        let start = items.len().saturating_sub(inbox_limit);
+        items.split_off(start)
+    } else {
+        Vec::new()
+    };
+    let (tickets_page, tickets_has_more) = if include_tickets {
+        let mut matching_tickets: Vec<_> = rt
+            .store
+            .list_tickets()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|tk| tk.assignee_agent_key == key || tk.from_agent_key == key)
+            .collect();
+        matching_tickets.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let total_matching_tickets = matching_tickets.len();
+        let page: Vec<_> = matching_tickets
+            .into_iter()
+            .skip(tickets_offset)
+            .take(tickets_limit)
+            .collect();
+        let has_more = tickets_offset.saturating_add(page.len()) < total_matching_tickets;
+        (page, has_more)
+    } else {
+        (Vec::new(), false)
+    };
+    let board_tail = if include_board {
+        let board_scope = key
+            .split(':')
+            .next()
+            .filter(|p| !p.is_empty() && *p != "global")
+            .map(|p| format!("project:{p}"))
+            .unwrap_or_else(|| "global".to_string());
+        let mut board_entries = rt.store.read_scoped_board(&board_scope).unwrap_or_default();
+        let board_start = board_entries.len().saturating_sub(20);
+        board_entries.split_off(board_start)
+    } else {
+        Vec::new()
+    };
     Json(json!({
         "ok": true,
         "unchanged": false,

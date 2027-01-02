@@ -118,9 +118,9 @@ export const CACHE_SYNC_STRATEGY_RULES: readonly ChatSyncStrategyRule[] = [
     decision: {
       mode: 'incremental',
       limit: SESSION_INCREMENTAL_DELTA_LIMIT,
-      includeTasks: false,
-      activeTasksOnly: false,
-      taskLimit: 0,
+      includeTasks: true,
+      activeTasksOnly: true,
+      taskLimit: SESSION_ACTIVE_TASK_LIMIT,
     },
   },
   {

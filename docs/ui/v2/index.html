@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="bbf3ed3c38855c18" />
+  <meta name="ha-ui-build-id" content="d965b9f1cb4df4ba" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2377,7 +2377,7 @@
     });
     const SESSION_CACHE_SYNC_RULES = Object.freeze([
       { isOlder: true, mode: 'older', limit: 25, includeTasks: false },
-      { isOlder: false, canIncremental: true, mode: 'incremental', limit: 30, includeTasks: false },
+      { isOlder: false, canIncremental: true, mode: 'incremental', limit: 30, includeTasks: true, activeTasksOnly: true, taskLimit: 12 },
       { mode: 'tail', limit: 20, includeTasks: true, activeTasksOnly: true, taskLimit: 12 },
     ]);
     const SESSION_CACHE_LS_PREFIX = 'ha.v2.sessionCache.v1';
@@ -2480,7 +2480,8 @@
       preloaded: false,
 
       hasHarmonyNative() {
-        return Boolean(window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function');
+        return Boolean(window.__HA_CLIENT_BOOTSTRAP__ && window.__HA_CLIENT_BOOTSTRAP__.supportsSessionCache)
+          && Boolean(window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function');
       },
 
       openIdb() {
@@ -2858,9 +2859,15 @@
       const rule = selectCacheSyncRule(false, cached.latestSeq);
       parsed.url.searchParams.set('sinceSeq', String(cached.latestSeq));
       parsed.url.searchParams.set('limit', String(rule.limit));
-      parsed.url.searchParams.set('includeTasks', String(rule.includeTasks));
-      parsed.url.searchParams.delete('activeTasksOnly');
-      parsed.url.searchParams.delete('taskLimit');
+      if (rule.includeTasks) {
+        parsed.url.searchParams.delete('includeTasks');
+        parsed.url.searchParams.set('activeTasksOnly', String(rule.activeTasksOnly !== false));
+        parsed.url.searchParams.set('taskLimit', String(rule.taskLimit || 12));
+      } else {
+        parsed.url.searchParams.set('includeTasks', 'false');
+        parsed.url.searchParams.delete('activeTasksOnly');
+        parsed.url.searchParams.delete('taskLimit');
+      }
       const nextUrl = `${parsed.url.origin}${parsed.url.pathname}${parsed.url.search}`;
       const finalUrl = effect.request.url.startsWith('http') ? nextUrl : `${parsed.url.pathname}${parsed.url.search}`;
       return {
@@ -2937,6 +2944,19 @@
     function hydrateCachedBootstrapState(bootRes) {
       if (!wasmExports) return bootRes;
       let hydratedAny = false;
+      const mergedEffects = [];
+      const seenTags = new Set();
+      const appendEffects = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const ef of list) {
+          if (!ef) continue;
+          const t = String(ef.tag || '');
+          if (t && seenTags.has(t)) continue;
+          if (t) seenTags.add(t);
+          mergedEffects.push(ef);
+        }
+      };
+      appendEffects(bootRes && bootRes.payload && bootRes.payload.httpEffects);
       const ep = currentCacheEndpoint();
       const summaries = SessionCacheClient.getSummaries(ep);
       if (summaries) {
@@ -2953,7 +2973,10 @@
             include_shell_html: false,
             include_shell_diff: false,
           });
-          if (wsRes && wsRes.ok) hydratedAny = true;
+          if (wsRes && wsRes.ok) {
+            hydratedAny = true;
+            appendEffects(wsRes.payload && wsRes.payload.httpEffects);
+          }
         }
         if (summaries.sessionsByAgent && typeof summaries.sessionsByAgent === 'object' && Object.keys(summaries.sessionsByAgent).length > 0) {
           const sessRes = callWasm({
@@ -2968,12 +2991,13 @@
             include_shell_html: false,
             include_shell_diff: false,
           });
-          if (sessRes && sessRes.ok) hydratedAny = true;
+          if (sessRes && sessRes.ok) {
+            hydratedAny = true;
+            appendEffects(sessRes.payload && sessRes.payload.httpEffects);
+          }
         }
       }
-      let nextEffects = bootRes && bootRes.payload && Array.isArray(bootRes.payload.httpEffects)
-        ? bootRes.payload.httpEffects
-        : [];
+      let nextEffects = mergedEffects;
       if (nextEffects.length > 0) {
         nextEffects = nextEffects.map((ef) => {
           const rewritten = rewriteChatEffectFromCache(ef, false);
