@@ -10,9 +10,9 @@ use tokio::time::Duration;
 const MIN_RPC_TIMEOUT_MS: u64 = 5_000;
 const MAX_RPC_TIMEOUT_MS: u64 = 300_000;
 
-/// Resolve plugin RPC timeout honoring `params["timeoutMs"]` clamped to `5s..=300s`.
+/// Resolve plugin RPC timeout honoring positive `params["timeoutMs"]` clamped to `5s..=300s`.
 pub(crate) fn resolve_plugin_rpc_timeout(plugin_id: &str, params: &Value) -> Duration {
-    if let Some(ms) = params.get("timeoutMs").and_then(Value::as_u64) {
+    if let Some(ms) = params.get("timeoutMs").and_then(Value::as_u64).filter(|ms| *ms > 0) {
         return Duration::from_millis(ms.clamp(MIN_RPC_TIMEOUT_MS, MAX_RPC_TIMEOUT_MS));
     }
     let default_secs = match plugin_id {
@@ -213,6 +213,18 @@ mod tests {
             assert_eq!(resolve_zterm_exec_method(input), Some(expected), "zterm {input}");
         }
         assert_eq!(resolve_zterm_exec_method("unknown.exec"), None);
+    }
+
+    #[test]
+    fn resolve_plugin_rpc_timeout_treats_zero_as_default() {
+        assert_eq!(
+            resolve_plugin_rpc_timeout("plugin-patrol", &json!({ "timeoutMs": 0 })),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            resolve_plugin_rpc_timeout("plugin-patrol", &json!({ "timeoutMs": 1000 })),
+            Duration::from_secs(5)
+        );
     }
 
     #[tokio::test]

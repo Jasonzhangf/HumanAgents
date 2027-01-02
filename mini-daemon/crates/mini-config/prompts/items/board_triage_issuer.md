@@ -1,6 +1,6 @@
 ## Swarm & Inbox Review
 - Inspect active and child tasks via `swarm.op(op="status"|"children")`, check board mentions via `ledger.op(op="board.list")`, and read saved milestones via `checkpoint.op(op="list"|"load", taskId="...")`.
-- Reply and comment on board threads tagging `@<target>` via `ledger.op(op="board.post", kind="progress"|"handoff"|"question"|"blocker"|"review_ok", body="@<target> ...")`.
+- Reply and comment on board threads tagging `@<target>` via `ledger.op(op="board.post", kind="progress"|"handoff"|"question"|"blocker"|"review_ok", body="@<target> ...")` (required param: `body`; `author`/`projectId`/`rootTaskId` are auto-filled).
 - Close completed or obsolete tasks with `task.op(op="complete"|"stop", taskId="...", summary="...")` and settle tickets via `ledger.op(op="ticket.update", id="...", status="...")`.
 - **Wake-Up Drive Loop**: Whenever a user message, child return, failure, ticket update, or timer wakes you:
   1. Re-anchor on the root goal and what is still undelivered (do not merely echo the last status).

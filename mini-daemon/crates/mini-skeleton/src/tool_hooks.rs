@@ -344,12 +344,110 @@ impl MiniRuntime {
             "[Child Task Handoff] taskId={} title=\"{}\" outcome={}\n{}",
             child.task_id, child.title, outcome, short_summary
         );
-        if let Err(err) = self.send_task_message(parent_id, &handoff_msg, true, Some(&child.current_owner)) {
+        if let Err(err) = self.send_task_message_inner(parent_id, &handoff_msg, true, Some(&child.current_owner), false) {
             log_warn(
                 &format!("handoff child {} -> parent {parent_id}", child.task_id),
                 err,
             );
         }
+    }
+
+    pub(crate) fn send_task_message_inner(
+        &self,
+        target_task_id: &str,
+        message: &str,
+        steer: bool,
+        sender_agent_key: Option<&str>,
+        auto_post_board: bool,
+    ) -> Result<Value, String> {
+        let existing = self
+            .ensure_task_loaded(target_task_id)?
+            .ok_or_else(|| format!("task not found: {target_task_id}"))?;
+        let signaled = if steer {
+            self.scheduler.steer(target_task_id, message)
+        } else {
+            false
+        };
+        let entry = self.append_task_journal(
+            target_task_id,
+            "task.steered",
+            BTreeMap::from([("message".to_string(), json!(message))]),
+        )?;
+        let mut woke = false;
+        let is_active = self.scheduler.is_active(target_task_id);
+        let is_archived = crate::projection::is_task_archived(&existing);
+        let no_human_gate = existing.pending_ask.is_none() && existing.pending_approval.is_none();
+        let wake_kind = if !is_active && !is_archived && no_human_gate {
+            if matches!(
+                existing.status,
+                TaskStatus::Waiting
+                    | TaskStatus::Created
+                    | TaskStatus::ReadyForReview
+                    | TaskStatus::Blocked
+            ) {
+                Some(("task.queued", "swarm.send_wake"))
+            } else if existing.status == TaskStatus::Succeeded && steer {
+                Some(("task.reopened", "swarm.send_reopen"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((ev_kind, ev_reason)) = wake_kind {
+            let msg_owned = message.to_string();
+            let updated = self.cas_update_task_with_retry(
+                target_task_id,
+                existing.owner_epoch,
+                |t| {
+                    t.status = TaskStatus::Queued;
+                    t.stage = TaskStage::Dispatching;
+                    t.last_error = None;
+                    if t.directive.trim().is_empty() && !msg_owned.trim().is_empty() {
+                        t.directive = msg_owned.clone();
+                    }
+                },
+            )?;
+            if let Err(err) = self.store.append_journal_entry(
+                target_task_id,
+                ev_kind,
+                BTreeMap::from([("reason".to_string(), json!(ev_reason))]),
+            ) {
+                log_warn(&format!("append swarm.send {ev_kind}"), err);
+            }
+            self.sync_active_tasks_index();
+            self.publish_task_updated_inline(&updated);
+            self.queue_notify.notify_one();
+            woke = true;
+        } else if existing.status == TaskStatus::Queued && !is_archived {
+            self.queue_notify.notify_one();
+            woke = true;
+        }
+        if auto_post_board {
+            let msg_excerpt: String = message.chars().take(160).collect();
+            let author_key = sender_agent_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("system");
+            crate::board_ticket::auto_post_board_event_best_effort(
+                self,
+                crate::board_ticket::BoardLifecycleEvent {
+                    project_id: existing.project_id.as_deref().unwrap_or("global"),
+                    root_task_id: existing.parent_task_id.as_deref().unwrap_or(target_task_id),
+                    from_task_id: Some(target_task_id),
+                    author_key,
+                    target_key: &existing.current_owner,
+                    lifecycle_event: if steer { "send_steer" } else { "send_note" },
+                    summary: &msg_excerpt,
+                },
+            );
+        }
+        Ok(json!({
+            "taskId": target_task_id,
+            "signaled": signaled,
+            "woke": woke,
+            "journal": entry,
+        }))
     }
 }
 
@@ -526,92 +624,7 @@ impl ToolRuntimeHooks for MiniRuntime {
         steer: bool,
         sender_agent_key: Option<&str>,
     ) -> Result<Value, String> {
-        let existing = self
-            .ensure_task_loaded(target_task_id)?
-            .ok_or_else(|| format!("task not found: {target_task_id}"))?;
-        let signaled = if steer {
-            self.scheduler.steer(target_task_id, message)
-        } else {
-            false
-        };
-        let entry = self.append_task_journal(
-            target_task_id,
-            "task.steered",
-            BTreeMap::from([("message".to_string(), json!(message))]),
-        )?;
-        let mut woke = false;
-        let is_active = self.scheduler.is_active(target_task_id);
-        let is_archived = crate::projection::is_task_archived(&existing);
-        let no_human_gate = existing.pending_ask.is_none() && existing.pending_approval.is_none();
-        let wake_kind = if !is_active && !is_archived && no_human_gate {
-            if matches!(
-                existing.status,
-                TaskStatus::Waiting
-                    | TaskStatus::Created
-                    | TaskStatus::ReadyForReview
-                    | TaskStatus::Blocked
-            ) {
-                Some(("task.queued", "swarm.send_wake"))
-            } else if existing.status == TaskStatus::Succeeded && steer {
-                Some(("task.reopened", "swarm.send_reopen"))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some((ev_kind, ev_reason)) = wake_kind {
-            let msg_owned = message.to_string();
-            let updated = self.cas_update_task_with_retry(
-                target_task_id,
-                existing.owner_epoch,
-                |t| {
-                    t.status = TaskStatus::Queued;
-                    t.stage = TaskStage::Dispatching;
-                    t.last_error = None;
-                    if t.directive.trim().is_empty() && !msg_owned.trim().is_empty() {
-                        t.directive = msg_owned.clone();
-                    }
-                },
-            )?;
-            if let Err(err) = self.store.append_journal_entry(
-                target_task_id,
-                ev_kind,
-                BTreeMap::from([("reason".to_string(), json!(ev_reason))]),
-            ) {
-                log_warn(&format!("append swarm.send {ev_kind}"), err);
-            }
-            self.sync_active_tasks_index();
-            self.publish_task_updated_inline(&updated);
-            self.queue_notify.notify_one();
-            woke = true;
-        } else if existing.status == TaskStatus::Queued && !is_archived {
-            self.queue_notify.notify_one();
-            woke = true;
-        }
-        let msg_excerpt: String = message.chars().take(160).collect();
-        let author_key = sender_agent_key
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("system");
-        crate::board_ticket::auto_post_board_event_best_effort(
-            self,
-            crate::board_ticket::BoardLifecycleEvent {
-                project_id: existing.project_id.as_deref().unwrap_or("global"),
-                root_task_id: existing.parent_task_id.as_deref().unwrap_or(target_task_id),
-                from_task_id: Some(target_task_id),
-                author_key,
-                target_key: &existing.current_owner,
-                lifecycle_event: if steer { "send_steer" } else { "send_note" },
-                summary: &msg_excerpt,
-            },
-        );
-        Ok(json!({
-            "taskId": target_task_id,
-            "signaled": signaled,
-            "woke": woke,
-            "journal": entry,
-        }))
+        self.send_task_message_inner(target_task_id, message, steer, sender_agent_key, true)
     }
 
     fn stop_task(&self, target_task_id: &str, reason: &str) -> Result<Value, String> {

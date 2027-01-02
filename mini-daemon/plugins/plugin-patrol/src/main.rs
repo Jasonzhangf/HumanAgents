@@ -267,16 +267,25 @@ async fn handle_method(
                 .unwrap_or_else(new_timer_id);
             let schedule = build_schedule_from_params(&params)?;
             let recurring = opt_bool(&params, "recurring").unwrap_or(schedule.is_some());
-            let (fire_at_dt, delay_secs) = if let Some(explicit_fire) = opt_str(&params, "fireAt") {
+            let (fire_at_dt, delay_secs) = if let Some(explicit_fire) =
+                opt_str(&params, "fireAt").filter(|s| !s.trim().is_empty())
+            {
                 let dt = parse_rfc3339_utc(explicit_fire).map_err(RpcServiceError::invalid_params)?;
                 let delay = (dt - now_utc).num_seconds().max(0) as u64;
-                (dt, opt_u64(&params, "delaySecs").unwrap_or(delay))
+                (dt, opt_u64(&params, "delaySecs").filter(|v| *v > 0).unwrap_or(delay))
             } else if let Some(ref sched) = schedule {
                 let dt = compute_next_fire(sched, now_utc).map_err(RpcServiceError::invalid_params)?;
                 let delay = (dt - now_utc).num_seconds().max(0) as u64;
-                (dt, opt_u64(&params, "delaySecs").unwrap_or(delay))
+                (dt, opt_u64(&params, "delaySecs").filter(|v| *v > 0).unwrap_or(delay))
             } else {
-                let delay = opt_u64(&params, "delaySecs").unwrap_or(60);
+                let delay = opt_u64(&params, "delaySecs")
+                    .filter(|v| *v > 0)
+                    .or_else(|| {
+                        opt_u64(&params, "delayMs")
+                            .filter(|v| *v > 0)
+                            .map(|ms| ms.div_ceil(1000))
+                    })
+                    .unwrap_or(60);
                 (now_utc + ChronoDuration::seconds(delay as i64), delay)
             };
             let timer = PendingTimer {
@@ -569,6 +578,40 @@ mod tests {
         .expect("cancel");
         assert_eq!(cancelled["cancelled"].as_bool(), Some(true));
 
+        std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
+    }
+
+    #[tokio::test]
+    async fn timers_create_supports_delay_ms_and_ignores_empty_fire_at() {
+        let tmp = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "patrol-delay-ms-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let rt = PatrolRuntime::new("http://127.0.0.1:9".to_string(), None).expect("rt");
+        let ctx = SidecarCallContext {
+            rehearsal_mode: None,
+            drain: Arc::new(DrainController::default()),
+        };
+
+        let created = handle_method(
+            "timers.create",
+            json!({
+                "dataRoot": tmp.display().to_string(),
+                "timerId": "tmr-delay-ms",
+                "nowAt": "2027-01-01T11:00:00Z",
+                "fireAt": "",
+                "delayMs": 120000,
+                "reason": "check progress"
+            }),
+            &ctx,
+            "0.2.0",
+            &rt,
+        )
+        .await
+        .expect("timers.create delayMs");
+        assert_eq!(created["timer"]["delaySecs"].as_u64(), Some(120));
+        assert_eq!(created["timer"]["fireAt"].as_str(), Some("2027-01-01T11:02:00Z"));
         std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
     }
 }

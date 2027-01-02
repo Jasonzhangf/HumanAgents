@@ -77,11 +77,12 @@ pub fn tool_parameters_schema(name: &str) -> Value {
                 "op": { "type": "string", "description": "Timer/patrol op: timers.{create,cancel,list,due_check} or patrol.{status,list,create,update,toggle,delete,trigger_now,emit,receive}." },
                 "taskId": { "type": "string", "description": "Associated task ID (auto-injected if omitted)." },
                 "projectId": { "type": "string", "description": "Associated project ID (auto-injected if omitted)." },
-                "delayMs": { "type": "integer", "description": "Optional relative delay in milliseconds." },
-                "fireAt": { "type": "string", "description": "Optional RFC3339 fire timestamp." },
+                "delaySecs": { "type": "integer", "description": "Optional relative delay in seconds." },
+                "delayMs": { "type": "integer", "description": "Optional relative delay in milliseconds (rounded up to seconds)." },
+                "fireAt": { "type": "string", "description": "Optional RFC3339 fire timestamp (empty string ignored)." },
                 "title": { "type": "string", "description": "Optional timer or patrol job title." },
                 "reason": { "type": "string", "description": "Optional wake/fire reason." },
-                "timeoutMs": { "type": "integer", "description": "Optional RPC timeout in milliseconds (clamped 5000..=300000)." }
+                "timeoutMs": { "type": "integer", "description": "Optional RPC timeout in milliseconds (> 0; omit or 0 uses plugin default)." }
             },
             "required": ["op"]
         }),
@@ -138,8 +139,8 @@ pub fn tool_parameters_schema(name: &str) -> Value {
                 "title": { "type": "string", "description": "Short child task title." },
                 "directive": { "type": "string", "description": "Full instructions for the spawned child task (required, non-empty)." },
                 "projectId": { "type": "string", "description": "Optional target project ID." },
-                "owner": { "type": "string", "description": "Optional assignee agent key." },
-                "agentKey": { "type": "string", "description": "Alias for owner agent key." },
+                "owner": { "type": "string", "description": "Assignee agent key. For parallel workers/reviewers, assign distinct named keys (e.g. `<projectId>:reviewer`, `<projectId>:worker-store`, `<projectId>:worker-ui`) so each is individually addressable via `@name` on the Scoped Board instead of sharing one anonymous `<projectId>:implicit` key." },
+                "agentKey": { "type": "string", "description": "Alias for owner agent key (prefer distinct named keys per concurrent worker)." },
                 "subagentRole": { "type": "string", "description": "Optional subagent role (worker, reviewer, auditor)." },
                 "taskKind": { "type": "string", "description": "Optional task kind metadata." },
                 "bugIds": {
@@ -203,12 +204,30 @@ pub fn tool_parameters_schema(name: &str) -> Value {
         "ledger.op" => json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "description": "Ledger operation (bug.list, bug.create, bug.update, ticket.list, ticket.create, ticket.update)." },
-                "id": { "type": "string", "description": "Optional bug or ticket ID." },
-                "projectId": { "type": "string", "description": "Optional project ID." },
-                "title": { "type": "string", "description": "Record title for create/update." },
-                "description": { "type": "string", "description": "Record description." },
-                "status": { "type": "string", "description": "Optional target status." }
+                "op": { "type": "string", "description": "Ledger operation: bug.{list,create,update,dispatch_ticket}, ticket.{list,get,create,update,triage,start,resolve,reject,audit,reopen}, board.{list,post}, memory.{list,read,upsert,delete,consolidate}, workspace.list, design.list." },
+                "id": { "type": "string", "description": "Optional bug, ticket, or memory entry ID." },
+                "bugId": { "type": "string", "description": "Optional bug ID." },
+                "ticketId": { "type": "string", "description": "Optional ticket ID." },
+                "projectId": { "type": "string", "description": "Optional project ID (auto-injected from current task if omitted)." },
+                "scope": { "type": "string", "description": "Optional scope (`project` or `global`) for board/memory ops." },
+                "title": { "type": "string", "description": "Record title for bug/ticket/memory create or upsert." },
+                "description": { "type": "string", "description": "Record description (also accepted as fallback body for board.post)." },
+                "body": { "type": "string", "description": "Message body for board.post (include `@<target>` to mention/wake members)." },
+                "kind": { "type": "string", "description": "Board message kind for board.post (`progress`, `handoff`, `question`, `blocker`, `review_ok`, `done`, `note`)." },
+                "author": { "type": "string", "description": "Optional board author agent key (defaults to current caller agent)." },
+                "rootTaskId": { "type": "string", "description": "Optional root task ID for board.post (defaults to current task)." },
+                "status": { "type": "string", "description": "Optional target status." },
+                "resolution": { "type": "string", "description": "Optional resolution note for ticket updates." },
+                "reviewReceiptId": { "type": "string", "description": "Optional linked review receipt ID for ticket updates." },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Tags array for memory.upsert."
+                },
+                "tag": { "type": "string", "description": "Tag filter for memory.list." },
+                "summary": { "type": "string", "description": "Short L1 summary for memory.upsert." },
+                "detail": { "type": "string", "description": "Detailed L2 body for memory.upsert." },
+                "notes": { "type": "string", "description": "Notes for memory.consolidate." }
             },
             "required": ["op"]
         }),

@@ -321,19 +321,34 @@ fn handle_design_list(rt: &MiniRuntime, _: &LedgerOpRoute, _: &Value) -> Result<
 }
 
 fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
-    let scope = opt_trimmed(args, "projectId").unwrap_or("global");
-    let msgs = rt.store.read_scoped_board(scope).map_err(|e| e.to_string())?;
-    Ok(json!({ "scope": scope, "messages": msgs }))
+    let project_id = opt_trimmed(args, "projectId").unwrap_or("global");
+    let query = crate::board_ticket::SwarmBoardQuery {
+        scope: opt_trimmed(args, "scope").map(ToOwned::to_owned),
+        filter: opt_trimmed(args, "filter").map(ToOwned::to_owned),
+        agent_key: opt_trimmed(args, "agentKey")
+            .or_else(|| opt_trimmed(args, "author"))
+            .map(ToOwned::to_owned),
+        since: args.get("since").and_then(Value::as_u64),
+        limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+        ..Default::default()
+    };
+    crate::board_ticket::read_scoped_board_filtered(rt, project_id, &query)
 }
 
 fn handle_board_post(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let project_id = opt_trimmed(args, "projectId").unwrap_or("global");
     let raw_scope = opt_trimmed(args, "scope").unwrap_or("project");
+    let body = opt_trimmed(args, "body")
+        .or_else(|| opt_trimmed(args, "text"))
+        .or_else(|| opt_trimmed(args, "description"))
+        .or_else(|| opt_trimmed(args, "message"))
+        .ok_or_else(|| "board.post requires a non-empty `body`".to_string())?;
     let entry = BoardEntry {
-        root_task_id: args.get("rootTaskId").and_then(Value::as_str).unwrap_or(project_id).to_string(),
-        author_agent_key: args.get("author").and_then(Value::as_str).unwrap_or("worker").to_string(),
-        kind: args.get("kind").and_then(Value::as_str).unwrap_or("post").to_string(),
-        body: args.get("body").and_then(Value::as_str).unwrap_or("").to_string(),
+        root_task_id: opt_trimmed(args, "rootTaskId").unwrap_or(project_id).to_string(),
+        from_task_id: opt_trimmed(args, "fromTaskId").map(ToOwned::to_owned),
+        author_agent_key: opt_trimmed(args, "author").unwrap_or("worker").to_string(),
+        kind: opt_trimmed(args, "kind").unwrap_or("post").to_string(),
+        body: body.to_string(),
         ..BoardEntry::default()
     };
     let (saved, woken) = crate::board_ticket::post_scoped_board_message(rt, raw_scope, project_id, entry)?;
