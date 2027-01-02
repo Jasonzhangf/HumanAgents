@@ -283,6 +283,9 @@ pub async fn execute_tool_v2(
                 let fill_project = is_blank(obj, "projectId");
                 let fill_root = is_blank(obj, "rootTaskId") && !ctx.task_id.trim().is_empty();
                 let fill_from = is_blank(obj, "fromTaskId") && !ctx.task_id.trim().is_empty();
+                if !ctx.agent_key.trim().is_empty() {
+                    obj.insert("callerAgentKey".to_string(), json!(ctx.agent_key));
+                }
                 if fill_author {
                     obj.insert("author".to_string(), json!(ctx.agent_key));
                 }

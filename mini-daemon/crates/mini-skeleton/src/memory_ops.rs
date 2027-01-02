@@ -325,11 +325,17 @@ fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Resul
     let query = crate::board_ticket::SwarmBoardQuery {
         scope: opt_trimmed(args, "scope").map(ToOwned::to_owned),
         filter: opt_trimmed(args, "filter").map(ToOwned::to_owned),
-        agent_key: opt_trimmed(args, "agentKey")
+        agent_key: opt_trimmed(args, "callerAgentKey")
+            .or_else(|| opt_trimmed(args, "agentKey"))
             .or_else(|| opt_trimmed(args, "author"))
             .map(ToOwned::to_owned),
         since: args.get("since").and_then(Value::as_u64),
         limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+        include_roster: Some(
+            args.get("includeRoster")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        ),
         ..Default::default()
     };
     crate::board_ticket::read_scoped_board_filtered(rt, project_id, &query)

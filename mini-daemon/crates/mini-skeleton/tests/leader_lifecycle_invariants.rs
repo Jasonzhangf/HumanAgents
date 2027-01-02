@@ -583,3 +583,277 @@ async fn checkpoint_op_save_persists_key_facts_artifacts_and_reports_context_fol
     .expect("foldable");
     assert_eq!(foldable.checkpoint_id, saved_cp["checkpointId"].as_str().unwrap_or(""));
 }
+
+#[tokio::test]
+async fn board_list_returns_active_roster_and_my_tasks_without_archived() {
+    let root = TempRoot::new("board-roster");
+    let rt = boot_rt(&root).await;
+    let leader = rt
+        .create_task("Leader Task".into(), "lead".into(), Some("proj-b".into()), Some("proj-b:explicit".into()))
+        .expect("leader");
+    let child = rt
+        .create_task_with_parent(
+            "Child Task".into(),
+            "sub".into(),
+            Some("proj-b".into()),
+            Some("proj-b:worker".into()),
+            Some(leader.task_id.clone()),
+        )
+        .expect("child");
+    let other = rt
+        .create_task("Other Task".into(), "other".into(), Some("proj-b".into()), Some("proj-b:other".into()))
+        .expect("other");
+    let mut archived = rt
+        .create_task("Archived Task".into(), "arch".into(), Some("proj-b".into()), Some("proj-b:explicit".into()))
+        .expect("archived");
+    archived.extra.insert("archived".to_string(), json!(true));
+    rt.store.update_task_in_memory(archived.clone());
+
+    let ctx = mini_skeleton::ToolExecContext {
+        task_id: leader.task_id.clone(),
+        agent_key: "proj-b:explicit".into(),
+        project_id: Some("proj-b".into()),
+        workspace_root: root.0.clone(),
+        data_root: root.0.clone(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn ToolRuntimeHooks>,
+    };
+    let res = mini_skeleton::execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "board.list", "projectId": "proj-b" }),
+        &ctx,
+    )
+    .await;
+    assert!(res.ok, "board.list failed: {:?}", res.output);
+    let roster_ids: Vec<&str> = res.output["roster"]
+        .as_array()
+        .expect("roster array")
+        .iter()
+        .filter_map(|v| v["taskId"].as_str())
+        .collect();
+    assert!(roster_ids.contains(&leader.task_id.as_str()));
+    assert!(roster_ids.contains(&child.task_id.as_str()));
+    assert!(roster_ids.contains(&other.task_id.as_str()));
+    assert!(!roster_ids.contains(&archived.task_id.as_str()), "archived excluded");
+    let child_entry = res.output["roster"]
+        .as_array()
+        .expect("roster")
+        .iter()
+        .find(|v| v["taskId"] == child.task_id)
+        .expect("child entry");
+    assert_eq!(child_entry["title"], "Child Task");
+    assert_eq!(child_entry["parentTaskId"], leader.task_id);
+
+    let my_ids: Vec<&str> = res.output["myTasks"]
+        .as_array()
+        .expect("myTasks array")
+        .iter()
+        .filter_map(|v| v["taskId"].as_str())
+        .collect();
+    assert!(my_ids.contains(&leader.task_id.as_str()));
+    assert!(my_ids.contains(&child.task_id.as_str()), "supervised child included");
+    assert!(!my_ids.contains(&other.task_id.as_str()), "unrelated agent excluded");
+}
+
+#[tokio::test]
+async fn stage_fold_retains_warm_live_turn_context_across_wake_below_watermark() {
+    let root = TempRoot::new("warm-stage-fold");
+    let rt = boot_rt(&root).await;
+    let task = rt
+        .create_task("warm".into(), "initial directive".into(), Some("proj-w".into()), Some("proj-w:worker".into()))
+        .expect("task");
+    let pinned = rt.declarative.snapshot();
+    let req = mini_skeleton::MultiTurnRequest {
+        task_id: task.task_id.clone(),
+        agent_key: "proj-w:worker".into(),
+        session_id: "main".into(),
+        role: "worker".into(),
+        project_id: Some("proj-w".into()),
+        message: "initial directive".into(),
+        workspace_root: Some(root.0.clone()),
+        max_steps: 4,
+        delay_ms: None,
+        estimated_context_tokens: None,
+        context_window_tokens: Some(100_000),
+        scripted_steps: Vec::new(),
+        record_user_chat: false,
+    };
+    let cold = mini_skeleton::context_assembly::assemble_or_resume_turn_context(&rt, &pinned, &req, &root.0, &[]);
+    assert!(!cold.resumed_warm);
+
+    let outcome = MultiTurnOutcome {
+        compacted_checkpoint_id: Some("cp-stage-warm".to_string()),
+        ..base_outcome(&task.task_id, Some("handed_off"))
+    };
+    mini_skeleton::context_assembly::finalize_live_turn_context(
+        &rt,
+        &task.task_id,
+        &outcome,
+        mini_skeleton::context_assembly::LiveTurnContext {
+            system_prefix: cold.system.full_text.clone(),
+            system_shared_prefix: cold.system.shared_prefix.clone(),
+            system_role_suffix: cold.system.role_suffix.clone(),
+            messages: cold.messages.clone(),
+            checkpoint_count: cold.checkpoint_count,
+            seen_journal_len: cold.seen_journal_len,
+            prompt_cache_key: cold.prompt_cache_key.clone(),
+            role: "worker".into(),
+        },
+        12_000,
+        100_000,
+        false,
+    );
+    let warm = mini_skeleton::context_assembly::assemble_or_resume_turn_context(&rt, &pinned, &req, &root.0, &[]);
+    assert!(warm.resumed_warm, "stage-folded turn below 45% watermark must stay warm");
+}
+
+#[tokio::test]
+async fn board_visibility_enforces_member_manager_and_ceo_tiers() {
+    let root = TempRoot::new("board-vis");
+    let rt = boot_rt(&root).await;
+
+    let mgr_a = rt
+        .create_task("ProjA Manager".into(), "lead A".into(), Some("proj-a".into()), Some("proj-a:explicit".into()))
+        .expect("mgr_a");
+    let _worker_a = rt
+        .create_task_with_parent(
+            "ProjA Worker".into(),
+            "work A".into(),
+            Some("proj-a".into()),
+            Some("proj-a:worker".into()),
+            Some(mgr_a.task_id.clone()),
+        )
+        .expect("worker_a");
+    let _mgr_b = rt
+        .create_task("ProjB Manager".into(), "lead B".into(), Some("proj-b".into()), Some("proj-b:explicit".into()))
+        .expect("mgr_b");
+    let _ceo_task = rt
+        .create_task("CEO Top".into(), "oversee".into(), Some("global".into()), Some("global:ceo".into()))
+        .expect("ceo_task");
+
+    let post_msg = |scope: &str, pid: &str, author: &str, body: &str| {
+        let entry = mini_config::BoardEntry {
+            root_task_id: mgr_a.task_id.clone(),
+            author_agent_key: author.to_string(),
+            kind: "progress".to_string(),
+            body: body.to_string(),
+            ..mini_config::BoardEntry::default()
+        };
+        mini_skeleton::board_ticket::post_scoped_board_message(&rt, scope, pid, entry)
+            .expect("post board msg");
+    };
+    post_msg("project", "proj-a", "proj-a:explicit", "manager-a update");
+    post_msg("project", "proj-a", "proj-a:implicit", "implicit-a update");
+    post_msg("project", "proj-a", "proj-a:worker", "worker-a detail");
+    post_msg("project", "proj-b", "proj-b:explicit", "manager-b secret");
+    post_msg("global", "global", "global:ceo", "ceo top note");
+    post_msg("global", "global", "proj-a:worker", "worker leaked into global");
+
+    let mk_ctx = |agent_key: &str, pid: Option<&str>| mini_skeleton::ToolExecContext {
+        task_id: mgr_a.task_id.clone(),
+        agent_key: agent_key.to_string(),
+        project_id: pid.map(str::to_string),
+        workspace_root: root.0.clone(),
+        data_root: root.0.clone(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn ToolRuntimeHooks>,
+    };
+
+    // 1. Project Member trying to spoof agentKey="global:ceo" & access global / proj-b MUST stay locked to proj-a.
+    let member_res = mini_skeleton::execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "board.list", "scope": "global", "projectId": "proj-b", "agentKey": "global:ceo" }),
+        &mk_ctx("proj-a:worker", Some("proj-a")),
+    )
+    .await;
+    assert!(member_res.ok);
+    assert_eq!(member_res.output["visibilityTier"], "project_member");
+    assert_eq!(member_res.output["scope"], "proj-a");
+    let member_bodies: Vec<&str> = member_res.output["messages"]
+        .as_array()
+        .expect("msgs")
+        .iter()
+        .filter_map(|m| m["body"].as_str())
+        .collect();
+    assert!(member_bodies.contains(&"manager-a update"));
+    assert!(member_bodies.contains(&"worker-a detail"));
+    assert!(!member_bodies.contains(&"manager-b secret"));
+    assert!(!member_bodies.contains(&"ceo top note"));
+    let member_roster_titles: Vec<&str> = member_res.output["roster"]
+        .as_array()
+        .expect("roster")
+        .iter()
+        .filter_map(|t| t["title"].as_str())
+        .collect();
+    assert!(member_roster_titles.contains(&"ProjA Manager"));
+    assert!(member_roster_titles.contains(&"ProjA Worker"));
+    assert!(!member_roster_titles.contains(&"ProjB Manager"));
+
+    // 2. Manager (both explicit & implicit) sees ALL entries in scope.
+    for mgr_key in ["proj-a:explicit", "proj-a:implicit"] {
+        let mgr_res = mini_skeleton::execute_tool_v2(
+            "ledger.op",
+            &json!({ "op": "board.list", "scope": "project", "projectId": "proj-a" }),
+            &mk_ctx(mgr_key, Some("proj-a")),
+        )
+        .await;
+        assert!(mgr_res.ok);
+        assert_eq!(mgr_res.output["visibilityTier"], "manager");
+        let bodies: Vec<&str> = mgr_res.output["messages"]
+            .as_array()
+            .expect("msgs")
+            .iter()
+            .filter_map(|m| m["body"].as_str())
+            .collect();
+        assert!(bodies.contains(&"manager-a update"));
+        assert!(bodies.contains(&"implicit-a update"));
+        assert!(bodies.contains(&"worker-a detail"));
+        let titles: Vec<&str> = mgr_res.output["roster"]
+            .as_array()
+            .expect("roster")
+            .iter()
+            .filter_map(|t| t["title"].as_str())
+            .collect();
+        assert!(titles.contains(&"ProjA Manager"));
+        assert!(titles.contains(&"ProjA Worker"));
+    }
+
+    // 3. CEO sees ONLY Tier-1 manager tasks & top-manager speakers (ZERO worker/implicit details).
+    let ceo_proj_res = mini_skeleton::execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "board.list", "scope": "project", "projectId": "proj-a" }),
+        &mk_ctx("global:ceo", None),
+    )
+    .await;
+    assert!(ceo_proj_res.ok);
+    assert_eq!(ceo_proj_res.output["visibilityTier"], "ceo");
+    let ceo_bodies: Vec<&str> = ceo_proj_res.output["messages"]
+        .as_array()
+        .expect("msgs")
+        .iter()
+        .filter_map(|m| m["body"].as_str())
+        .collect();
+    assert!(ceo_bodies.contains(&"manager-a update"));
+    assert!(!ceo_bodies.contains(&"implicit-a update"), "CEO must not see implicit detail");
+    assert!(!ceo_bodies.contains(&"worker-a detail"), "CEO must not see worker detail");
+    let ceo_titles: Vec<&str> = ceo_proj_res.output["roster"]
+        .as_array()
+        .expect("roster")
+        .iter()
+        .filter_map(|t| t["title"].as_str())
+        .collect();
+    assert!(ceo_titles.contains(&"ProjA Manager"));
+    assert!(!ceo_titles.contains(&"ProjA Worker"), "CEO must not see member tasks");
+
+    // CEO global live-state message also hides worker tasks and worker board chatter.
+    let ceo_live = mini_skeleton::interactive_context::build_project_live_state_message(
+        &rt, "ceo", None, "none", 6_000,
+    )
+    .expect("ceo live state");
+    assert!(ceo_live.contains("ProjA Manager"));
+    assert!(ceo_live.contains("ceo top note"));
+    assert!(!ceo_live.contains("ProjA Worker"));
+    assert!(!ceo_live.contains("worker leaked into global"));
+}

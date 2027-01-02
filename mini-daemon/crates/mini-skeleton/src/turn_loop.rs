@@ -195,6 +195,7 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut delivered_user_reply = false;
     let mut turn_end_status: Option<String> = None;
     let mut compacted_cp_id: Option<String> = None;
+    let mut auto_compacted_this_turn = false;
     let mut last_compacted_msg_len: Option<usize> = None;
     let mut ckpt_state = crate::stage_checkpoint::TurnCheckpointState::default();
     let mut usage_stats = StepUsageTelemetry::default();
@@ -273,6 +274,7 @@ pub async fn run_multi_turn_agent_with_permits(
             if let Some(cp_id) = compact_messages_and_commit_checkpoint(&rt, &req.task_id, &mut messages, step as u64, est_tokens, win_tokens) {
                 compacted_cp_id = Some(cp_id);
                 compacted_this_step = true;
+                auto_compacted_this_turn = true;
                 usage_stats.last_input_tokens = 0;
                 ckpt_state.reset_steps();
             }
@@ -671,7 +673,7 @@ pub async fn run_multi_turn_agent_with_permits(
         },
         usage_stats.last_input_tokens,
         win_tokens_final,
-        compacted_cp_id.is_some(),
+        auto_compacted_this_turn,
     );
     Ok(outcome)
 }

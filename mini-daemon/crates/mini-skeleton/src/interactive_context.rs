@@ -138,7 +138,7 @@ fn format_task_brief(t: &TaskSnapshot) -> String {
 
 /// Build a concise live snapshot of project/global active tasks, recent completions,
 /// and recent Scoped Board notes so interactive agents start oriented.
-pub(crate) fn build_project_live_state_message(
+pub fn build_project_live_state_message(
     rt: &MiniRuntime,
     role: &str,
     project_id: Option<&str>,
@@ -163,6 +163,8 @@ pub(crate) fn build_project_live_state_message(
             if !matches_proj {
                 continue;
             }
+        } else if !crate::board_visibility::is_tier1_manager_task(t) {
+            continue;
         }
         if is_terminal_status(&t.status) {
             done_tasks.push(t);
@@ -189,9 +191,13 @@ pub(crate) fn build_project_live_state_message(
         target_proj.unwrap_or("global")
     };
     if let Ok(entries) = rt.store.read_scoped_board(scope_key) {
-        if !entries.is_empty() {
-            let start = entries.len().saturating_sub(6);
-            let lines: Vec<String> = entries[start..]
+        let visible: Vec<_> = entries
+            .iter()
+            .filter(|b| !is_ceo || crate::board_visibility::is_top_manager_speaker(&b.author_agent_key))
+            .collect();
+        if !visible.is_empty() {
+            let start = visible.len().saturating_sub(6);
+            let lines: Vec<String> = visible[start..]
                 .iter()
                 .map(|b| {
                     let body = truncate_chars(b.body.trim(), 140);
