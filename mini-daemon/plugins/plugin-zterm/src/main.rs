@@ -51,6 +51,44 @@ fn push_flag(args: &mut Vec<String>, flag: &str, value: Option<&str>) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ZtermMethod {
+    Status,
+    Devices,
+    Sessions,
+    CreateSession,
+    CloseSession,
+    Exec,
+    HubUpload,
+    HubDownload,
+    Targets,
+    Deliveries,
+    FileHub,
+    Login,
+    Logout,
+}
+
+// @table:protocols object=ZtermMethod module=plugin_zterm dir=in
+const ZTERM_METHOD_TABLE: &[(&str, ZtermMethod)] = &[
+    ("zterm.status", ZtermMethod::Status),
+    ("zterm.devices", ZtermMethod::Devices),
+    ("zterm.machines", ZtermMethod::Devices),
+    ("zterm.sessions", ZtermMethod::Sessions),
+    ("zterm.create_session", ZtermMethod::CreateSession),
+    ("zterm.close_session", ZtermMethod::CloseSession),
+    ("zterm.exec", ZtermMethod::Exec),
+    ("zterm.peer_exec", ZtermMethod::Exec),
+    ("zterm.hub_upload", ZtermMethod::HubUpload),
+    ("zterm.deliver", ZtermMethod::HubUpload),
+    ("zterm.hub_download", ZtermMethod::HubDownload),
+    ("zterm.hub_pull", ZtermMethod::HubDownload),
+    ("zterm.targets", ZtermMethod::Targets),
+    ("zterm.deliveries", ZtermMethod::Deliveries),
+    ("zterm.file_hub", ZtermMethod::FileHub),
+    ("zterm.login", ZtermMethod::Login),
+    ("zterm.logout", ZtermMethod::Logout),
+];
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -59,9 +97,14 @@ async fn handle_method(
 ) -> Result<Value, RpcServiceError> {
     let hermetic = is_hermetic_mode(&params, ctx);
     let timeout_ms = opt_u64(&params, "timeoutMs").unwrap_or(30_000);
+    let Some((_, action)) = plugin_common::find_rule(ZTERM_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("zterm method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-zterm", method));
+    };
 
-    match method {
-        "zterm.status" => {
+    match action {
+        ZtermMethod::Status => {
             let bin = locate_zterm_binary();
             Ok(json!({
                 "ok": true,
@@ -74,7 +117,7 @@ async fn handle_method(
                 "rehearsalMode": ctx.rehearsal_mode,
             }))
         }
-        "zterm.devices" | "zterm.machines" => {
+        ZtermMethod::Devices => {
             if hermetic {
                 return Ok(json!({
                     "ok": true,
@@ -87,7 +130,7 @@ async fn handle_method(
             let args = vec!["list".to_string(), "--json".to_string()];
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.sessions" => {
+        ZtermMethod::Sessions => {
             if hermetic {
                 return Ok(json!({ "ok": true, "mode": "hermetic", "sessions": [] }));
             }
@@ -96,7 +139,7 @@ async fn handle_method(
             args.push("--json".to_string());
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.create_session" => {
+        ZtermMethod::CreateSession => {
             let device = opt_str(&params, "device")
                 .or_else(|| opt_str(&params, "machine"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `device`"))?;
@@ -117,7 +160,7 @@ async fn handle_method(
             push_flag(&mut args, "--ttl", opt_str(&params, "ttl"));
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.close_session" => {
+        ZtermMethod::CloseSession => {
             let device = opt_str(&params, "device")
                 .or_else(|| opt_str(&params, "machine"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `device`"))?;
@@ -136,7 +179,7 @@ async fn handle_method(
             ];
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.exec" | "zterm.peer_exec" => {
+        ZtermMethod::Exec => {
             let cmd = opt_str(&params, "command")
                 .or_else(|| opt_str(&params, "cmd"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `command` parameter"))?;
@@ -172,7 +215,7 @@ async fn handle_method(
             args.push(cmd.to_string());
             run_zterm(&args, timeout_ms.saturating_add(2_000)).await
         }
-        "zterm.hub_upload" | "zterm.deliver" => {
+        ZtermMethod::HubUpload => {
             let file_path = opt_str(&params, "file")
                 .or_else(|| opt_str(&params, "path"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `file` parameter"))?;
@@ -186,7 +229,7 @@ async fn handle_method(
             push_flag(&mut args, "--agent", opt_str(&params, "agent"));
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.hub_download" | "zterm.hub_pull" => {
+        ZtermMethod::HubDownload => {
             let item = opt_str(&params, "item")
                 .or_else(|| opt_str(&params, "itemId"))
                 .or_else(|| opt_str(&params, "fileName"))
@@ -198,31 +241,30 @@ async fn handle_method(
             push_flag(&mut args, "--out", opt_str(&params, "out"));
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.targets" | "zterm.deliveries" | "zterm.file_hub" => {
+        kind @ (ZtermMethod::Targets | ZtermMethod::Deliveries | ZtermMethod::FileHub) => {
             let sub = method.strip_prefix("zterm.").unwrap_or("file_hub");
             if hermetic {
                 return Ok(json!({ "ok": true, "kind": sub, "items": [], "mode": "hermetic" }));
             }
-            let args = match sub {
-                "deliveries" => vec!["deliver".to_string(), "list".to_string(), "--json".to_string()],
-                "file_hub" => vec!["hub".to_string(), "list".to_string(), "--json".to_string()],
+            let args = match kind {
+                ZtermMethod::Deliveries => vec!["deliver".to_string(), "list".to_string(), "--json".to_string()],
+                ZtermMethod::FileHub => vec!["hub".to_string(), "list".to_string(), "--json".to_string()],
                 _ => vec!["list".to_string(), "--json".to_string()],
             };
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.login" => {
+        ZtermMethod::Login => {
             if hermetic {
                 return Ok(json!({ "ok": true, "action": "login", "mode": "hermetic" }));
             }
             run_zterm(&["login".to_string()], timeout_ms).await
         }
-        "zterm.logout" => {
+        ZtermMethod::Logout => {
             if hermetic {
                 return Ok(json!({ "ok": true, "action": "logout", "mode": "hermetic" }));
             }
             run_zterm(&["logout".to_string()], timeout_ms).await
         }
-        other => Err(RpcServiceError::method_not_found("plugin-zterm", other)),
     }
 }
 

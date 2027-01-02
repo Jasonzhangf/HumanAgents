@@ -761,6 +761,7 @@ dependencies = [
 name = "mini-rollback"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "mini-config",
 ]
 
@@ -878,6 +879,7 @@ dependencies = [
 name = "plugin-common"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "mini-config",
  "serde",
  "serde_json",

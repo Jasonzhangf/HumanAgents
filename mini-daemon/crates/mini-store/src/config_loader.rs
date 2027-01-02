@@ -233,6 +233,33 @@ fn parse_project_override(mut map: Map<String, Value>) -> ProjectProviderOverrid
     }
 }
 
+#[derive(Clone, Copy)]
+enum SectionMatchMode {
+    Exact,
+    Prefix,
+}
+
+#[derive(Clone, Copy)]
+enum TomlSectionRoute {
+    Provider,
+    ProviderPool,
+    SubagentDefault,
+    ProjectOverride,
+    Runtime,
+}
+
+// @table:protocols object=TomlSectionRoute module=mini_store dir=in
+const TOML_SECTION_ROUTES: &[(&str, SectionMatchMode, TomlSectionRoute)] = &[
+    ("provider", SectionMatchMode::Exact, TomlSectionRoute::Provider),
+    ("providers.", SectionMatchMode::Prefix, TomlSectionRoute::ProviderPool),
+    ("provider_pool.", SectionMatchMode::Prefix, TomlSectionRoute::ProviderPool),
+    ("subagents.", SectionMatchMode::Prefix, TomlSectionRoute::SubagentDefault),
+    ("subagent_defaults.", SectionMatchMode::Prefix, TomlSectionRoute::SubagentDefault),
+    ("projects.", SectionMatchMode::Prefix, TomlSectionRoute::ProjectOverride),
+    ("project_provider_overrides.", SectionMatchMode::Prefix, TomlSectionRoute::ProjectOverride),
+    ("runtime", SectionMatchMode::Exact, TomlSectionRoute::Runtime),
+];
+
 /// Convert a parsed TOML section map into `KernelConfigFile`, preserving unknown sections/keys.
 pub fn kernel_config_from_toml_map(mut root: BTreeMap<String, Value>) -> KernelConfigFile {
     let mut cfg = KernelConfigFile::default();
@@ -280,84 +307,93 @@ pub fn kernel_config_from_toml_map(mut root: BTreeMap<String, Value>) -> KernelC
     }
 
     for (sec, mut map) in sections {
-        if sec == "provider" {
-            if cfg.default_provider_id.is_none() {
-                cfg.default_provider_id =
-                    take_str(&mut map, &["default_provider", "defaultProvider", "default_provider_id", "defaultProviderId"]);
+        let matched = appsdk_table_engine::find_rule(TOML_SECTION_ROUTES, |&(pat, mode, _)| {
+            match mode {
+                SectionMatchMode::Exact => sec == pat,
+                SectionMatchMode::Prefix => sec.starts_with(pat),
             }
-            if cfg.default_model_id.is_none() {
-                cfg.default_model_id =
-                    take_str(&mut map, &["default_model", "defaultModel", "default_model_id", "defaultModelId"]);
-            }
-            if cfg.default_fallback_provider_id.is_none() {
-                cfg.default_fallback_provider_id =
-                    take_str(&mut map, &["default_fallback_provider", "defaultFallbackProvider", "default_fallback_provider_id", "defaultFallbackProviderId"]);
-            }
-            if cfg.default_fallback_model_id.is_none() {
-                cfg.default_fallback_model_id =
-                    take_str(&mut map, &["default_fallback_model", "defaultFallbackModel", "default_fallback_model_id", "defaultFallbackModelId"]);
-            }
-            let has_flat_provider = ["base_url", "baseUrl", "api_key", "apiKey", "kind"]
-                .iter()
-                .any(|k| map.contains_key(*k));
-            if has_flat_provider {
-                let entry = parse_provider_entry("default".to_string(), map);
-                if cfg.default_provider_id.is_none() {
-                    cfg.default_provider_id = Some(entry.id.clone());
-                }
-                if cfg.default_model_id.is_none() {
-                    cfg.default_model_id = entry.model.clone();
-                }
-                cfg.provider_pool.insert(entry.id.clone(), entry);
-            } else if !map.is_empty() {
-                cfg.extra.insert(sec, Value::Object(map));
-            }
-        } else if let Some(id) = sec
-            .strip_prefix("providers.")
-            .or_else(|| sec.strip_prefix("provider_pool."))
-        {
-            let id = id.trim().to_string();
-            cfg.provider_pool.insert(id.clone(), parse_provider_entry(id, map));
-        } else if let Some(role) = sec
-            .strip_prefix("subagents.")
-            .or_else(|| sec.strip_prefix("subagent_defaults."))
-        {
-            cfg.subagent_defaults
-                .insert(role.trim().to_string(), parse_subagent_default(map));
-        } else if let Some(proj_rest) = sec
-            .strip_prefix("projects.")
-            .or_else(|| sec.strip_prefix("project_provider_overrides."))
-        {
-            if let Some((proj, role)) = proj_rest.split_once(".subagents.") {
-                cfg.project_provider_overrides
-                    .entry(proj.trim().to_string())
-                    .or_default()
-                    .subagent_defaults
-                    .insert(role.trim().to_string(), parse_subagent_default(map));
-            } else {
-                let key = proj_rest.trim().to_string();
-                let mut parsed = parse_project_override(map);
-                if let Some(prev) = cfg.project_provider_overrides.remove(&key) {
-                    parsed.subagent_defaults = prev.subagent_defaults;
-                }
-                cfg.project_provider_overrides.insert(key, parsed);
-            }
-        } else if sec == "runtime" {
-            if cfg.host.is_none() {
-                cfg.host = take_str(&mut map, &["host"]);
-            }
-            if cfg.port.is_none() {
-                cfg.port = take_u64(&mut map, &["port"]).and_then(|n| u16::try_from(n).ok());
-            }
-            if cfg.provider_mode.is_none() {
-                cfg.provider_mode = take_str(&mut map, &["provider_mode", "providerMode"]);
-            }
-            if !map.is_empty() {
-                cfg.extra.insert(sec, Value::Object(map));
-            }
-        } else {
+        })
+        .ok()
+        .flatten()
+        .copied();
+        let Some((pat, _, route)) = matched else {
             // Preserve `[sandbox]` and any unknown sections losslessly.
             cfg.extra.insert(sec, Value::Object(map));
+            continue;
+        };
+        let rest = sec.strip_prefix(pat).unwrap_or("").trim();
+        match route {
+            TomlSectionRoute::Provider => {
+                if cfg.default_provider_id.is_none() {
+                    cfg.default_provider_id =
+                        take_str(&mut map, &["default_provider", "defaultProvider", "default_provider_id", "defaultProviderId"]);
+                }
+                if cfg.default_model_id.is_none() {
+                    cfg.default_model_id =
+                        take_str(&mut map, &["default_model", "defaultModel", "default_model_id", "defaultModelId"]);
+                }
+                if cfg.default_fallback_provider_id.is_none() {
+                    cfg.default_fallback_provider_id =
+                        take_str(&mut map, &["default_fallback_provider", "defaultFallbackProvider", "default_fallback_provider_id", "defaultFallbackProviderId"]);
+                }
+                if cfg.default_fallback_model_id.is_none() {
+                    cfg.default_fallback_model_id =
+                        take_str(&mut map, &["default_fallback_model", "defaultFallbackModel", "default_fallback_model_id", "defaultFallbackModelId"]);
+                }
+                let has_flat_provider = ["base_url", "baseUrl", "api_key", "apiKey", "kind"]
+                    .iter()
+                    .any(|k| map.contains_key(*k));
+                if has_flat_provider {
+                    let entry = parse_provider_entry("default".to_string(), map);
+                    if cfg.default_provider_id.is_none() {
+                        cfg.default_provider_id = Some(entry.id.clone());
+                    }
+                    if cfg.default_model_id.is_none() {
+                        cfg.default_model_id = entry.model.clone();
+                    }
+                    cfg.provider_pool.insert(entry.id.clone(), entry);
+                } else if !map.is_empty() {
+                    cfg.extra.insert(sec, Value::Object(map));
+                }
+            }
+            TomlSectionRoute::ProviderPool => {
+                let id = rest.to_string();
+                cfg.provider_pool.insert(id.clone(), parse_provider_entry(id, map));
+            }
+            TomlSectionRoute::SubagentDefault => {
+                cfg.subagent_defaults
+                    .insert(rest.to_string(), parse_subagent_default(map));
+            }
+            TomlSectionRoute::ProjectOverride => {
+                if let Some((proj, role)) = rest.split_once(".subagents.") {
+                    cfg.project_provider_overrides
+                        .entry(proj.trim().to_string())
+                        .or_default()
+                        .subagent_defaults
+                        .insert(role.trim().to_string(), parse_subagent_default(map));
+                } else {
+                    let key = rest.to_string();
+                    let mut parsed = parse_project_override(map);
+                    if let Some(prev) = cfg.project_provider_overrides.remove(&key) {
+                        parsed.subagent_defaults = prev.subagent_defaults;
+                    }
+                    cfg.project_provider_overrides.insert(key, parsed);
+                }
+            }
+            TomlSectionRoute::Runtime => {
+                if cfg.host.is_none() {
+                    cfg.host = take_str(&mut map, &["host"]);
+                }
+                if cfg.port.is_none() {
+                    cfg.port = take_u64(&mut map, &["port"]).and_then(|n| u16::try_from(n).ok());
+                }
+                if cfg.provider_mode.is_none() {
+                    cfg.provider_mode = take_str(&mut map, &["provider_mode", "providerMode"]);
+                }
+                if !map.is_empty() {
+                    cfg.extra.insert(sec, Value::Object(map));
+                }
+            }
         }
     }
     cfg

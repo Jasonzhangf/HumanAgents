@@ -20,13 +20,19 @@ pub enum AgyEventKind {
     Result,
 }
 
+// @table:protocols object=AgyEventKind module=plugin_agy dir=in
+const AGY_EVENT_KIND_TABLE: &[(&str, AgyEventKind)] = &[
+    ("init", AgyEventKind::Init),
+    ("step_update", AgyEventKind::StepUpdate),
+    ("result", AgyEventKind::Result),
+];
+
 pub fn classify_agy_event(v: &Value) -> Option<AgyEventKind> {
-    match v.get("event").and_then(Value::as_str)? {
-        "init" => Some(AgyEventKind::Init),
-        "step_update" => Some(AgyEventKind::StepUpdate),
-        "result" => Some(AgyEventKind::Result),
-        _ => None,
-    }
+    let event = v.get("event").and_then(Value::as_str)?;
+    plugin_common::find_rule(AGY_EVENT_KIND_TABLE, |(name, _)| *name == event)
+        .ok()
+        .flatten()
+        .map(|(_, kind)| *kind)
 }
 
 #[derive(Debug, Clone, Default)]

@@ -3,10 +3,10 @@
 
 pub use crate::client_helpers::{resolve_provider, ResolvedProvider};
 use crate::client_helpers::{
-    build_http_client, convert_messages_to_responses_input, extract_non_stream_usage,
-    format_error_chain, format_tools_for_protocol, is_local_or_private_url,
-    is_stale_keepalive_error, join_v1_endpoint, shared_stream_client,
-    HEADER_HEARTBEAT_INTERVAL, SSE_CHUNK_HEARTBEAT_INTERVAL,
+    build_http_client, classify_responses_output_item, convert_messages_to_responses_input,
+    extract_non_stream_usage, format_error_chain, format_tools_for_protocol,
+    is_local_or_private_url, is_stale_keepalive_error, join_v1_endpoint, shared_stream_client,
+    ResponsesOutputItemKind, HEADER_HEARTBEAT_INTERVAL, SSE_CHUNK_HEARTBEAT_INTERVAL,
 };
 use crate::anthropic_cache::{apply_anthropic_bp1_bp4, build_anthropic_system_blocks};
 use crate::codex_oauth::{
@@ -422,23 +422,27 @@ pub(crate) async fn invoke_remote_llm_inner(
         if let Some(outputs) = body.get("output").and_then(Value::as_array) {
             for item in outputs {
                 let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
-                if itype == "function_call" {
-                    let raw_args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-                    let args = serde_json::from_str::<Value>(raw_args)
-                        .unwrap_or_else(|_| json!({ "raw": raw_args }));
-                    tool_calls.push(json!({
-                        "id": item.get("call_id").or_else(|| item.get("id")).cloned().unwrap_or(Value::Null),
-                        "name": item.get("name").cloned().unwrap_or(Value::Null),
-                        "arguments": args,
-                    }));
-                } else if itype == "message" && buf.is_empty() {
-                    if let Some(parts) = item.get("content").and_then(Value::as_array) {
-                        for part in parts {
-                            if let Some(t) = part.get("text").and_then(Value::as_str) {
-                                buf.push_str(t);
+                match classify_responses_output_item(itype) {
+                    Some(ResponsesOutputItemKind::FunctionCall) => {
+                        let raw_args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+                        let args = serde_json::from_str::<Value>(raw_args)
+                            .unwrap_or_else(|_| json!({ "raw": raw_args }));
+                        tool_calls.push(json!({
+                            "id": item.get("call_id").or_else(|| item.get("id")).cloned().unwrap_or(Value::Null),
+                            "name": item.get("name").cloned().unwrap_or(Value::Null),
+                            "arguments": args,
+                        }));
+                    }
+                    Some(ResponsesOutputItemKind::Message) if buf.is_empty() => {
+                        if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                            for part in parts {
+                                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                    buf.push_str(t);
+                                }
                             }
                         }
                     }
+                    _ => {}
                 }
             }
         }

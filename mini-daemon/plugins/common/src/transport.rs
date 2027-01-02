@@ -16,6 +16,22 @@ pub enum SidecarTransportConfig {
     Uds(PathBuf),
 }
 
+#[derive(Clone, Copy)]
+enum CliArgKind {
+    UdsFlag,
+    UdsEq,
+    Stdio,
+}
+
+// @table:protocols object=CliArgKind module=plugin_common dir=in
+const CLI_ARG_TABLE: &[(&str, bool, CliArgKind)] = &[
+    ("--uds", false, CliArgKind::UdsFlag),
+    ("--socket", false, CliArgKind::UdsFlag),
+    ("--uds=", true, CliArgKind::UdsEq),
+    ("--socket=", true, CliArgKind::UdsEq),
+    ("--stdio", false, CliArgKind::Stdio),
+];
+
 impl SidecarTransportConfig {
     /// Parse `--socket <path>` / `--uds <path>` / `--stdio` from argv, falling back to `MINI_PLUGIN_UDS` or stdio.
     pub fn from_env_and_args() -> Self {
@@ -28,21 +44,32 @@ impl SidecarTransportConfig {
         let mut idx = 0;
         while idx < items.len() {
             let arg = items[idx];
-            if arg == "--uds" || arg == "--socket" {
-                if let Some(path) = items.get(idx + 1) {
-                    return Self::Uds(PathBuf::from(path));
+            let matched = crate::find_rule(CLI_ARG_TABLE, |&(pat, is_prefix, _)| {
+                if is_prefix {
+                    arg.starts_with(pat)
+                } else {
+                    arg == pat
                 }
-            }
-            if let Some(path) = arg
-                .strip_prefix("--uds=")
-                .or_else(|| arg.strip_prefix("--socket="))
-            {
-                if !path.trim().is_empty() {
-                    return Self::Uds(PathBuf::from(path.trim()));
+            })
+            .ok()
+            .flatten()
+            .copied();
+            if let Some((pat, _, kind)) = matched {
+                match kind {
+                    CliArgKind::UdsFlag => {
+                        if let Some(path) = items.get(idx + 1) {
+                            return Self::Uds(PathBuf::from(path));
+                        }
+                    }
+                    CliArgKind::UdsEq => {
+                        if let Some(path) = arg.strip_prefix(pat) {
+                            if !path.trim().is_empty() {
+                                return Self::Uds(PathBuf::from(path.trim()));
+                            }
+                        }
+                    }
+                    CliArgKind::Stdio => return Self::Stdio,
                 }
-            }
-            if arg == "--stdio" {
-                return Self::Stdio;
             }
             idx += 1;
         }

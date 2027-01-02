@@ -16,6 +16,30 @@ use plugin_common::{
 use serde_json::{json, Value};
 use stream::run_agy_turn;
 
+#[derive(Clone, Copy)]
+enum AgyMethod {
+    Status,
+    Capabilities,
+    ListModels,
+    ClearSession,
+    StreamStep,
+    Probe,
+    Complete,
+}
+
+// @table:protocols object=AgyMethod module=plugin_agy dir=in protocol=plugin_agy
+const AGY_METHOD_TABLE: &[(&str, AgyMethod)] = &[
+    ("backend.status", AgyMethod::Status),
+    ("backend.capabilities", AgyMethod::Capabilities),
+    ("backend.list_models", AgyMethod::ListModels),
+    ("backend.clear_session", AgyMethod::ClearSession),
+    ("backend.stream_step", AgyMethod::StreamStep),
+    ("backend.probe", AgyMethod::Probe),
+    ("backend.complete", AgyMethod::Complete),
+    ("llm.complete", AgyMethod::Complete),
+    ("llm.stream", AgyMethod::Complete),
+];
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -23,9 +47,14 @@ async fn handle_method(
     version: &str,
 ) -> Result<Value, RpcServiceError> {
     let prompt_mode = opt_str(&params, "promptMode").unwrap_or("humanagent");
+    let Some((_, action)) = plugin_common::find_rule(AGY_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("agy method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-agy", method));
+    };
 
-    match method {
-        "backend.status" => {
+    match action {
+        AgyMethod::Status => {
             let bin = resolve_agy_binary().ok();
             Ok(json!({
                 "ok": true,
@@ -39,7 +68,7 @@ async fn handle_method(
                 "rehearsalMode": ctx.rehearsal_mode,
             }))
         }
-        "backend.capabilities" => Ok(json!({
+        AgyMethod::Capabilities => Ok(json!({
             "backend": "agy",
             "pluginVersion": version,
             "streaming": true,
@@ -50,7 +79,7 @@ async fn handle_method(
             "hermeticMode": true,
             "models": ["gemini-2.5-pro", "gemini-2.5-flash", "agy-default"],
         })),
-        "backend.list_models" => {
+        AgyMethod::ListModels => {
             if is_hermetic_mode(&params, ctx) {
                 return Ok(json!({
                     "ok": true,
@@ -62,13 +91,13 @@ async fn handle_method(
             let models = list_agy_models(opt_u64(&params, "timeoutMs").unwrap_or(15_000)).await?;
             Ok(json!({ "ok": true, "backend": "agy", "source": "agy-cli", "models": models }))
         }
-        "backend.clear_session" => Ok(json!({
+        AgyMethod::ClearSession => Ok(json!({
             "ok": true,
             "backend": "agy",
             "sessionId": opt_str(&params, "sessionId").or_else(|| opt_str(&params, "conversationId")).unwrap_or("default"),
             "cleared": true,
         })),
-        "backend.stream_step" => {
+        AgyMethod::StreamStep => {
             let prompt = opt_str(&params, "prompt").unwrap_or("");
             let step = opt_u64(&params, "step").unwrap_or(0) as usize;
             let tokens: Vec<&str> = prompt.split_whitespace().collect();
@@ -89,7 +118,7 @@ async fn handle_method(
                 "mode": if is_hermetic_mode(&params, ctx) { "hermetic" } else { "cli_bridge" },
             }))
         }
-        "backend.probe" => {
+        AgyMethod::Probe => {
             if is_hermetic_mode(&params, ctx) {
                 return Ok(json!({
                     "ok": true,
@@ -103,7 +132,7 @@ async fn handle_method(
             let bin = resolve_agy_binary().map_err(RpcServiceError::internal)?;
             run_agy_turn(&bin, &params, version, &ctx.drain, true).await
         }
-        "backend.complete" | "llm.complete" | "llm.stream" => {
+        AgyMethod::Complete => {
             if is_hermetic_mode(&params, ctx) {
                 let prompt = opt_str(&params, "prompt").unwrap_or("");
                 let session_id = opt_str(&params, "sessionId")
@@ -128,7 +157,6 @@ async fn handle_method(
             let bin = resolve_agy_binary().map_err(RpcServiceError::internal)?;
             run_agy_turn(&bin, &params, version, &ctx.drain, false).await
         }
-        other => Err(RpcServiceError::method_not_found("plugin-agy", other)),
     }
 }
 

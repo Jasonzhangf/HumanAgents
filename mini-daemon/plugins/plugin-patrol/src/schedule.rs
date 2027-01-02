@@ -435,14 +435,36 @@ fn next_daily_fire(
     Err(format!("could not resolve next daily fire for `{time_of_day}`"))
 }
 
+#[derive(Clone, Copy)]
+enum ScheduleKind {
+    Daily,
+    Interval,
+    Once,
+    Cron,
+}
+
+// @table:protocols object=ScheduleKind module=plugin_patrol dir=in
+const SCHEDULE_KIND_TABLE: &[(&str, ScheduleKind)] = &[
+    ("daily", ScheduleKind::Daily),
+    ("interval", ScheduleKind::Interval),
+    ("once", ScheduleKind::Once),
+    ("cron", ScheduleKind::Cron),
+];
+
 /// Pure offline next-fire timestamp computation for `daily`, `interval`, `once`, and 5-field `cron`.
 pub fn compute_next_fire(
     schedule: &ScheduleSpec,
     after_utc: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, String> {
     let kind = schedule.kind.trim().to_ascii_lowercase();
-    match kind.as_str() {
-        "daily" => {
+    let Some((_, spec_kind)) =
+        plugin_common::find_rule(SCHEDULE_KIND_TABLE, |(name, _)| *name == kind.as_str())
+            .map_err(|e| format!("schedule table error: {e}"))?
+    else {
+        return Err(format!("unsupported schedule kind `{kind}`"));
+    };
+    match spec_kind {
+        ScheduleKind::Daily => {
             let tod = schedule.time_of_day.as_deref().unwrap_or("09:00");
             next_daily_fire(
                 tod,
@@ -451,7 +473,7 @@ pub fn compute_next_fire(
                 after_utc,
             )
         }
-        "interval" => {
+        ScheduleKind::Interval => {
             let secs = schedule
                 .interval_secs
                 .or_else(|| schedule.interval_minutes.map(|m| m.saturating_mul(60)))
@@ -462,21 +484,20 @@ pub fn compute_next_fire(
             }
             Ok(after_utc + ChronoDuration::seconds(secs as i64))
         }
-        "once" => {
+        ScheduleKind::Once => {
             let at = schedule
                 .at
                 .as_deref()
                 .ok_or_else(|| "once schedule requires `at` RFC3339 timestamp".to_string())?;
             parse_rfc3339_utc(at)
         }
-        "cron" => {
+        ScheduleKind::Cron => {
             let expr = schedule
                 .cron
                 .as_deref()
                 .ok_or_else(|| "cron schedule requires `cron` 5-field expression".to_string())?;
             next_cron_fire(expr, schedule.timezone.as_deref(), after_utc)
         }
-        other => Err(format!("unsupported schedule kind `{other}`")),
     }
 }
 

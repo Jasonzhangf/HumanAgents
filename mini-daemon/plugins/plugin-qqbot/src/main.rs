@@ -117,12 +117,44 @@ fn advertised_methods() -> Vec<&'static str> {
     ]
 }
 
+#[derive(Clone, Copy)]
+enum QqbotMethod {
+    Status,
+    Start,
+    Stop,
+    PairCode,
+    QrStart,
+    QrCancel,
+    SelectBot,
+    RemoveBot,
+    Send,
+}
+
+// @table:protocols object=QqbotMethod module=plugin_qqbot dir=in protocol=qqbot_dispatch
+const QQBOT_METHOD_TABLE: &[(&str, QqbotMethod)] = &[
+    ("qqbot.status", QqbotMethod::Status),
+    ("qqbot.start", QqbotMethod::Start),
+    ("qqbot.stop", QqbotMethod::Stop),
+    ("qqbot.pair_code", QqbotMethod::PairCode),
+    ("qqbot.qr_start", QqbotMethod::QrStart),
+    ("qqbot.qr_cancel", QqbotMethod::QrCancel),
+    ("qqbot.select_bot", QqbotMethod::SelectBot),
+    ("qqbot.remove_bot", QqbotMethod::RemoveBot),
+    ("qqbot.send", QqbotMethod::Send),
+];
+
+// @table:protocols object=QqbotMethodAlias module=plugin_qqbot dir=in protocol=qqbot_alias
+const QQBOT_LOCAL_ALIAS_TABLE: &[(&str, &str)] = &[
+    ("qqbot.gateway_start", "qqbot.start"),
+    ("qqbot.gateway_stop", "qqbot.stop"),
+];
+
 fn resolve_qqbot_method(method: &str) -> Option<&'static str> {
-    let normalized = match method {
-        "qqbot.gateway_start" => "qqbot.start",
-        "qqbot.gateway_stop" => "qqbot.stop",
-        other => other,
-    };
+    let normalized = appsdk_table_engine::find_rule(QQBOT_LOCAL_ALIAS_TABLE, |(a, _)| *a == method)
+        .ok()
+        .flatten()
+        .map(|(_, c)| *c)
+        .unwrap_or(method);
     canonical_rpc_method(normalized)
 }
 
@@ -136,6 +168,11 @@ async fn handle_method(
     let Some(canon) = resolve_qqbot_method(method) else {
         return Err(RpcServiceError::method_not_found("plugin-qqbot", method));
     };
+    let Some((_, action)) = appsdk_table_engine::find_rule(QQBOT_METHOD_TABLE, |(m, _)| *m == canon)
+        .map_err(|e| RpcServiceError::internal(format!("qqbot method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-qqbot", method));
+    };
     let state_dir = state
         .lock()
         .map_err(|e| RpcServiceError::internal(format!("state lock poisoned: {e}")))?
@@ -143,9 +180,9 @@ async fn handle_method(
         .state_dir
         .clone();
 
-    match canon {
-        "qqbot.status" => build_status(state, version).await,
-        "qqbot.start" => {
+    match action {
+        QqbotMethod::Status => build_status(state, version).await,
+        QqbotMethod::Start => {
             if let Some(app_id) = opt_str(&params, "appId").or_else(|| opt_str(&params, "botId")) {
                 write_active_app_id(&state_dir, Some(app_id)).map_err(RpcServiceError::internal)?;
             }
@@ -154,14 +191,14 @@ async fn handle_method(
             let status = build_status(state, version).await?;
             Ok(json!({ "ok": true, "engine": "rust-native", "status": status }))
         }
-        "qqbot.stop" => {
+        QqbotMethod::Stop => {
             stop_gateway(state).map_err(RpcServiceError::internal)?;
             Ok(json!({ "ok": true, "stopped": true, "engine": "rust-native" }))
         }
-        "qqbot.pair_code" => {
+        QqbotMethod::PairCode => {
             generate_pairing_file(&state_dir).map_err(RpcServiceError::internal)
         }
-        "qqbot.qr_start" => {
+        QqbotMethod::QrStart => {
             let pair = generate_pairing_file(&state_dir).map_err(RpcServiceError::internal)?;
             let qr = json!({
                 "status": "pair_code_ready",
@@ -173,7 +210,7 @@ async fn handle_method(
                 .map_err(RpcServiceError::internal)?;
             Ok(json!({ "ok": true, "engine": "rust-native", "qrSession": qr }))
         }
-        "qqbot.qr_cancel" => {
+        QqbotMethod::QrCancel => {
             for name in ["qr-session.json", "pairing.json"] {
                 let p = state_dir.join(name);
                 if let Err(e) = std::fs::remove_file(&p) {
@@ -184,7 +221,7 @@ async fn handle_method(
             }
             Ok(json!({ "ok": true, "cancelled": true }))
         }
-        "qqbot.select_bot" => {
+        QqbotMethod::SelectBot => {
             let app_id = opt_str(&params, "appId")
                 .or_else(|| opt_str(&params, "botId"))
                 .ok_or_else(|| RpcServiceError::invalid_params("appId is required"))?;
@@ -206,7 +243,7 @@ async fn handle_method(
                 "status": status,
             }))
         }
-        "qqbot.remove_bot" => {
+        QqbotMethod::RemoveBot => {
             let app_id = opt_str(&params, "appId")
                 .or_else(|| opt_str(&params, "botId"))
                 .ok_or_else(|| RpcServiceError::invalid_params("appId is required"))?;
@@ -230,7 +267,7 @@ async fn handle_method(
                 "status": status,
             }))
         }
-        "qqbot.send" => {
+        QqbotMethod::Send => {
             let creds = load_active_credentials(&state_dir).map_err(RpcServiceError::invalid_params)?;
             let saved_target = read_target(&state_dir);
             let scope = opt_str(&params, "scope")
@@ -296,7 +333,6 @@ async fn handle_method(
             .await
             .map_err(RpcServiceError::internal)
         }
-        other => Err(RpcServiceError::method_not_found("plugin-qqbot", other)),
     }
 }
 

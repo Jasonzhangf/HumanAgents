@@ -95,6 +95,38 @@ fn enforce_policy(method: &str, params: &Value, dry_run: bool) -> Result<policy:
     }
 }
 
+#[derive(Clone, Copy)]
+enum CuaMethod {
+    Capabilities,
+    AccessibilityStatus,
+    ScreenInfo,
+    GrantCheck,
+    Screenshot,
+    WindowList,
+    AxTree,
+    Move,
+    Click,
+    Scroll,
+    TypeText,
+    Hotkey,
+}
+
+// @table:protocols object=CuaMethod module=plugin_cua dir=in
+const CUA_METHOD_TABLE: &[(&str, CuaMethod)] = &[
+    ("cua.capabilities", CuaMethod::Capabilities),
+    ("cua.accessibility_status", CuaMethod::AccessibilityStatus),
+    ("cua.screen_info", CuaMethod::ScreenInfo),
+    ("cua.grant_check", CuaMethod::GrantCheck),
+    ("cua.screenshot", CuaMethod::Screenshot),
+    ("cua.window_list", CuaMethod::WindowList),
+    ("cua.ax_tree", CuaMethod::AxTree),
+    ("cua.move", CuaMethod::Move),
+    ("cua.click", CuaMethod::Click),
+    ("cua.scroll", CuaMethod::Scroll),
+    ("cua.type_text", CuaMethod::TypeText),
+    ("cua.hotkey", CuaMethod::Hotkey),
+];
+
 async fn handle_method(
     raw_method: &str,
     params: Value,
@@ -108,8 +140,14 @@ async fn handle_method(
         return vscreen_android::handle_route(route, params, dry_run, platform::platform_name()).await;
     }
 
-    match method {
-        "cua.capabilities" => {
+    let Some((_, action)) = appsdk_table_engine::find_rule(CUA_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("cua method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-cua", method));
+    };
+
+    match action {
+        CuaMethod::Capabilities => {
             let methods: Vec<Value> = CUA_ACTION_SPEC_TABLE
                 .iter()
                 .map(|r| {
@@ -133,7 +171,7 @@ async fn handle_method(
                 "methods": methods,
             }))
         }
-        "cua.accessibility_status" => {
+        CuaMethod::AccessibilityStatus => {
             let trusted = if dry_run { false } else { platform::is_accessibility_trusted() };
             Ok(json!({
                 "ok": true,
@@ -143,7 +181,7 @@ async fn handle_method(
                 "dryRun": dry_run,
             }))
         }
-        "cua.screen_info" => {
+        CuaMethod::ScreenInfo => {
             let bounds = parse_display_bounds_override(&params, dry_run)?;
             Ok(json!({
                 "ok": true,
@@ -152,7 +190,7 @@ async fn handle_method(
                 "bounds": bounds,
             }))
         }
-        "cua.grant_check" => {
+        CuaMethod::GrantCheck => {
             let target_method = opt_str(&params, "action")
                 .or_else(|| opt_str(&params, "method"))
                 .unwrap_or("cua.click");
@@ -174,7 +212,7 @@ async fn handle_method(
                 "dryRun": dry_run,
             }))
         }
-        "cua.screenshot" => {
+        CuaMethod::Screenshot => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             if dry_run {
                 let bounds = parse_display_bounds_override(&params, true)?;
@@ -200,7 +238,7 @@ async fn handle_method(
                 "screenshot": shot,
             }))
         }
-        "cua.window_list" => {
+        CuaMethod::WindowList => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let limit = opt_u64(&params, "limit").unwrap_or(50) as usize;
             let windows = if dry_run {
@@ -215,7 +253,7 @@ async fn handle_method(
                 "windows": windows,
             }))
         }
-        "cua.ax_tree" => {
+        CuaMethod::AxTree => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let max_depth = opt_u64(&params, "maxDepth").unwrap_or(2) as usize;
             let max_nodes = opt_u64(&params, "maxNodes").unwrap_or(32) as usize;
@@ -235,7 +273,7 @@ async fn handle_method(
                 "tree": tree,
             }))
         }
-        "cua.move" => {
+        CuaMethod::Move => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let bounds = parse_display_bounds_override(&params, dry_run)?;
             let (pt, clamped) = clamp_to_display(parse_point(&params)?, bounds)
@@ -251,7 +289,7 @@ async fn handle_method(
                 "clamped": clamped,
             }))
         }
-        "cua.click" => {
+        CuaMethod::Click => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let bounds = parse_display_bounds_override(&params, dry_run)?;
             let (pt, clamped) = clamp_to_display(parse_point(&params)?, bounds)
@@ -271,7 +309,7 @@ async fn handle_method(
                 "clicks": clicks.clamp(1, 3),
             }))
         }
-        "cua.scroll" => {
+        CuaMethod::Scroll => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let (dx, dy) = clamp_scroll_delta(
                 opt_i32(&params, "dx").unwrap_or(0),
@@ -288,7 +326,7 @@ async fn handle_method(
                 "dy": dy,
             }))
         }
-        "cua.type_text" => {
+        CuaMethod::TypeText => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let text = params
                 .get("text")
@@ -304,7 +342,7 @@ async fn handle_method(
                 "charCount": text.chars().count(),
             }))
         }
-        "cua.hotkey" => {
+        CuaMethod::Hotkey => {
             let outcome = enforce_policy(method, &params, dry_run)?;
             let keys: Vec<String> = params
                 .get("keys")
@@ -327,7 +365,6 @@ async fn handle_method(
                 "combo": combo,
             }))
         }
-        other => Err(RpcServiceError::method_not_found("plugin-cua", other)),
     }
 }
 

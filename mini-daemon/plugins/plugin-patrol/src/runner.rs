@@ -450,9 +450,7 @@ pub fn build_schedule_from_params(params: &Value) -> Result<Option<ScheduleSpec>
 }
 
 pub fn tick_loop_disabled() -> bool {
-    let flag = std::env::var("HA_PATROL_DISABLE_TICK")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+    let flag = plugin_common::is_truthy_env("HA_PATROL_DISABLE_TICK");
     let rehearsal = std::env::var("HA_PLUGIN_REHEARSAL_MODE")
         .ok()
         .is_some_and(|v| !v.trim().is_empty());

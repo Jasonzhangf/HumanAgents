@@ -2,13 +2,34 @@
 //! extracted from `client.rs`.
 
 use crate::codex_oauth::CODEX_DEFAULT_BASE_URL;
-use crate::wire_tools::encode_wire_tool_name;
+use crate::wire_tools::{classify_llm_role, encode_wire_tool_name, LlmRole};
 use plugin_common::{opt_bool, opt_str, RpcServiceError};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
+
+const LOCAL_HOST_NAMES: &[&str] = &["localhost", "127.0.0.1", "::1", "0.0.0.0"];
+
+#[derive(Clone, Copy)]
+pub(crate) enum ResponsesOutputItemKind {
+    FunctionCall,
+    Message,
+}
+
+// @table:protocols object=ResponsesOutputItemKind module=plugin_http_llm dir=in
+const RESPONSES_OUTPUT_ITEM_TABLE: &[(&str, ResponsesOutputItemKind)] = &[
+    ("function_call", ResponsesOutputItemKind::FunctionCall),
+    ("message", ResponsesOutputItemKind::Message),
+];
+
+pub(crate) fn classify_responses_output_item(itype: &str) -> Option<ResponsesOutputItemKind> {
+    plugin_common::find_rule(RESPONSES_OUTPUT_ITEM_TABLE, |(k, _)| *k == itype)
+        .ok()
+        .flatten()
+        .map(|(_, kind)| *kind)
+}
 
 pub(crate) fn is_stale_keepalive_error(chain: &str) -> bool {
     let lower = chain.to_ascii_lowercase();
@@ -86,7 +107,11 @@ pub(crate) fn is_local_or_private_url(url: &str) -> bool {
         host_port.split(':').next().unwrap_or(host_port)
     };
     let lower = host.to_ascii_lowercase();
-    if matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") {
+    if plugin_common::find_rule(LOCAL_HOST_NAMES, |h| *h == lower.as_str())
+        .ok()
+        .flatten()
+        .is_some()
+    {
         return true;
     }
     if lower.starts_with("10.") || lower.starts_with("192.168.") || lower.starts_with("100.") {
@@ -117,8 +142,8 @@ pub(crate) fn convert_messages_to_responses_input(messages: &[Value]) -> (Option
     for msg in messages {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
         let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
-        match role {
-            "system" => {
+        match classify_llm_role(role) {
+            Some(LlmRole::System) => {
                 if !content.is_empty() {
                     match &mut instructions {
                         Some(buf) => {
@@ -129,7 +154,7 @@ pub(crate) fn convert_messages_to_responses_input(messages: &[Value]) -> (Option
                     }
                 }
             }
-            "tool" => {
+            Some(LlmRole::Tool) => {
                 let call_id = msg
                     .get("toolCallId")
                     .or_else(|| msg.get("tool_call_id"))
@@ -141,7 +166,7 @@ pub(crate) fn convert_messages_to_responses_input(messages: &[Value]) -> (Option
                     "output": content,
                 }));
             }
-            "assistant" => {
+            Some(LlmRole::Assistant) => {
                 if !content.is_empty() {
                     input.push(json!({ "role": "assistant", "content": content }));
                 }

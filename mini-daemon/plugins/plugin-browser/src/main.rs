@@ -98,6 +98,36 @@ async fn run_nn_browser_op(op: &str, payload: &Value, timeout_ms: u64) -> Result
     run_cli_json(&bin, &args, timeout_ms).await
 }
 
+#[derive(Clone, Copy)]
+enum BrowserMethod {
+    Search,
+    Read,
+    ExtractItems,
+    ReachText,
+    Trace,
+    TelemetrySummary,
+    Nodes,
+    Op,
+    Frame,
+    Input,
+    TakeoverIntent,
+}
+
+// @table:protocols object=BrowserMethod module=plugin_browser dir=in
+const BROWSER_METHOD_TABLE: &[(&str, BrowserMethod)] = &[
+    ("browser.search", BrowserMethod::Search),
+    ("browser.read", BrowserMethod::Read),
+    ("browser.extract_items", BrowserMethod::ExtractItems),
+    ("browser.reach_text", BrowserMethod::ReachText),
+    ("browser.trace", BrowserMethod::Trace),
+    ("browser.telemetry_summary", BrowserMethod::TelemetrySummary),
+    ("browser.nodes", BrowserMethod::Nodes),
+    ("browser.op", BrowserMethod::Op),
+    ("browser.frame", BrowserMethod::Frame),
+    ("browser.input", BrowserMethod::Input),
+    ("browser.takeover_intent", BrowserMethod::TakeoverIntent),
+];
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -112,9 +142,14 @@ async fn handle_method(
     } else {
         "live"
     };
+    let Some((_, action)) = plugin_common::find_rule(BROWSER_METHOD_TABLE, |(m, _)| *m == method)
+        .map_err(|e| RpcServiceError::internal(format!("browser method table error: {e}")))?
+    else {
+        return Err(RpcServiceError::method_not_found("plugin-browser", method));
+    };
 
-    match method {
-        "browser.search" => {
+    match action {
+        BrowserMethod::Search => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
             if let Some(query) = opt_str(&params, "query") {
                 let engine = opt_str(&params, "engine").unwrap_or("bing");
@@ -168,7 +203,7 @@ async fn handle_method(
             });
             run_nn_browser_op("extract_items", &payload, timeout_ms).await
         }
-        "browser.read" => {
+        BrowserMethod::Read => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
             let url = opt_str(&params, "url")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `url`"))?;
@@ -196,7 +231,7 @@ async fn handle_method(
             }
             run_cli_json(&bin, &args, timeout_ms).await
         }
-        "browser.extract_items" => {
+        BrowserMethod::ExtractItems => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
             let url = opt_str(&params, "url")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `url`"))?;
@@ -222,7 +257,7 @@ async fn handle_method(
             }
             run_nn_browser_op("extract_items", &payload, timeout_ms).await
         }
-        "browser.reach_text" => {
+        BrowserMethod::ReachText => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
             let url = opt_str(&params, "url")
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `url`"))?;
@@ -249,7 +284,7 @@ async fn handle_method(
             }
             run_nn_browser_op("reach_text", &payload, timeout_ms).await
         }
-        "browser.trace" => {
+        BrowserMethod::Trace => {
             if let Some(pid) = opt_str(&params, "profileId") {
                 validate_isolated_profile(Some(pid))?;
             }
@@ -264,7 +299,7 @@ async fn handle_method(
             }
             run_nn_browser_op("trace", &payload, timeout_ms).await
         }
-        "browser.telemetry_summary" => {
+        BrowserMethod::TelemetrySummary => {
             if let Some(pid) = opt_str(&params, "profileId") {
                 validate_isolated_profile(Some(pid))?;
             }
@@ -285,7 +320,7 @@ async fn handle_method(
             }
             run_cli_json(&bin, &args, timeout_ms).await
         }
-        "browser.nodes" => {
+        BrowserMethod::Nodes => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
             if hermetic {
                 return Ok(json!({
@@ -312,7 +347,7 @@ async fn handle_method(
                 "nodes": [{ "nodeId": "nn-browser", "profileId": profile_id, "status": if res["ok"].as_bool() == Some(true) { "ready" } else { "error" }, "detail": res["data"] }],
             }))
         }
-        "browser.op" => {
+        BrowserMethod::Op => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
             let op = opt_str(&params, "op").unwrap_or("doctor");
             if !hermetic {
@@ -322,7 +357,7 @@ async fn handle_method(
             }
             Ok(json!({ "ok": true, "mode": mode, "profileId": profile_id, "op": op }))
         }
-        "browser.frame" => {
+        BrowserMethod::Frame => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
             if !hermetic {
                 return Err(RpcServiceError::new(
@@ -341,7 +376,7 @@ async fn handle_method(
                 "dataBase64": HERMETIC_FRAME_PNG_B64,
             }))
         }
-        "browser.input" => {
+        BrowserMethod::Input => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
             let kind = opt_str(&params, "kind").unwrap_or("click");
             if !hermetic {
@@ -359,7 +394,7 @@ async fn handle_method(
                 "dispatched": true,
             }))
         }
-        "browser.takeover_intent" => {
+        BrowserMethod::TakeoverIntent => {
             let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
             let reason = opt_str(&params, "reason").unwrap_or("human_takeover_requested");
             if !hermetic {
@@ -377,7 +412,6 @@ async fn handle_method(
                 "status": "pending_human",
             }))
         }
-        other => Err(RpcServiceError::method_not_found("plugin-browser", other)),
     }
 }
 

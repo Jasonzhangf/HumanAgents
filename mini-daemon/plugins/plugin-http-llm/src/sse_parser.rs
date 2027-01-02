@@ -5,8 +5,52 @@
 //! `{"kind":"reasoning","delta":"..."}` or `{"kind":"text","delta":"..."}` via the
 //! caller-supplied callback while accumulating tool calls and token usage.
 
+use crate::client_helpers::{classify_responses_output_item, ResponsesOutputItemKind};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+enum AnthropicSseEvent {
+    MessageStart,
+    ContentBlockStart,
+    ContentBlockDelta,
+    MessageDelta,
+}
+
+// @table:protocols object=AnthropicSseEvent module=plugin_http_llm dir=in
+const ANTHROPIC_SSE_EVENT_TABLE: &[(&str, AnthropicSseEvent)] = &[
+    ("message_start", AnthropicSseEvent::MessageStart),
+    ("content_block_start", AnthropicSseEvent::ContentBlockStart),
+    ("content_block_delta", AnthropicSseEvent::ContentBlockDelta),
+    ("message_delta", AnthropicSseEvent::MessageDelta),
+];
+
+#[derive(Clone, Copy)]
+enum ResponsesSseEvent {
+    OutputTextDelta,
+    Failed,
+    ReasoningDelta,
+    OutputItemAdded,
+    FunctionCallArgsDelta,
+    FunctionCallArgsDone,
+    OutputItemDone,
+    Completed,
+}
+
+// @table:protocols object=ResponsesSseEvent module=plugin_http_llm dir=in
+const RESPONSES_SSE_EVENT_TABLE: &[(&str, ResponsesSseEvent)] = &[
+    ("response.output_text.delta", ResponsesSseEvent::OutputTextDelta),
+    ("response.failed", ResponsesSseEvent::Failed),
+    ("error", ResponsesSseEvent::Failed),
+    ("response.reasoning_summary_text.delta", ResponsesSseEvent::ReasoningDelta),
+    ("response.reasoning.delta", ResponsesSseEvent::ReasoningDelta),
+    ("response.output_item.added", ResponsesSseEvent::OutputItemAdded),
+    ("response.function_call_arguments.delta", ResponsesSseEvent::FunctionCallArgsDelta),
+    ("response.function_call_arguments.done", ResponsesSseEvent::FunctionCallArgsDone),
+    ("response.output_item.done", ResponsesSseEvent::OutputItemDone),
+    ("response.completed", ResponsesSseEvent::Completed),
+    ("response.done", ResponsesSseEvent::Completed),
+];
 
 #[derive(Default)]
 struct ToolCallAcc {
@@ -176,8 +220,12 @@ impl SseStreamState {
 
     fn process_anthropic_event(&mut self, val: &Value, on_delta: &mut impl FnMut(Value)) {
         let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
-        match kind {
-            "message_start" => {
+        let event = plugin_common::find_rule(ANTHROPIC_SSE_EVENT_TABLE, |(k, _)| *k == kind)
+            .ok()
+            .flatten()
+            .map(|(_, e)| *e);
+        match event {
+            Some(AnthropicSseEvent::MessageStart) => {
                 if let Some(u) = val.get("message").and_then(|m| m.get("usage")) {
                     self.usage["inputTokens"] = u.get("input_tokens").cloned().unwrap_or(json!(0));
                     self.usage["cacheReadTokens"] = u
@@ -190,7 +238,7 @@ impl SseStreamState {
                         .unwrap_or(json!(0));
                 }
             }
-            "content_block_start" => {
+            Some(AnthropicSseEvent::ContentBlockStart) => {
                 let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(block) = val.get("content_block") {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use") {
@@ -217,7 +265,7 @@ impl SseStreamState {
                     }
                 }
             }
-            "content_block_delta" => {
+            Some(AnthropicSseEvent::ContentBlockDelta) => {
                 let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(delta) = val.get("delta") {
                     if let Some(t) = delta.get("text").and_then(Value::as_str) {
@@ -229,7 +277,7 @@ impl SseStreamState {
                     }
                 }
             }
-            "message_delta" => {
+            Some(AnthropicSseEvent::MessageDelta) => {
                 if let Some(sr) = val
                     .get("delta")
                     .and_then(|d| d.get("stop_reason"))
@@ -244,14 +292,18 @@ impl SseStreamState {
                         .unwrap_or_else(|| self.usage["outputTokens"].clone());
                 }
             }
-            _ => {}
+            None => {}
         }
     }
 
     fn process_responses_event(&mut self, val: &Value, on_delta: &mut impl FnMut(Value)) {
         let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
-        match kind {
-            "response.output_text.delta" => {
+        let event = plugin_common::find_rule(RESPONSES_SSE_EVENT_TABLE, |(k, _)| *k == kind)
+            .ok()
+            .flatten()
+            .map(|(_, e)| *e);
+        match event {
+            Some(ResponsesSseEvent::OutputTextDelta) => {
                 // Skip sub2api whitespace placeholder frames emitted before real output or errors.
                 if val.get("sub2api_placeholder").and_then(Value::as_bool) == Some(true) {
                     return;
@@ -260,7 +312,7 @@ impl SseStreamState {
                     self.emit_text(d, on_delta);
                 }
             }
-            "response.failed" | "error" => {
+            Some(ResponsesSseEvent::Failed) => {
                 let msg = val
                     .get("response")
                     .and_then(|r| r.get("error"))
@@ -271,12 +323,12 @@ impl SseStreamState {
                     .unwrap_or("upstream responses stream failed");
                 self.upstream_error = Some(msg.to_string());
             }
-            "response.reasoning_summary_text.delta" | "response.reasoning.delta" => {
+            Some(ResponsesSseEvent::ReasoningDelta) => {
                 if let Some(d) = val.get("delta").and_then(Value::as_str) {
                     self.emit_reasoning(d, on_delta);
                 }
             }
-            "response.output_item.added" => {
+            Some(ResponsesSseEvent::OutputItemAdded) => {
                 if let Some(item) = val.get("item") {
                     if item.get("type").and_then(Value::as_str) == Some("function_call") {
                         let idx =
@@ -305,13 +357,13 @@ impl SseStreamState {
                     }
                 }
             }
-            "response.function_call_arguments.delta" => {
+            Some(ResponsesSseEvent::FunctionCallArgsDelta) => {
                 let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if let Some(d) = val.get("delta").and_then(Value::as_str) {
                     self.tool_map.entry(idx).or_default().args_buf.push_str(d);
                 }
             }
-            "response.function_call_arguments.done" => {
+            Some(ResponsesSseEvent::FunctionCallArgsDone) => {
                 let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let entry = self.tool_map.entry(idx).or_default();
                 if let Some(id) = val.get("call_id").and_then(Value::as_str) {
@@ -328,7 +380,7 @@ impl SseStreamState {
                     entry.args_buf = args.to_string();
                 }
             }
-            "response.output_item.done" => {
+            Some(ResponsesSseEvent::OutputItemDone) => {
                 if let Some(item) = val.get("item") {
                     if item.get("type").and_then(Value::as_str) == Some("function_call") {
                         let idx =
@@ -356,7 +408,7 @@ impl SseStreamState {
                     }
                 }
             }
-            "response.completed" | "response.done" => {
+            Some(ResponsesSseEvent::Completed) => {
                 self.stream_completed = true;
                 if let Some(resp) = val.get("response") {
                     if let Some(u) = resp.get("usage") {
@@ -383,39 +435,43 @@ impl SseStreamState {
                     if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
                         for (idx, item) in outputs.iter().enumerate() {
                             let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
-                            if itype == "function_call" && self.tool_map.is_empty() {
-                                let id = item
-                                    .get("call_id")
-                                    .or_else(|| item.get("id"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let name = item
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let args = item
-                                    .get("arguments")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("{}")
-                                    .to_string();
-                                self.tool_map.insert(
-                                    idx,
-                                    ToolCallAcc {
-                                        id,
-                                        name,
-                                        args_buf: args,
-                                    },
-                                );
-                            } else if itype == "message" && self.text.is_empty() {
-                                if let Some(parts) = item.get("content").and_then(Value::as_array) {
-                                    for part in parts {
-                                        if let Some(t) = part.get("text").and_then(Value::as_str) {
-                                            self.emit_text(t, on_delta);
+                            match classify_responses_output_item(itype) {
+                                Some(ResponsesOutputItemKind::FunctionCall) if self.tool_map.is_empty() => {
+                                    let id = item
+                                        .get("call_id")
+                                        .or_else(|| item.get("id"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let name = item
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let args = item
+                                        .get("arguments")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("{}")
+                                        .to_string();
+                                    self.tool_map.insert(
+                                        idx,
+                                        ToolCallAcc {
+                                            id,
+                                            name,
+                                            args_buf: args,
+                                        },
+                                    );
+                                }
+                                Some(ResponsesOutputItemKind::Message) if self.text.is_empty() => {
+                                    if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                                        for part in parts {
+                                            if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                                self.emit_text(t, on_delta);
+                                            }
                                         }
                                     }
                                 }
+                                _ => {}
                             }
                         }
                     }
@@ -424,7 +480,7 @@ impl SseStreamState {
                     self.stop_reason = "tool_use".to_string();
                 }
             }
-            _ => {}
+            None => {}
         }
     }
 

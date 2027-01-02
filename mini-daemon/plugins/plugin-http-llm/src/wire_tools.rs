@@ -4,6 +4,29 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy)]
+pub(crate) enum LlmRole {
+    System,
+    Tool,
+    Assistant,
+    User,
+}
+
+// @table:protocols object=LlmRole module=plugin_http_llm dir=in
+const LLM_ROLE_TABLE: &[(&str, LlmRole)] = &[
+    ("system", LlmRole::System),
+    ("tool", LlmRole::Tool),
+    ("assistant", LlmRole::Assistant),
+    ("user", LlmRole::User),
+];
+
+pub(crate) fn classify_llm_role(role: &str) -> Option<LlmRole> {
+    plugin_common::find_rule(LLM_ROLE_TABLE, |(r, _)| *r == role)
+        .ok()
+        .flatten()
+        .map(|(_, kind)| *kind)
+}
+
 /// Encode a canonical internal tool name into an upstream-safe identifier
 /// matching `^[a-zA-Z0-9_-]+$` (`.` -> `__`, other non-allowed chars -> `_`).
 pub fn encode_wire_tool_name(name: &str) -> String {
@@ -176,13 +199,13 @@ pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Va
     for msg in messages {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
         let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
-        match role {
-            "system" => {
+        match classify_llm_role(role) {
+            Some(LlmRole::System) => {
                 if !content.trim().is_empty() {
                     sys_parts.push(content.to_string());
                 }
             }
-            "tool" => {
+            Some(LlmRole::Tool) => {
                 let call_id = msg
                     .get("toolCallId")
                     .or_else(|| msg.get("tool_call_id"))
@@ -195,7 +218,7 @@ pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Va
                 });
                 push_anthropic_user_block(&mut out, block);
             }
-            "assistant" => {
+            Some(LlmRole::Assistant) => {
                 let tcs = msg
                     .get("toolCalls")
                     .or_else(|| msg.get("tool_calls"))
@@ -222,7 +245,7 @@ pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Va
                     out.push(json!({ "role": "assistant", "content": content }));
                 }
             }
-            "user" => {
+            Some(LlmRole::User) => {
                 if let Some(last) = out.last() {
                     if last.get("role").and_then(Value::as_str) == Some("user") {
                         if !content.is_empty() {
@@ -236,7 +259,7 @@ pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Va
                 }
                 out.push(json!({ "role": "user", "content": content }));
             }
-            _ => {
+            None => {
                 out.push(json!({ "role": role, "content": content }));
             }
         }
@@ -250,8 +273,8 @@ pub fn convert_messages_to_chat_completions(messages: &[Value]) -> Vec<Value> {
     for msg in messages {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
         let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
-        match role {
-            "tool" => {
+        match classify_llm_role(role) {
+            Some(LlmRole::Tool) => {
                 let call_id = msg
                     .get("toolCallId")
                     .or_else(|| msg.get("tool_call_id"))
@@ -263,7 +286,7 @@ pub fn convert_messages_to_chat_completions(messages: &[Value]) -> Vec<Value> {
                     "content": content,
                 }));
             }
-            "assistant" => {
+            Some(LlmRole::Assistant) => {
                 let tcs = msg
                     .get("toolCalls")
                     .or_else(|| msg.get("tool_calls"))

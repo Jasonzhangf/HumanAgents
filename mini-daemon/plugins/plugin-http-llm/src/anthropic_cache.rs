@@ -42,14 +42,18 @@ fn contains_any(haystack: &str, markers: &[&str]) -> bool {
     markers.iter().any(|m| haystack.contains(m))
 }
 
+// @table:decisions object=CacheableBlockType module=plugin_http_llm
+const CACHEABLE_BLOCK_TYPES: &[(&str, bool)] = &[
+    ("text", false),
+    ("tool_result", true),
+    ("tool_use", true),
+    ("image", true),
+];
+
 fn msg_has_cacheable_content(msg: &Value) -> bool {
     match msg.get("content") {
         Some(Value::String(s)) => !s.trim().is_empty(),
-        Some(Value::Array(blocks)) => blocks.iter().any(|b| match b.get("type").and_then(Value::as_str) {
-            Some("text") => b.get("text").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()),
-            Some("tool_result") | Some("tool_use") | Some("image") => true,
-            _ => false,
-        }),
+        Some(Value::Array(blocks)) => blocks.iter().any(block_has_cacheable_content),
         _ => false,
     }
 }
@@ -74,17 +78,8 @@ fn attach_cache_control_to_message(msg: &mut Value) -> bool {
         }
         Some(Value::Array(blocks)) => {
             for block in blocks.iter_mut().rev() {
-                if let Some(b_obj) = block.as_object_mut() {
-                    let btype = b_obj.get("type").and_then(Value::as_str).unwrap_or("");
-                    if matches!(btype, "text" | "tool_result" | "tool_use" | "image") {
-                        if btype == "text"
-                            && b_obj
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .is_none_or(|t| t.trim().is_empty())
-                        {
-                            continue;
-                        }
+                if block_has_cacheable_content(block) {
+                    if let Some(b_obj) = block.as_object_mut() {
                         b_obj.insert("cache_control".to_string(), cc);
                         return true;
                     }
@@ -127,13 +122,19 @@ pub fn build_anthropic_system_blocks(params: &Value, sys_parts: &[String]) -> Ve
 }
 
 fn block_has_cacheable_content(block: &Value) -> bool {
-    match block.get("type").and_then(Value::as_str) {
-        Some("text") => block
+    let Some(btype) = block.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    match plugin_common::find_rule(CACHEABLE_BLOCK_TYPES, |(t, _)| *t == btype)
+        .ok()
+        .flatten()
+    {
+        Some((_, true)) => true,
+        Some((_, false)) => block
             .get("text")
             .and_then(Value::as_str)
             .is_some_and(|t| !t.trim().is_empty()),
-        Some("tool_result") | Some("tool_use") | Some("image") => true,
-        _ => false,
+        None => false,
     }
 }
 
