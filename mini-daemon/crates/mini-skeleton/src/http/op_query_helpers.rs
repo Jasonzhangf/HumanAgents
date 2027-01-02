@@ -8,27 +8,12 @@ use std::fs;
 
 /// Canonical plugin-plane op method mapping for `POST /api/op/{resource}/{id}`.
 pub(crate) fn resolve_plugin_op_method(op_key: &str) -> &str {
-    match op_key {
-        "qqbot.gateway_start" => "qqbot.start",
-        "qqbot.gateway_stop" => "qqbot.stop",
-        "provider.health_probe" => "provider.probe",
-        "provider.oauth_start" => "oauth.start",
-        "provider.oauth_import_local" => "oauth.import_local",
-        "provider.oauth_disconnect" => "oauth.disconnect",
-        "zterm.deliver" => "zterm.hub_upload",
-        "zterm.hub_pull" => "zterm.hub_download",
-        other => other,
-    }
+    super::op_dispatch_table::resolve_plugin_op_method(op_key)
 }
 
 /// Canonical plugin-plane query method mapping for `GET /api/query/{resource}/{view}`.
 pub(crate) fn resolve_plugin_query_method(route_key: &str) -> &str {
-    match route_key {
-        "patrol.jobs" => "patrol.list",
-        "qqbot.status" => "qqbot.status",
-        "provider.quota" => "provider.list",
-        other => other,
-    }
+    super::op_dispatch_table::resolve_plugin_query_method(route_key)
 }
 
 /// `GET /api/query/task/archived`

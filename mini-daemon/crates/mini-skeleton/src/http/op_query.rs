@@ -2,6 +2,14 @@
 //! - `POST /api/op/{resource}/{id}` -> all 136 `RESOURCE_OP_DISPATCH_TABLE` entries
 //! - `GET /api/query/{resource}/{view}` -> all 40 `RESOURCE_QUERY_DISPATCH_TABLE` entries
 
+use super::op_dispatch_table::{
+    canonicalize_op_key, is_agent_path_op, map_op_route_error_status, resolve_agent_op,
+    resolve_chat_queue_op, resolve_daemon_kernel_op, resolve_kernel_resource,
+    resolve_legacy_list_query, resolve_misc_kernel_op, resolve_plugin_kernel_op,
+    resolve_query_route, resolve_runtime_dispatch_op, task_op_requires_review_gate, AgentOp,
+    ChatQueueOp, DaemonKernelOp, KernelResource, LegacyListResource, MiscKernelOp, PluginKernelOp,
+    QueryRoute, RuntimeDispatchOp,
+};
 use crate::runtime::MiniRuntime;
 use crate::tools::{build_bug_record, check_path_safety};
 use crate::util::now_rfc3339;
@@ -41,13 +49,7 @@ pub async fn handle_op(
     let op_key = normalize_op_key(&resource, &body);
 
     // Legacy bug/task convenience aliases accepted alongside canonical 145 ops.
-    let canonical_key = match op_key.as_str() {
-        "task.enqueue" | "task.start" | "task.wait" | "task.complete" | "task.fail" => {
-            "task.resume"
-        }
-        "bug.start" | "bug.resolve" | "bug.close" => "bug.update",
-        _ => op_key.as_str(),
-    };
+    let canonical_key = canonicalize_op_key(op_key.as_str());
 
     let actor = body.get("actor").and_then(Value::as_str).unwrap_or("human");
     let channel = body.get("channel").and_then(Value::as_str).unwrap_or("http");
@@ -73,11 +75,9 @@ pub async fn handle_op(
     );
     let outcome = match routed {
         Ok(o) => o,
-        Err(err) if err.contains("GATE_REQUIRES_HUMAN") || err.contains("PERMISSION") => {
-            return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": err })));
-        }
         Err(err) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": err, "op": op_key })));
+            let status = map_op_route_error_status(&err);
+            return (status, Json(json!({ "ok": false, "error": err, "op": op_key })));
         }
     };
 
@@ -116,8 +116,8 @@ async fn dispatch_kernel_op(
     body: &Value,
 ) -> Result<Value, (StatusCode, String)> {
     let ts = now_rfc3339();
-    match resource {
-        "task" => {
+    match resolve_kernel_resource(resource) {
+        Some(KernelResource::Task) => {
             if op_key == "task.inspect_stall" {
                 return Ok(rt.scheduler.inspect_stall(id));
             }
@@ -126,7 +126,7 @@ async fn dispatch_kernel_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
                 .ok_or_else(|| (StatusCode::NOT_FOUND, format!("task not found: {id}")))?;
             // Wire `ReviewGateChip` for engineering delivery acceptance (`task.close`/`task.audit`/`task.batch_review`).
-            if matches!(op_key, "task.close" | "task.audit" | "task.batch_review")
+            if task_op_requires_review_gate(op_key)
                 && body.get("requireReview").and_then(Value::as_bool).unwrap_or(false)
             {
                 let has_receipt = !existing.review_receipts.is_empty();
@@ -163,7 +163,7 @@ async fn dispatch_kernel_op(
                 .map_err(|e| (StatusCode::CONFLICT, e))?;
             Ok(json!({ "ok": true, "op": op_key, "entity": updated }))
         }
-        "bug" => {
+        Some(KernelResource::Bug) => {
             if op_key == "bug.dispatch_ticket" {
                 return crate::board_ticket::dispatch_bug_to_ticket(rt, id, body)
                     .map_err(|e| (StatusCode::BAD_REQUEST, e));
@@ -197,9 +197,9 @@ async fn dispatch_kernel_op(
             let saved = rt.append_bug(bug).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             Ok(json!({ "ok": true, "op": op_key, "entity": saved }))
         }
-        "design" => super::op_kernel_handlers::handle_design_op(rt, op_key, id, body, &ts),
-        "memory" | "memory_conflict" => {
-            if matches!(op_key, "memory.revise" | "memory_conflict.resolve") {
+        Some(KernelResource::Design) => super::op_kernel_handlers::handle_design_op(rt, op_key, id, body, &ts),
+        Some(KernelResource::Memory) => {
+            if matches!(resolve_misc_kernel_op(op_key), Some(MiscKernelOp::MemoryRevise { .. })) {
                 return super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts);
             }
             if let Some(mut mem) = rt.store.snapshot().memory.get(id).cloned() {
@@ -214,20 +214,20 @@ async fn dispatch_kernel_op(
                 Err((StatusCode::NOT_FOUND, format!("MEMORY_NOT_FOUND:{id}")))
             }
         }
-        "agent" => {
-            if matches!(op_key, "agent.add_path" | "agent.remove_path") {
+        Some(KernelResource::Agent) => {
+            if is_agent_path_op(op_key) {
                 return super::op_kernel_handlers::handle_agent_path_op(rt, op_key, id, body);
             }
             handle_agent_op(rt, op_key, id, body, &ts)
         }
-        "chat_queue" => handle_chat_queue_op(rt, op_key, id, body),
-        "vault" => handle_vault_op(rt, op_key, id, body, &ts),
-        "ticket" => {
+        Some(KernelResource::ChatQueue) => handle_chat_queue_op(rt, op_key, id, body),
+        Some(KernelResource::Vault) => handle_vault_op(rt, op_key, id, body, &ts),
+        Some(KernelResource::Ticket) => {
             crate::board_ticket::apply_ticket_op(rt, id, op_key, body)
                 .map_err(|e| (StatusCode::BAD_REQUEST, e))
         }
-        "provider" => super::provider_toml::handle_provider_kernel_op(rt, op_key, id, body),
-        "config" => {
+        Some(KernelResource::Provider) => super::provider_toml::handle_provider_kernel_op(rt, op_key, id, body),
+        Some(KernelResource::Config) => {
             if op_key == "config.set_playground" {
                 let dir = body
                     .get("playgroundDir")
@@ -238,9 +238,9 @@ async fn dispatch_kernel_op(
             }
             Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}")))
         }
-        "node" => super::op_kernel_handlers::handle_node_op(rt, op_key, id, body, &ts),
-        "storage" => super::op_kernel_handlers::handle_storage_op(rt, op_key, id, body).await,
-        "workspace" | "project" => {
+        Some(KernelResource::Node) => super::op_kernel_handlers::handle_node_op(rt, op_key, id, body, &ts),
+        Some(KernelResource::Storage) => super::op_kernel_handlers::handle_storage_op(rt, op_key, id, body).await,
+        Some(KernelResource::WorkspaceOrProject) => {
             if op_key == "project.pause" {
                 let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
                 return Ok(if paused {
@@ -267,108 +267,114 @@ async fn dispatch_kernel_op(
             }
             super::op_kernel_handlers::handle_workspace_project_op(rt, op_key, id, body, &ts)
         }
-        "daemon" => {
+        Some(KernelResource::Daemon) => {
             let releases = rt.data_root().join("releases");
-            match op_key {
-                "daemon.rollback" => {
+            match resolve_daemon_kernel_op(op_key) {
+                Some(DaemonKernelOp::Rollback) => {
                     let rolled = mini_rollback::flip_to_lkg(&releases)
                         .map_err(|e| (StatusCode::CONFLICT, e))?;
                     Ok(json!({ "ok": true, "rolledBackTo": rolled }))
                 }
-                "daemon.lkg_promote" => {
+                Some(DaemonKernelOp::LkgPromote) => {
                     let promoted = mini_rollback::confirm_pending(&releases)
                         .map_err(|e| (StatusCode::CONFLICT, e))?;
                     Ok(json!({ "ok": true, "promoted": promoted }))
                 }
-                "daemon.permission_activate"
-                | "daemon.permissions_complete"
-                | "daemon.apply_update_restart"
-                | "daemon.restart" => {
+                Some(DaemonKernelOp::Misc) => {
                     super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
                 }
-                _ => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+                None => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
             }
         }
-        "runtime" => {
+        Some(KernelResource::Runtime) => {
             if let Some(handled) = super::op_kernel_handlers::handle_runtime_settings_op(rt, op_key, body)? {
                 return Ok(handled);
             }
-            if op_key == "runtime.stop_all" {
-                let reason = body
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("global-emergency-brake");
-                return Ok(rt.stop_all_reasoning(reason));
-            } else if op_key == "runtime.resume_all" {
-                return Ok(rt.resume_all_reasoning());
-            } else if op_key == "runtime.resolve_startup_gate" {
-                let allow = body
-                    .get("allowInference")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                return Ok(rt.resolve_startup_inference_gate(allow));
-            } else if op_key == "runtime.stop_agent" {
-                let agent_key = body.get("agentKey").and_then(Value::as_str).unwrap_or(id);
-                let reason = body
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("agent-cascade-stop");
-                return Ok(rt.stop_agent_cascade(agent_key, reason));
-            } else if op_key == "runtime.set_self_source_repo" {
-                let repo = body.get("repoPath").and_then(Value::as_str).unwrap_or("");
-                let actor_role = body.get("actorRole").and_then(Value::as_str).unwrap_or("tech_master");
-                let verdict = mini_operators::self_source_tech_master_chip()
-                    .run(
-                        &mini_operators::DEFAULT_SELF_SOURCE_POLICY,
-                        mini_operators::SelfSourceRequest {
-                            project_repo_path: repo,
-                            actor_role,
-                            is_plugin_write: false,
-                        },
-                    )
-                    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-                return Ok(json!({
-                    "ok": verdict.allowed,
-                    "op": op_key,
-                    "repoPath": repo,
-                    "verdict": format!("{:?}", verdict.verdict),
-                }));
-            } else if op_key == "runtime.save_ui_state" || op_key == "runtime.ui_state" {
-                let mut current = rt.store.load_ui_state().unwrap_or_else(|_| json!({}));
-                let incoming = body.get("state").cloned().unwrap_or_else(|| body.clone());
-                if let (Some(dst), Value::Object(src)) = (current.as_object_mut(), incoming) {
-                    for (k, v) in src {
-                        if k != "op" {
-                            dst.insert(k, v);
+            match resolve_runtime_dispatch_op(op_key) {
+                Some(RuntimeDispatchOp::StopAll) => {
+                    let reason = body
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("global-emergency-brake");
+                    return Ok(rt.stop_all_reasoning(reason));
+                }
+                Some(RuntimeDispatchOp::ResumeAll) => {
+                    return Ok(rt.resume_all_reasoning());
+                }
+                Some(RuntimeDispatchOp::ResolveStartupGate) => {
+                    let allow = body
+                        .get("allowInference")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    return Ok(rt.resolve_startup_inference_gate(allow));
+                }
+                Some(RuntimeDispatchOp::StopAgent) => {
+                    let agent_key = body.get("agentKey").and_then(Value::as_str).unwrap_or(id);
+                    let reason = body
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("agent-cascade-stop");
+                    return Ok(rt.stop_agent_cascade(agent_key, reason));
+                }
+                Some(RuntimeDispatchOp::SetSelfSourceRepo) => {
+                    let repo = body.get("repoPath").and_then(Value::as_str).unwrap_or("");
+                    let actor_role = body.get("actorRole").and_then(Value::as_str).unwrap_or("tech_master");
+                    let verdict = mini_operators::self_source_tech_master_chip()
+                        .run(
+                            &mini_operators::DEFAULT_SELF_SOURCE_POLICY,
+                            mini_operators::SelfSourceRequest {
+                                project_repo_path: repo,
+                                actor_role,
+                                is_plugin_write: false,
+                            },
+                        )
+                        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+                    return Ok(json!({
+                        "ok": verdict.allowed,
+                        "op": op_key,
+                        "repoPath": repo,
+                        "verdict": format!("{:?}", verdict.verdict),
+                    }));
+                }
+                Some(RuntimeDispatchOp::SaveUiState) => {
+                    let mut current = rt.store.load_ui_state().unwrap_or_else(|_| json!({}));
+                    let incoming = body.get("state").cloned().unwrap_or_else(|| body.clone());
+                    if let (Some(dst), Value::Object(src)) = (current.as_object_mut(), incoming) {
+                        for (k, v) in src {
+                            if k != "op" {
+                                dst.insert(k, v);
+                            }
                         }
+                    } else {
+                        current = body.get("state").cloned().unwrap_or_else(|| json!({}));
                     }
-                } else {
-                    current = body.get("state").cloned().unwrap_or_else(|| json!({}));
+                    rt.store
+                        .save_ui_state(&current)
+                        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    return Ok(json!({ "ok": true, "op": op_key, "state": current }));
                 }
-                rt.store
-                    .save_ui_state(&current)
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                return Ok(json!({ "ok": true, "op": op_key, "state": current }));
-            } else if op_key == "runtime.reload_settings" {
-                if let Ok(cfg) = rt.store.load_kernel_config_toml() {
-                    rt.kernel_config.store(Arc::new(cfg));
+                Some(RuntimeDispatchOp::ReloadSettings) => {
+                    if let Ok(cfg) = rt.store.load_kernel_config_toml() {
+                        rt.kernel_config.store(Arc::new(cfg));
+                    }
                 }
+                None => {}
             }
             Ok(json!({ "ok": true, "op": op_key, "restartingFreeze": rt.restarting_freeze.load(Ordering::SeqCst) }))
         }
-        "plugin" => {
-            if op_key == "plugin.rollback" {
+        Some(KernelResource::Plugin) => match resolve_plugin_kernel_op(op_key) {
+            Some(PluginKernelOp::Rollback) => {
                 rt.plugins.rollback_plugin(id).await.map_err(|e| (StatusCode::CONFLICT, e))
-            } else if matches!(op_key, "plugin.promote" | "plugin.set_auto_evolve") {
-                super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
-            } else {
-                Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}")))
             }
-        }
-        "system" | "fs" => {
+            Some(PluginKernelOp::Misc) => {
+                super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
+            }
+            None => Err((StatusCode::NOT_IMPLEMENTED, format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"))),
+        },
+        Some(KernelResource::SystemOrFs) => {
             super::op_kernel_handlers::handle_misc_kernel_op(rt, op_key, id, body, &ts)
         }
-        "upgrade" => {
+        Some(KernelResource::Upgrade) => {
             let approve = op_key == "upgrade.approve";
             let actor = body.get("actor").and_then(Value::as_str).unwrap_or("human");
             let channel = body.get("channel").and_then(Value::as_str).unwrap_or("ui");
@@ -380,11 +386,11 @@ async fn dispatch_kernel_op(
                 .map_err(|e| (StatusCode::FORBIDDEN, e))?;
             Ok(json!({ "ok": true, "entry": entry }))
         }
-        "hot_override" => {
+        Some(KernelResource::HotOverride) => {
             let status = rt.declarative.reload().map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
             Ok(json!({ "ok": true, "status": status }))
         }
-        "approval_inbox" => {
+        Some(KernelResource::ApprovalInbox) => {
             let target_task = body.get("taskId").and_then(Value::as_str).unwrap_or(id);
             if let Some(existing) = rt.store.snapshot().tasks.get(target_task).cloned() {
                 let updated = rt
@@ -411,7 +417,7 @@ async fn dispatch_kernel_op(
                 Ok(json!({ "ok": true, "op": op_key, "id": id }))
             }
         }
-        _ => Err((
+        None => Err((
             StatusCode::NOT_IMPLEMENTED,
             format!("KERNEL_OP_NOT_IMPLEMENTED:{op_key}"),
         )),
@@ -425,7 +431,10 @@ fn handle_agent_op(
     body: &Value,
     ts: &str,
 ) -> Result<Value, (StatusCode, String)> {
-    if op_key == "agent.pause" {
+    let Some(agent_op) = resolve_agent_op(op_key) else {
+        return Ok(json!({ "ok": true, "op": op_key, "agentKey": id }));
+    };
+    if agent_op == AgentOp::Pause {
         let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
         return Ok(if paused {
             rt.pause_agent(id)
@@ -433,7 +442,7 @@ fn handle_agent_op(
             rt.resume_agent(id)
         });
     }
-    if op_key == "agent.add_board" {
+    if agent_op == AgentOp::AddBoard {
         let project_id = body.get("projectId").and_then(Value::as_str).unwrap_or("global");
         let raw_scope = body.get("scope").and_then(Value::as_str).unwrap_or("project");
         let entry = BoardEntry {
@@ -449,7 +458,7 @@ fn handle_agent_op(
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         return Ok(json!({ "ok": true, "op": op_key, "entry": saved, "woken": woken }));
     }
-    if op_key == "agent.add_ticket" {
+    if agent_op == AgentOp::AddTicket {
         let tid = body
             .get("ticketId")
             .and_then(Value::as_str)
@@ -463,8 +472,8 @@ fn handle_agent_op(
             .map_err(|e| (StatusCode::BAD_REQUEST, e));
     }
     let mut ledger = rt.store.load_chat_sessions().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    match op_key {
-        "agent.session_create" | "agent.session_fork" => {
+    match agent_op {
+        AgentOp::SessionCreate { is_fork } => {
             let sid = body
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -476,7 +485,7 @@ fn handle_agent_op(
                 project_id: body.get("projectId").and_then(Value::as_str).unwrap_or("global").to_string(),
                 role: body.get("role").and_then(Value::as_str).unwrap_or("explicit").to_string(),
                 is_main: false,
-                is_sub_session: op_key == "agent.session_fork",
+                is_sub_session: is_fork,
                 title: body.get("title").and_then(Value::as_str).unwrap_or("New Session").to_string(),
                 created_at: ts.to_string(),
                 updated_at: ts.to_string(),
@@ -490,7 +499,7 @@ fn handle_agent_op(
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "session": rec }))
         }
-        "agent.session_archive" => {
+        AgentOp::SessionArchive => {
             let sid = body.get("sessionId").and_then(Value::as_str).unwrap_or(id);
             if let Some(s) = ledger.sessions.get_mut(sid) {
                 s.archived = true;
@@ -499,7 +508,7 @@ fn handle_agent_op(
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "sessionId": sid, "archived": true }))
         }
-        "agent.session_rename" => {
+        AgentOp::SessionRename => {
             let sid = body.get("sessionId").and_then(Value::as_str).unwrap_or(id);
             let title = body.get("title").and_then(Value::as_str).unwrap_or("Renamed");
             if let Some(s) = ledger.sessions.get_mut(sid) {
@@ -509,13 +518,13 @@ fn handle_agent_op(
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "sessionId": sid, "title": title }))
         }
-        "agent.session_delete" | "agent.session_remove" => {
+        AgentOp::SessionDelete => {
             let sid = body.get("sessionId").and_then(Value::as_str).unwrap_or(id);
             ledger.sessions.remove(sid);
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "sessionId": sid, "deleted": true }))
         }
-        "agent.session_select" => {
+        AgentOp::SessionSelect => {
             let sid = body
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -528,7 +537,7 @@ fn handle_agent_op(
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "agentKey": id, "activeSessionId": sid }))
         }
-        "agent.session_restore" | "agent.session_revive" => {
+        AgentOp::SessionRestore => {
             let sid = body
                 .get("sessionId")
                 .and_then(Value::as_str)
@@ -542,7 +551,9 @@ fn handle_agent_op(
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "agentKey": id, "sessionId": sid, "archived": false }))
         }
-        _ => Ok(json!({ "ok": true, "op": op_key, "agentKey": id })),
+        AgentOp::Pause | AgentOp::AddBoard | AgentOp::AddTicket => {
+            Ok(json!({ "ok": true, "op": op_key, "agentKey": id }))
+        }
     }
 }
 
@@ -552,20 +563,20 @@ fn handle_chat_queue_op(
     id: &str,
     body: &Value,
 ) -> Result<Value, (StatusCode, String)> {
-    match op_key {
-        "chat_queue.steer" => {
+    match resolve_chat_queue_op(op_key) {
+        Some(ChatQueueOp::Steer) => {
             let msg = body.get("message").and_then(Value::as_str).unwrap_or("");
             let signaled = rt.scheduler.steer(id, msg);
             Ok(json!({ "ok": true, "signaled": signaled }))
         }
-        "chat_queue.edit" => {
+        Some(ChatQueueOp::Edit) => {
             let msg = body.get("message").and_then(Value::as_str).unwrap_or("");
             let item = rt.scheduler.edit_chat_queue_item(id, msg);
             Ok(json!({ "ok": item.is_some(), "item": item }))
         }
-        "chat_queue.delete" => Ok(json!({ "ok": rt.scheduler.delete_chat_queue_item(id) })),
-        "chat_queue.merge" => Ok(json!({ "ok": true, "item": rt.scheduler.merge_chat_queue(id) })),
-        _ => Ok(json!({ "ok": true, "op": op_key, "id": id })),
+        Some(ChatQueueOp::Delete) => Ok(json!({ "ok": rt.scheduler.delete_chat_queue_item(id) })),
+        Some(ChatQueueOp::Merge) => Ok(json!({ "ok": true, "item": rt.scheduler.merge_chat_queue(id) })),
+        None => Ok(json!({ "ok": true, "op": op_key, "id": id })),
     }
 }
 
@@ -607,38 +618,31 @@ pub async fn handle_query(
 
     // Legacy generic list views (`bug.all`, `task.all`, `session.all`, `ticket.all`, `board.all`, etc.)
     let snap = rt.store.snapshot();
-    match (resource.as_str(), view.as_str()) {
-        ("ticket" | "tickets", "all" | "list") => {
-            let items = rt.store.list_tickets().unwrap_or_default();
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": items })));
-        }
-        ("board" | "boards", "all" | "list") => {
-            let scope = params.get("projectId").map(String::as_str).unwrap_or("global");
-            let items = rt.store.read_scoped_board(scope).unwrap_or_default();
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": items })));
-        }
-        ("task" | "tasks", "all" | "list") => {
-            let items: Vec<Value> = snap
-                .tasks
-                .values()
-                .filter(|t| !crate::projection::is_phantom_uncreated_task(t))
-                .map(crate::projection::project_task_for_ui_merged)
-                .collect();
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": items })));
-        }
-        ("bug" | "bugs", "all" | "list") => {
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": snap.bugs.values().collect::<Vec<_>>() })));
-        }
-        ("session" | "sessions", "all" | "list") => {
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": snap.sessions.values().collect::<Vec<_>>() })));
-        }
-        ("design" | "designs", "all" | "list") => {
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": snap.designs.values().collect::<Vec<_>>() })));
-        }
-        ("memory" | "memories", "all" | "list") => {
-            return (StatusCode::OK, Json(json!({ "ok": true, "resource": resource, "view": view, "items": snap.memory.values().collect::<Vec<_>>() })));
-        }
-        _ => {}
+    if let Some(kind) = resolve_legacy_list_query(resource.as_str(), view.as_str()) {
+        let items: Value = match kind {
+            LegacyListResource::Ticket => json!(rt.store.list_tickets().unwrap_or_default()),
+            LegacyListResource::Board => {
+                let scope = params.get("projectId").map(String::as_str).unwrap_or("global");
+                json!(rt.store.read_scoped_board(scope).unwrap_or_default())
+            }
+            LegacyListResource::Task => {
+                let list: Vec<Value> = snap
+                    .tasks
+                    .values()
+                    .filter(|t| !crate::projection::is_phantom_uncreated_task(t))
+                    .map(crate::projection::project_task_for_ui_merged)
+                    .collect();
+                json!(list)
+            }
+            LegacyListResource::Bug => json!(snap.bugs.values().collect::<Vec<_>>()),
+            LegacyListResource::Session => json!(snap.sessions.values().collect::<Vec<_>>()),
+            LegacyListResource::Design => json!(snap.designs.values().collect::<Vec<_>>()),
+            LegacyListResource::Memory => json!(snap.memory.values().collect::<Vec<_>>()),
+        };
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "resource": resource, "view": view, "items": items })),
+        );
     }
 
     let routed = query_route_adjudicate_chip().run(
@@ -676,14 +680,14 @@ pub async fn handle_query(
         };
     }
 
-    match route_key.as_str() {
-        "runtime.ui_state" => {
+    let data: Value = match resolve_query_route(route_key.as_str()) {
+        Some(QueryRoute::RuntimeUiState) => {
             return (StatusCode::OK, Json(super::legacy_compat::build_ui_state_query(&rt)));
         }
-        "runtime.startup_gate" => {
+        Some(QueryRoute::RuntimeStartupGate) => {
             return (StatusCode::OK, Json(super::legacy_compat::build_startup_gate_query(&rt)));
         }
-        "agent.sessions" => {
+        Some(QueryRoute::AgentSessions) => {
             return (
                 StatusCode::OK,
                 Json(super::legacy_compat::build_agent_sessions_query(
@@ -692,7 +696,7 @@ pub async fn handle_query(
                 )),
             );
         }
-        "chat.queue" => {
+        Some(QueryRoute::ChatQueue) => {
             return (
                 StatusCode::OK,
                 Json(super::legacy_compat::build_chat_queue_query(
@@ -701,34 +705,30 @@ pub async fn handle_query(
                 )),
             );
         }
-        _ => {}
-    }
-
-    let data: Value = match route_key.as_str() {
-        "bedrock.health" | "hot_override.status" | "hot_override.telemetry" | "runtime.bedrock_tunables" => {
+        Some(QueryRoute::DeclarativeTunables) => {
             json!({ "declarative": rt.declarative.status(), "tunables": rt.declarative.snapshot().bundle.tunables })
         }
-        "cluster.status" => json!(rt.store.load_cluster_state().unwrap_or_default()),
-        "connection_route.status" => super::op_query_helpers::query_connection_route_status(&rt),
-        "checkpoint.search" => super::op_query_helpers::query_checkpoint_search(&rt, &snap, &params),
-        "daemon.permissions" => crate::host_ops::probe_macos_permissions(),
-        "daemon.releases" => json!(rt.plugins.upgrade.ota_status()),
-        "daemon.snapshots" => super::op_query_helpers::query_daemon_snapshots(&rt),
-        "design.list" => json!(snap.designs.values().collect::<Vec<_>>()),
-        "memory.stored" | "memory.reconcile" => json!(snap.memory.values().collect::<Vec<_>>()),
-        "plugin.list" | "plugin.cordis_graph" => rt.plugins.list_plugins_json(),
-        "plugin.rehearsal_receipts" => super::op_query_helpers::query_plugin_rehearsal_receipts(&rt),
-        "project.center" | "project.overview" => json!({ "workspaces": snap.workspaces.values().collect::<Vec<_>>() }),
-        "task.archived" => super::op_query_helpers::query_archived_tasks(&snap),
-        "task.detail" => {
+        Some(QueryRoute::ClusterStatus) => json!(rt.store.load_cluster_state().unwrap_or_default()),
+        Some(QueryRoute::ConnectionRouteStatus) => super::op_query_helpers::query_connection_route_status(&rt),
+        Some(QueryRoute::CheckpointSearch) => super::op_query_helpers::query_checkpoint_search(&rt, &snap, &params),
+        Some(QueryRoute::DaemonPermissions) => crate::host_ops::probe_macos_permissions(),
+        Some(QueryRoute::DaemonReleases) => json!(rt.plugins.upgrade.ota_status()),
+        Some(QueryRoute::DaemonSnapshots) => super::op_query_helpers::query_daemon_snapshots(&rt),
+        Some(QueryRoute::DesignList) => json!(snap.designs.values().collect::<Vec<_>>()),
+        Some(QueryRoute::MemoryList) => json!(snap.memory.values().collect::<Vec<_>>()),
+        Some(QueryRoute::PluginList) => rt.plugins.list_plugins_json(),
+        Some(QueryRoute::PluginRehearsalReceipts) => super::op_query_helpers::query_plugin_rehearsal_receipts(&rt),
+        Some(QueryRoute::ProjectOverview) => json!({ "workspaces": snap.workspaces.values().collect::<Vec<_>>() }),
+        Some(QueryRoute::TaskArchived) => super::op_query_helpers::query_archived_tasks(&snap),
+        Some(QueryRoute::TaskDetail) => {
             let id = params.get("id").or_else(|| params.get("taskId")).map(String::as_str).unwrap_or("");
             json!(snap.tasks.get(id))
         }
-        "tech_master_evolution.history" => {
+        Some(QueryRoute::TechMasterHistory) => {
             let inbox = rt.plugins.upgrade.load_inbox().unwrap_or_default();
             json!({ "requests": inbox.requests, "updatedAtMs": inbox.updated_at_ms })
         }
-        "tech_master_evolution.status" => {
+        Some(QueryRoute::TechMasterStatus) => {
             let inbox = rt.plugins.upgrade.load_inbox().unwrap_or_default();
             json!({
                 "requestCount": inbox.requests.len(),
@@ -736,12 +736,12 @@ pub async fn handle_query(
                 "declarative": rt.declarative.status(),
             })
         }
-        "upgrade.inbox_list" => json!(rt.plugins.upgrade.load_inbox().unwrap_or_default()),
-        "vault.list" => {
+        Some(QueryRoute::UpgradeInboxList) => json!(rt.plugins.upgrade.load_inbox().unwrap_or_default()),
+        Some(QueryRoute::VaultList) => {
             let redacted: Vec<Value> = rt.store.load_vault().unwrap_or_default().iter().map(crate::host_ops::redact_vault_entry).collect();
             json!(redacted)
         }
-        "fs.dirs" => {
+        Some(QueryRoute::FsDirs) => {
             let raw = params.get("path").map(String::as_str).unwrap_or(".");
             let p = PathBuf::from(raw);
             if check_path_safety(&p).is_err() {
@@ -752,7 +752,7 @@ pub async fn handle_query(
                 .unwrap_or_default();
             json!({ "path": raw, "dirs": dirs })
         }
-        "fs.read" | "fs.raw" => {
+        Some(QueryRoute::FsRead) => {
             let raw = params.get("path").map(String::as_str).unwrap_or("");
             let p = PathBuf::from(raw);
             if check_path_safety(&p).is_err() {
@@ -763,7 +763,7 @@ pub async fn handle_query(
                 Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": e.to_string() }))),
             }
         }
-        _ => {
+        None => {
             return (
                 StatusCode::NOT_IMPLEMENTED,
                 Json(json!({
