@@ -127,6 +127,7 @@ pub fn parse_journal_lenient(source_path: &Path, text: &str) -> JsonlReplay<Jour
 #[derive(Debug)]
 pub struct JsonlStore {
     pub(crate) root_dir: PathBuf,
+    pub(crate) cold_tasks_dir: Option<PathBuf>,
     path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     pub(crate) archive_cache: ArchiveIndexCache,
     pub(crate) idempotency_cache: crate::idempotency::IdempotencyCache,
@@ -139,11 +140,45 @@ impl JsonlStore {
         let initial = Arc::new(crate::ledger::RuntimeSnapshot::empty());
         Self {
             root_dir,
+            cold_tasks_dir: None,
             path_locks: Mutex::new(HashMap::new()),
             archive_cache: ArchiveIndexCache::default(),
             idempotency_cache: crate::idempotency::IdempotencyCache::default(),
             snapshot: RwLock::new(initial),
         }
+    }
+
+    pub fn with_cold_tasks_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.cold_tasks_dir = dir;
+        self
+    }
+
+    pub fn cold_tasks_dir(&self) -> Option<&Path> {
+        self.cold_tasks_dir.as_deref()
+    }
+
+    /// Resolve a task directory checking live `root_dir/tasks/<id>` first, falling back to
+    /// `cold_tasks_dir/<id>` when live is absent and cold exists.
+    pub fn resolve_task_dir(&self, task_id: &str) -> PathBuf {
+        let live = self.task_dir(task_id);
+        if live.exists() {
+            return live;
+        }
+        if let Some(cold_root) = &self.cold_tasks_dir {
+            let cold = cold_root.join(task_id);
+            if cold.exists() {
+                return cold;
+            }
+        }
+        live
+    }
+
+    /// Offload a closed terminal task directory from live `tasks/` to `cold_tasks_dir`.
+    pub fn offload_closed_task(&self, task_id: &str) -> StoreResult<bool> {
+        let Some(cold_dir) = &self.cold_tasks_dir else {
+            return Ok(false);
+        };
+        crate::retention::offload_terminal_task_dir(&self.tasks_dir(), cold_dir, task_id)
     }
 
     pub fn root_dir(&self) -> &Path {
@@ -354,7 +389,7 @@ impl JsonlStore {
 
     pub fn read_journal(&self, task_id: &str) -> StoreResult<JsonlReplay<JournalEntry>> {
         validate_safe_segment("task_id", task_id)?;
-        let path = self.journal_path(task_id);
+        let path = self.resolve_task_dir(task_id).join("journal.jsonl");
         match self.read_task_file_text(&path)? {
             Some(text) => Ok(parse_journal_lenient(&path, &text)),
             None => Ok(JsonlReplay::default()),
@@ -370,7 +405,7 @@ impl JsonlStore {
         max_bytes: u64,
     ) -> StoreResult<(Vec<JournalEntry>, u64, bool)> {
         validate_safe_segment("task_id", task_id)?;
-        let path = self.journal_path(task_id);
+        let path = self.resolve_task_dir(task_id).join("journal.jsonl");
         if path.is_file() {
             let (tail, total_bytes, truncated) = read_tail_string(&path, max_bytes)?;
             let mut records = parse_journal_lenient(&path, &tail).records;
@@ -458,7 +493,8 @@ impl JsonlStore {
         F: Fn(&mut mini_config::entities::TaskSnapshot, &JournalEntry),
     {
         validate_safe_segment("task_id", task_id)?;
-        let journal_path = self.journal_path(task_id);
+        let resolved_dir = self.resolve_task_dir(task_id);
+        let journal_path = resolved_dir.join("journal.jsonl");
         let blank_snap = |id: &str| mini_config::entities::TaskSnapshot {
             task_id: id.to_string(),
             title: id.to_string(),
@@ -554,7 +590,7 @@ impl JsonlStore {
         }
 
         if let Some(existing) = read_json_optional::<mini_config::entities::TaskSnapshot>(
-            &self.task_snapshot_path(task_id),
+            &resolved_dir.join("snapshot.json"),
         )? {
             return Ok(Some(existing));
         }
@@ -596,12 +632,12 @@ impl JsonlStore {
 
     pub fn load_latest_checkpoint(&self, task_id: &str) -> StoreResult<Option<CheckpointData>> {
         validate_safe_segment("task_id", task_id)?;
-        read_json_optional(&self.checkpoints_dir(task_id).join("latest.json"))
+        read_json_optional(&self.resolve_task_dir(task_id).join("checkpoints").join("latest.json"))
     }
 
     pub fn list_checkpoints(&self, task_id: &str) -> StoreResult<Vec<CheckpointData>> {
         validate_safe_segment("task_id", task_id)?;
-        let dir = self.checkpoints_dir(task_id);
+        let dir = self.resolve_task_dir(task_id).join("checkpoints");
         let entries = match fs::read_dir(&dir) {
             Ok(it) => it,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
