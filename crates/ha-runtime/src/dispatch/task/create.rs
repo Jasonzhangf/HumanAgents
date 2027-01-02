@@ -718,6 +718,7 @@ async fn execute_single_swarm_spawn_with_snap(
                     "cloneContext=true 拒绝跨项目工单派发，仅支持同项目 Worker 接力。",
                 );
             }
+            let mut cloned_msg_count = None;
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) = if plan
                 .mint_cross_project_ticket
             {
@@ -867,13 +868,15 @@ async fn execute_single_swarm_spawn_with_snap(
                     )
                     .map_err(|e| e.to_string())?;
                 if let Some((raw_msgs, lookup_items)) = prevalidated_clone {
-                    if let Err(seed_err) = seed_cloned_execution_context_into_worker(
+                    let seeded = seed_cloned_execution_context_into_worker(
                         ctx.rt,
                         ctx.task_id,
                         &mut created,
                         raw_msgs,
                         lookup_items,
-                    ) {
+                    );
+                    cloned_msg_count = seeded.as_ref().ok().copied();
+                    if let Err(seed_err) = seeded {
                         if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
                             &created.snapshot.task_id,
                             ctx.holder,
@@ -1111,28 +1114,6 @@ async fn execute_single_swarm_spawn_with_snap(
                 .as_deref()
                 .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
             let swarm_slots = ctx.rt.compute_project_swarm_slots_json(slots_pid);
-            let cloned_msg_count = if clone_context_requested {
-                snapshot
-                    .checkpoints
-                    .last()
-                    .and_then(|ck| ck.recovery_state.as_ref())
-                    .and_then(|v| v.pointer("/compactTail/artifactId"))
-                    .and_then(Value::as_str)
-                    .and_then(|_| {
-                        let child_entries =
-                            ctx.rt.store.replay(&ctx.rt.store.journal_path(&snapshot.task_id));
-                        snapshot.checkpoints.last().and_then(|ck| {
-                            ctx.rt
-                                .store
-                                .checkpoint_tail(&snapshot.task_id, ck, &child_entries, true)
-                                .ok()
-                                .flatten()
-                                .map(|t| t.tail.len())
-                        })
-                    })
-            } else {
-                None
-            };
             let skip_auto_mint =
                 plan.swarm_role_label == "reviewer" || plan.swarm_role_label == "auditor";
             let mut linked_ids = vec![snapshot.task_id.clone()];
@@ -1869,7 +1850,11 @@ mod tests {
             in_live_turn_loop: false,
         })
         .await;
-        assert!(ok_res.is_ok(), "single spawn with 2 free slots must succeed: {:?}", ok_res.err());
+        let SwarmSpawnPayload::Created(uncloned) = ok_res.expect("single spawn") else {
+            panic!("expected un-cloned CreatedSpawnPayload");
+        };
+        assert_eq!(uncloned.cloned_message_count, None);
+        assert_eq!(uncloned.context_cloned_from, None);
 
         // Scope status also carries projectConcurrency.
         let scope_val = rt.scope_status("proj-conc:explicit", Some(pid));
@@ -2031,6 +2016,14 @@ mod tests {
 
         let worker_tid = created_box.snapshot.task_id.clone();
         let worker_snap = rt.store.rebuild_task_snapshot(&worker_tid).expect("worker snapshot");
+        let worker_entries = rt.store.replay(&rt.store.journal_path(&worker_tid));
+        let persisted_tail = rt.store.checkpoint_tail(
+            &worker_tid,
+            worker_snap.checkpoints.last().expect("cloned checkpoint"),
+            &worker_entries,
+            true,
+        ).expect("read cloned tail").expect("persisted cloned tail");
+        assert_eq!(created_box.cloned_message_count, Some(persisted_tail.tail.len()));
         let worker_holder = "proj-tm-clone:implicit".to_string();
         let (worker_msgs, _layout, _) = rt
             .assemble_turn_context(
