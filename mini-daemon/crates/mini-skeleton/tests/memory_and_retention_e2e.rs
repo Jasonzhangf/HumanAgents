@@ -384,3 +384,65 @@ fn cold_project_history_hydration_fills_projects_without_live_tasks() {
     assert!(live_projects.contains("proj-cold"));
     assert!(!live_projects.contains("proj-archived"));
 }
+
+#[tokio::test]
+async fn empty_task_id_fallback_board_post_list_and_completion_hygiene() {
+    let tmp = TempDir::new("swarm-hygiene");
+    let rt = boot_rt(tmp.0.clone(), None).await;
+    let parent = rt
+        .create_task("Root".into(), "coord".into(), Some("proj-h".into()), Some("proj-h:explicit".into()))
+        .expect("create parent");
+    let child = rt
+        .create_task("Slice".into(), "work".into(), Some("proj-h".into()), Some("proj-h:worker-ui".into()))
+        .expect("create child");
+    rt.store
+        .cas_update_task(&child.task_id, child.owner_epoch, |t| {
+            t.parent_task_id = Some(parent.task_id.clone());
+        })
+        .expect("attach parent");
+    let child = rt.store.snapshot().tasks[&child.task_id].clone();
+    let ctx = make_ctx(&rt, &parent.task_id, "proj-h");
+
+    // Empty taskId falls back to ctx.task_id for task.op and checkpoint.op.
+    let task_st = execute_tool_v2("task.op", &json!({ "op": "status", "taskId": "" }), &ctx).await;
+    assert!(task_st.ok, "task.op empty taskId should fallback: {:?}", task_st.output);
+    let cp_list = execute_tool_v2("checkpoint.op", &json!({ "op": "list", "taskId": "" }), &ctx).await;
+    assert!(cp_list.ok, "checkpoint.op empty taskId should fallback: {:?}", cp_list.output);
+
+    // ledger.op board.post rejects empty body, accepts description fallback, and auto-injects caller author.
+    let bad_post = execute_tool_v2("ledger.op", &json!({ "op": "board.post", "kind": "note" }), &ctx).await;
+    assert!(!bad_post.ok);
+    let desc_post = execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "board.post", "kind": "progress", "description": "@worker-ui checkpoint ready" }),
+        &ctx,
+    )
+    .await;
+    assert!(desc_post.ok, "board.post description fallback failed: {:?}", desc_post.output);
+
+    let listed = execute_tool_v2("ledger.op", &json!({ "op": "board.list" }), &ctx).await;
+    assert!(listed.ok);
+    let msgs = listed.output["messages"].as_array().expect("projected messages");
+    assert!(msgs.iter().any(|m| {
+        m["fromName"] == "@explicit"
+            && m["fromRole"] == "explicit"
+            && m["text"] == "@worker-ui checkpoint ready"
+            && m["ts"].is_string()
+    }));
+
+    // Completion route uses short @role mention, targets real parent owner, and skips top-level self-mention.
+    let child_done = route_swarm_completion(&rt, &child, false, None, None, true, "slice complete")
+        .expect("child completion");
+    assert_eq!(child_done.target_agent, "proj-h:explicit");
+    assert_eq!(child_done.board_entry.body, "@explicit slice complete");
+
+    let self_skip = route_swarm_completion(&rt, &parent, false, None, None, true, "root done")
+        .expect("root self-mention skip");
+    assert_eq!(self_skip.action, "SkipSelfMention");
+
+    let after_listed = execute_tool_v2("ledger.op", &json!({ "op": "board.list" }), &ctx).await;
+    let after_msgs = after_listed.output["messages"].as_array().expect("messages");
+    assert!(!after_msgs.iter().any(|m| m["text"] == "@explicit root done"));
+
+    rt.shutdown().await;
+}

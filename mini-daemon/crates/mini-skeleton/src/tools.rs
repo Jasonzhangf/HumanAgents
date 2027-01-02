@@ -255,14 +255,46 @@ pub async fn execute_tool_v2(
             }
         }
         "task.op" => {
-            let target = args.get("taskId").and_then(Value::as_str).unwrap_or(&ctx.task_id);
+            let target = args
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&ctx.task_id);
             let op = args.get("op").and_then(Value::as_str).unwrap_or("status");
             wrap_hook_res(ctx.hooks.task_op(target, op, args))
         }
         "checkpoint.op" => exec_checkpoint_op(args, ctx),
         "ledger.op" => {
             let op = args.get("op").and_then(Value::as_str).unwrap_or("bug.list");
-            wrap_hook_res(ctx.hooks.ledger_op(op, args))
+            let mut enriched = args.clone();
+            if let Some(obj) = enriched.as_object_mut() {
+                let is_blank = |m: &serde_json::Map<String, Value>, k: &str| {
+                    m.get(k)
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true)
+                };
+                let fill_author = is_blank(obj, "author") && !ctx.agent_key.trim().is_empty();
+                let fill_project = is_blank(obj, "projectId");
+                let fill_root = is_blank(obj, "rootTaskId") && !ctx.task_id.trim().is_empty();
+                let fill_from = is_blank(obj, "fromTaskId") && !ctx.task_id.trim().is_empty();
+                if fill_author {
+                    obj.insert("author".to_string(), json!(ctx.agent_key));
+                }
+                if fill_project {
+                    if let Some(pid) = ctx.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        obj.insert("projectId".to_string(), json!(pid));
+                    }
+                }
+                if fill_root {
+                    obj.insert("rootTaskId".to_string(), json!(ctx.task_id));
+                }
+                if fill_from {
+                    obj.insert("fromTaskId".to_string(), json!(ctx.task_id));
+                }
+            }
+            wrap_hook_res(ctx.hooks.ledger_op(op, &enriched))
         }
         "code.op" => exec_code_op(args, &ctx.workspace_root).await,
         other => ToolDispatchResult::err(json!({ "error": format!("unknown tool primitive `{other}`") })),
@@ -635,7 +667,12 @@ fn exec_user_output(args: &Value, ctx: &ToolExecContext, present: bool) -> ToolD
 
 fn exec_checkpoint_op(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {
     let op = args.get("op").and_then(Value::as_str).unwrap_or("list");
-    let target = args.get("taskId").and_then(Value::as_str).unwrap_or(&ctx.task_id);
+    let target = args
+        .get("taskId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&ctx.task_id);
     match op {
         "list" | "load" => ToolDispatchResult::ok(ctx.hooks.list_checkpoints(target)),
         "save" => {

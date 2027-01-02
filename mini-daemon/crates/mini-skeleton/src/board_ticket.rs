@@ -375,6 +375,11 @@ pub(crate) fn auto_post_board_event_best_effort(rt: &MiniRuntime, ev: BoardLifec
     .map(|r| r.kind)
     .unwrap_or("note");
     let target_tag = short_agent_role(ev.target_key);
+    let body = if ev.summary.trim_start().starts_with('@') {
+        ev.summary.to_string()
+    } else {
+        format!("@{target_tag} {}", ev.summary)
+    };
     let entry = BoardEntry {
         entry_id: format!("brd-auto-{}", uuid::Uuid::new_v4().simple()),
         root_task_id: ev.root_task_id.to_string(),
@@ -382,7 +387,7 @@ pub(crate) fn auto_post_board_event_best_effort(rt: &MiniRuntime, ev: BoardLifec
         author_agent_key: ev.author_key.to_string(),
         mentions: vec![ev.target_key.to_string()],
         kind: kind.to_string(),
-        body: format!("@{target_tag} {}", ev.summary),
+        body,
         created_at: now_rfc3339(),
         ..BoardEntry::default()
     };
@@ -771,7 +776,20 @@ pub fn route_swarm_completion(
         verdict_ok,
     )?;
     let project_id = task.project_id.as_deref().unwrap_or("global");
-    let lead = format!("{project_id}:explicit");
+    let lead = task
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|pid| !pid.is_empty())
+        .and_then(|pid| {
+            rt.store
+                .snapshot()
+                .tasks
+                .get(pid)
+                .map(|p| p.current_owner.trim().to_string())
+                .filter(|owner| !owner.is_empty())
+        })
+        .unwrap_or_else(|| format!("{project_id}:explicit"));
     let rule = appsdk_table_engine::find_rule(COMPLETION_ROUTE_BOARD_TABLE, |r| {
         r.action == action
     })?
@@ -780,6 +798,12 @@ pub fn route_swarm_completion(
         CompletionTargetSlot::Verifier => live_verifier.unwrap_or(&lead).to_string(),
         CompletionTargetSlot::Worker => worker_target.unwrap_or(&lead).to_string(),
         CompletionTargetSlot::Lead => lead.clone(),
+    };
+    let target_tag = short_agent_role(&target_agent);
+    let body = if summary.trim_start().starts_with('@') {
+        summary.to_string()
+    } else {
+        format!("@{target_tag} {summary}")
     };
     let kind = rule.kind;
     let entry = BoardEntry {
@@ -790,12 +814,26 @@ pub fn route_swarm_completion(
             .unwrap_or_else(|| task.task_id.clone()),
         from_task_id: Some(task.task_id.clone()),
         author_agent_key: task.current_owner.clone(),
+        mentions: vec![target_agent.clone()],
         kind: kind.to_string(),
-        body: format!("@{target_agent} {summary}"),
+        body,
         ticket_id: task.ticket_id.clone(),
         created_at: now_rfc3339(),
         ..BoardEntry::default()
     };
+    let has_parent = task
+        .parent_task_id
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty());
+    if !has_parent
+        && short_agent_role(&task.current_owner).eq_ignore_ascii_case(target_tag)
+    {
+        return Ok(CompletionRouteReceipt {
+            action: "SkipSelfMention".to_string(),
+            target_agent,
+            board_entry: entry,
+        });
+    }
     let (saved, _) = post_scoped_board_message(rt, "project", project_id, entry)?;
     Ok(CompletionRouteReceipt {
         action: format!("{action:?}"),
