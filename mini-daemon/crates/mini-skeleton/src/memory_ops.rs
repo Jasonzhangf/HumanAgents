@@ -214,7 +214,7 @@ fn handle_bug_update(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Resul
         .unwrap_or_else(|| crate::tools::build_bug_record(id.to_string(), args));
     if let Some(st) = opt_trimmed(args, "status") {
         if let Some(ev) = mini_operators::resolve_bug_event(st) {
-            mini_operators::apply_bug_event(&mut bug.status, ev);
+            mini_operators::try_apply_bug_event(&mut bug.status, ev)?;
             if ev == mini_config::BugEvent::Reopen {
                 bug.reopen_count = bug.reopen_count.saturating_add(1);
             }

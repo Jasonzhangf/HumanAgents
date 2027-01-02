@@ -61,7 +61,10 @@ pub enum DesignAction {
 // @table:transitions id=mini_operators.design_fsm initial=Ready terminal=Approved,Failed,Stopped
 pub const DESIGN_TRANSITIONS: &[TransitionRow<DesignSessionStatus, DesignEvent, DesignAction>] = &[
     TransitionRow { from: DesignSessionStatus::Ready, on: DesignEvent::Start, to: DesignSessionStatus::Running, action: DesignAction::PersistDesign },
+    TransitionRow { from: DesignSessionStatus::Ready, on: DesignEvent::Stop, to: DesignSessionStatus::Stopped, action: DesignAction::PersistDesign },
+    TransitionRow { from: DesignSessionStatus::Running, on: DesignEvent::Start, to: DesignSessionStatus::Running, action: DesignAction::PersistDesign },
     TransitionRow { from: DesignSessionStatus::Running, on: DesignEvent::PauseForHuman, to: DesignSessionStatus::PausedForHuman, action: DesignAction::EmitApprovalRequest },
+    TransitionRow { from: DesignSessionStatus::PausedForHuman, on: DesignEvent::Start, to: DesignSessionStatus::Running, action: DesignAction::PersistDesign },
     TransitionRow { from: DesignSessionStatus::PausedForHuman, on: DesignEvent::Resume, to: DesignSessionStatus::Running, action: DesignAction::PersistDesign },
     TransitionRow { from: DesignSessionStatus::Running, on: DesignEvent::Approve, to: DesignSessionStatus::Approved, action: DesignAction::FinalizeDesign },
     TransitionRow { from: DesignSessionStatus::PausedForHuman, on: DesignEvent::Approve, to: DesignSessionStatus::Approved, action: DesignAction::FinalizeDesign },
@@ -89,7 +92,10 @@ pub enum CordisFiberAction {
 // @table:transitions id=mini_operators.cordis_fiber_fsm initial=Pending terminal=Disposed,Failed
 pub const CORDIS_FIBER_TRANSITIONS: &[TransitionRow<CordisFiberStatus, CordisFiberEvent, CordisFiberAction>] = &[
     TransitionRow { from: CordisFiberStatus::Pending, on: CordisFiberEvent::Activate, to: CordisFiberStatus::Active, action: CordisFiberAction::MountScope },
+    TransitionRow { from: CordisFiberStatus::Pending, on: CordisFiberEvent::BeginDrain, to: CordisFiberStatus::Draining, action: CordisFiberAction::DrainChildren },
     TransitionRow { from: CordisFiberStatus::Active, on: CordisFiberEvent::BeginDrain, to: CordisFiberStatus::Draining, action: CordisFiberAction::DrainChildren },
+    TransitionRow { from: CordisFiberStatus::Draining, on: CordisFiberEvent::BeginDrain, to: CordisFiberStatus::Draining, action: CordisFiberAction::DrainChildren },
+    TransitionRow { from: CordisFiberStatus::Draining, on: CordisFiberEvent::Activate, to: CordisFiberStatus::Active, action: CordisFiberAction::MountScope },
     TransitionRow { from: CordisFiberStatus::Draining, on: CordisFiberEvent::Dispose, to: CordisFiberStatus::Disposed, action: CordisFiberAction::DisposeScope },
     TransitionRow { from: CordisFiberStatus::Active, on: CordisFiberEvent::Fail, to: CordisFiberStatus::Failed, action: CordisFiberAction::IsolateFailure },
     TransitionRow { from: CordisFiberStatus::Draining, on: CordisFiberEvent::Fail, to: CordisFiberStatus::Failed, action: CordisFiberAction::IsolateFailure },
@@ -112,8 +118,10 @@ pub enum MemoryAction {
 pub const MEMORY_TRANSITIONS: &[TransitionRow<MemoryEntryStatus, MemoryEvent, MemoryAction>] = &[
     TransitionRow { from: MemoryEntryStatus::Pending, on: MemoryEvent::Approve, to: MemoryEntryStatus::Approved, action: MemoryAction::PersistMemory },
     TransitionRow { from: MemoryEntryStatus::Pending, on: MemoryEvent::Reject, to: MemoryEntryStatus::Rejected, action: MemoryAction::PersistMemory },
+    TransitionRow { from: MemoryEntryStatus::Approved, on: MemoryEvent::Approve, to: MemoryEntryStatus::Approved, action: MemoryAction::PersistMemory },
     TransitionRow { from: MemoryEntryStatus::Approved, on: MemoryEvent::Archive, to: MemoryEntryStatus::Archived, action: MemoryAction::PersistMemory },
     TransitionRow { from: MemoryEntryStatus::Rejected, on: MemoryEvent::Approve, to: MemoryEntryStatus::Approved, action: MemoryAction::PersistMemory },
+    TransitionRow { from: MemoryEntryStatus::Rejected, on: MemoryEvent::Reject, to: MemoryEntryStatus::Rejected, action: MemoryAction::PersistMemory },
     TransitionRow { from: MemoryEntryStatus::Approved, on: MemoryEvent::Reject, to: MemoryEntryStatus::Rejected, action: MemoryAction::PersistMemory },
 ];
 
@@ -299,64 +307,95 @@ pub fn eval_memory_transition(
     eval_table_transition(MEMORY_TRANSITIONS, from, on)
 }
 
-/// Generic single-write FSM applicator backed by `transition_reduce` with idempotent/recovery fallback.
-pub fn apply_fsm_event<S: Copy + PartialEq, E: Copy + PartialEq, A: Copy>(
+/// Strict single-write FSM applicator backed by `transition_reduce`.
+/// Enforces `(from, on) -> to`; leaves `*status` unchanged and returns `Err` on illegal transitions.
+pub fn try_apply_fsm_event<S: Copy + PartialEq, E: Copy + PartialEq, A: Copy>(
     table: &[TransitionRow<S, E, A>],
     status: &mut S,
     event: E,
 ) -> Result<S, &'static str> {
-    let next = transition_reduce(table, *status, event)
-        .map(|out| out.to)
-        .or_else(|_| {
-            appsdk_table_engine::ordered(table, |row| eq(row.on, event))
-                .map(|row| row.to)
-                .ok_or("FSM_EVENT_UNKNOWN")
-        })?;
+    let next = transition_reduce(table, *status, event)?.to;
     *status = next;
     Ok(next)
 }
 
-/// Single-write Task status transition entrypoint backed by `TASK_TRANSITIONS`.
-pub fn apply_task_event(status: &mut TaskStatus, event: TaskEvent) -> TaskStatus {
-    apply_fsm_event(TASK_TRANSITIONS, status, event).unwrap_or(*status)
+/// WAL-replay-only unconditional fold helper strictly isolated to `projection.rs`.
+/// Online command and turn transitions must use `try_apply_task_event`.
+pub fn replay_fold_task_event(status: &mut TaskStatus, event: TaskEvent) -> TaskStatus {
+    let next = transition_reduce(TASK_TRANSITIONS, *status, event)
+        .map(|out| out.to)
+        .or_else(|_| {
+            appsdk_table_engine::ordered(TASK_TRANSITIONS, |row| eq(row.on, event))
+                .map(|row| row.to)
+                .ok_or("FSM_EVENT_UNKNOWN")
+        })
+        .unwrap_or(*status);
+    *status = next;
+    next
 }
 
-/// Single-write Bug status transition entrypoint backed by `BUG_TRANSITIONS`.
-pub fn apply_bug_event(status: &mut BugStatus, event: BugEvent) -> BugStatus {
-    apply_fsm_event(BUG_TRANSITIONS, status, event).unwrap_or(*status)
+/// Strict single-write Task status transition entrypoint backed by `TASK_TRANSITIONS`.
+pub fn try_apply_task_event(
+    status: &mut TaskStatus,
+    event: TaskEvent,
+) -> Result<TaskStatus, &'static str> {
+    try_apply_fsm_event(TASK_TRANSITIONS, status, event)
 }
 
-/// Single-write Ticket status transition entrypoint backed by `TICKET_TRANSITIONS`.
-pub fn apply_ticket_event(status: &mut TicketStatus, event: TicketEvent) -> TicketStatus {
-    apply_fsm_event(TICKET_TRANSITIONS, status, event).unwrap_or(*status)
+/// Strict single-write Bug status transition entrypoint backed by `BUG_TRANSITIONS`.
+pub fn try_apply_bug_event(
+    status: &mut BugStatus,
+    event: BugEvent,
+) -> Result<BugStatus, &'static str> {
+    try_apply_fsm_event(BUG_TRANSITIONS, status, event)
 }
 
-/// Single-write DesignSession status transition entrypoint backed by `DESIGN_TRANSITIONS`.
-pub fn apply_design_event(status: &mut DesignSessionStatus, event: DesignEvent) -> DesignSessionStatus {
-    apply_fsm_event(DESIGN_TRANSITIONS, status, event).unwrap_or(*status)
+/// Strict single-write Ticket status transition entrypoint backed by `TICKET_TRANSITIONS`.
+pub fn try_apply_ticket_event(
+    status: &mut TicketStatus,
+    event: TicketEvent,
+) -> Result<TicketStatus, &'static str> {
+    try_apply_fsm_event(TICKET_TRANSITIONS, status, event)
 }
 
-/// Single-write MemoryEntry status transition entrypoint backed by `MEMORY_TRANSITIONS`.
-pub fn apply_memory_event(status: &mut MemoryEntryStatus, event: MemoryEvent) -> MemoryEntryStatus {
-    apply_fsm_event(MEMORY_TRANSITIONS, status, event).unwrap_or(*status)
+/// Strict single-write DesignSession status transition entrypoint backed by `DESIGN_TRANSITIONS`.
+pub fn try_apply_design_event(
+    status: &mut DesignSessionStatus,
+    event: DesignEvent,
+) -> Result<DesignSessionStatus, &'static str> {
+    try_apply_fsm_event(DESIGN_TRANSITIONS, status, event)
 }
 
-/// Single-write PluginLifecycleStatus transition entrypoint backed by `PLUGIN_TRANSITIONS`.
-pub fn apply_plugin_event(status: &mut PluginLifecycleStatus, event: PluginEvent) -> PluginLifecycleStatus {
-    apply_fsm_event(PLUGIN_TRANSITIONS, status, event).unwrap_or(*status)
+/// Strict single-write MemoryEntry status transition entrypoint backed by `MEMORY_TRANSITIONS`.
+pub fn try_apply_memory_event(
+    status: &mut MemoryEntryStatus,
+    event: MemoryEvent,
+) -> Result<MemoryEntryStatus, &'static str> {
+    try_apply_fsm_event(MEMORY_TRANSITIONS, status, event)
 }
 
-/// Single-write UpgradeStatus transition entrypoint backed by `UPGRADE_TRANSITIONS`.
-pub fn apply_upgrade_event(status: &mut UpgradeStatus, event: UpgradeEvent) -> UpgradeStatus {
-    apply_fsm_event(UPGRADE_TRANSITIONS, status, event).unwrap_or(*status)
+/// Strict single-write PluginLifecycleStatus transition entrypoint backed by `PLUGIN_TRANSITIONS`.
+pub fn try_apply_plugin_event(
+    status: &mut PluginLifecycleStatus,
+    event: PluginEvent,
+) -> Result<PluginLifecycleStatus, &'static str> {
+    try_apply_fsm_event(PLUGIN_TRANSITIONS, status, event)
 }
 
-/// Single-write CordisFiberStatus transition entrypoint backed by `CORDIS_FIBER_TRANSITIONS`.
-pub fn apply_cordis_fiber_event(
+/// Strict single-write UpgradeStatus transition entrypoint backed by `UPGRADE_TRANSITIONS`.
+pub fn try_apply_upgrade_event(
+    status: &mut UpgradeStatus,
+    event: UpgradeEvent,
+) -> Result<UpgradeStatus, &'static str> {
+    try_apply_fsm_event(UPGRADE_TRANSITIONS, status, event)
+}
+
+/// Strict single-write CordisFiberStatus transition entrypoint backed by `CORDIS_FIBER_TRANSITIONS`.
+pub fn try_apply_cordis_fiber_event(
     status: &mut CordisFiberStatus,
     event: CordisFiberEvent,
-) -> CordisFiberStatus {
-    apply_fsm_event(CORDIS_FIBER_TRANSITIONS, status, event).unwrap_or(*status)
+) -> Result<CordisFiberStatus, &'static str> {
+    try_apply_fsm_event(CORDIS_FIBER_TRANSITIONS, status, event)
 }
 
 fn lookup_pair_value<K: PartialEq, V: Copy>(table: &[(K, V)], key: K) -> Option<V> {
@@ -671,44 +710,46 @@ mod tests {
     }
 
     #[test]
-    fn single_write_apply_entrypoints_and_lookup_tables_work() {
+    fn single_write_try_apply_entrypoints_and_lookup_tables_work() {
         let mut ts = TaskStatus::Created;
-        assert_eq!(apply_task_event(&mut ts, TaskEvent::Enqueue), TaskStatus::Queued);
-        assert_eq!(apply_task_event(&mut ts, TaskEvent::Enqueue), TaskStatus::Queued);
-        assert_eq!(apply_task_event(&mut ts, TaskEvent::Dispatch), TaskStatus::Running);
-        assert_eq!(apply_task_event(&mut ts, TaskEvent::Complete), TaskStatus::Succeeded);
+        assert_eq!(try_apply_task_event(&mut ts, TaskEvent::Enqueue), Ok(TaskStatus::Queued));
+        assert_eq!(try_apply_task_event(&mut ts, TaskEvent::Resume), Ok(TaskStatus::Queued));
+        assert_eq!(try_apply_task_event(&mut ts, TaskEvent::Dispatch), Ok(TaskStatus::Running));
+        assert_eq!(try_apply_task_event(&mut ts, TaskEvent::Complete), Ok(TaskStatus::Succeeded));
 
         let mut bs = BugStatus::Open;
-        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("in_progress").unwrap()), BugStatus::InProgress);
-        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("resolved").unwrap()), BugStatus::Resolved);
-        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("reopened").unwrap()), BugStatus::Reopened);
-        assert_eq!(apply_bug_event(&mut bs, resolve_bug_event("bug.close").unwrap()), BugStatus::Closed);
+        assert_eq!(try_apply_bug_event(&mut bs, resolve_bug_event("in_progress").unwrap()), Ok(BugStatus::InProgress));
+        assert_eq!(try_apply_bug_event(&mut bs, resolve_bug_event("resolved").unwrap()), Ok(BugStatus::Resolved));
+        assert_eq!(try_apply_bug_event(&mut bs, resolve_bug_event("reopened").unwrap()), Ok(BugStatus::Reopened));
+        assert_eq!(try_apply_bug_event(&mut bs, resolve_bug_event("bug.close").unwrap()), Ok(BugStatus::Closed));
 
         let mut tks = TicketStatus::Open;
-        assert_eq!(apply_ticket_event(&mut tks, TicketEvent::Start), TicketStatus::InProgress);
+        assert_eq!(try_apply_ticket_event(&mut tks, TicketEvent::Start), Ok(TicketStatus::InProgress));
 
         let mut ds = DesignSessionStatus::Ready;
-        assert_eq!(apply_design_event(&mut ds, resolve_design_event("design.continue").unwrap()), DesignSessionStatus::Running);
-        assert_eq!(apply_design_event(&mut ds, resolve_design_event("design.finalize").unwrap()), DesignSessionStatus::Approved);
-        assert_eq!(apply_design_event(&mut ds, resolve_design_event("design.stop").unwrap()), DesignSessionStatus::Stopped);
+        assert_eq!(try_apply_design_event(&mut ds, resolve_design_event("design.continue").unwrap()), Ok(DesignSessionStatus::Running));
+        assert_eq!(try_apply_design_event(&mut ds, resolve_design_event("design.finalize").unwrap()), Ok(DesignSessionStatus::Approved));
+        let mut ds2 = DesignSessionStatus::Ready;
+        assert_eq!(try_apply_design_event(&mut ds2, resolve_design_event("design.stop").unwrap()), Ok(DesignSessionStatus::Stopped));
 
         let mut ms = MemoryEntryStatus::Pending;
-        assert_eq!(apply_memory_event(&mut ms, resolve_memory_event("memory.approve").unwrap()), MemoryEntryStatus::Approved);
-        assert_eq!(apply_memory_event(&mut ms, resolve_memory_event("memory.remove").unwrap()), MemoryEntryStatus::Rejected);
-        assert_eq!(apply_memory_event(&mut ms, resolve_memory_event("memory_conflict.resolve").unwrap()), MemoryEntryStatus::Approved);
+        assert_eq!(try_apply_memory_event(&mut ms, resolve_memory_event("memory.approve").unwrap()), Ok(MemoryEntryStatus::Approved));
+        assert_eq!(try_apply_memory_event(&mut ms, resolve_memory_event("memory.remove").unwrap()), Ok(MemoryEntryStatus::Rejected));
+        assert_eq!(try_apply_memory_event(&mut ms, resolve_memory_event("memory_conflict.resolve").unwrap()), Ok(MemoryEntryStatus::Approved));
 
         let mut ps = PluginLifecycleStatus::Lkg;
-        assert_eq!(apply_plugin_event(&mut ps, PluginEvent::Stage), PluginLifecycleStatus::Staged);
-        assert_eq!(apply_plugin_event(&mut ps, PluginEvent::SwapToObserving), PluginLifecycleStatus::Observing);
-        assert_eq!(apply_plugin_event(&mut ps, PluginEvent::Rollback), PluginLifecycleStatus::RolledBack);
+        assert_eq!(try_apply_plugin_event(&mut ps, PluginEvent::Stage), Ok(PluginLifecycleStatus::Staged));
+        assert_eq!(try_apply_plugin_event(&mut ps, PluginEvent::SwapToObserving), Ok(PluginLifecycleStatus::Observing));
+        assert_eq!(try_apply_plugin_event(&mut ps, PluginEvent::Rollback), Ok(PluginLifecycleStatus::RolledBack));
 
         let mut us = UpgradeStatus::PendingApproval;
-        assert_eq!(apply_upgrade_event(&mut us, UpgradeEvent::Approve), UpgradeStatus::Approved);
-        assert_eq!(apply_upgrade_event(&mut us, UpgradeEvent::Reject), UpgradeStatus::Rejected);
+        assert_eq!(try_apply_upgrade_event(&mut us, UpgradeEvent::Approve), Ok(UpgradeStatus::Approved));
+        let mut us2 = UpgradeStatus::PendingApproval;
+        assert_eq!(try_apply_upgrade_event(&mut us2, UpgradeEvent::Reject), Ok(UpgradeStatus::Rejected));
 
         let mut fs = CordisFiberStatus::Active;
-        assert_eq!(apply_cordis_fiber_event(&mut fs, CordisFiberEvent::BeginDrain), CordisFiberStatus::Draining);
-        assert_eq!(apply_cordis_fiber_event(&mut fs, CordisFiberEvent::Dispose), CordisFiberStatus::Disposed);
+        assert_eq!(try_apply_cordis_fiber_event(&mut fs, CordisFiberEvent::BeginDrain), Ok(CordisFiberStatus::Draining));
+        assert_eq!(try_apply_cordis_fiber_event(&mut fs, CordisFiberEvent::Dispose), Ok(CordisFiberStatus::Disposed));
 
         let mut js = String::new();
         apply_exec_job_status(&mut js, ExecJobOutcome::Failed);
@@ -717,5 +758,53 @@ mod tests {
         assert_eq!(js, "completed");
         apply_exec_job_status(&mut js, ExecJobOutcome::TimedOut);
         assert_eq!(js, "timed_out");
+    }
+
+    #[test]
+    fn illegal_fsm_transitions_are_rejected_without_mutating_state() {
+        // Task invariants
+        let mut t = TaskStatus::Succeeded;
+        assert!(try_apply_task_event(&mut t, TaskEvent::Dispatch).is_err());
+        assert_eq!(t, TaskStatus::Succeeded);
+        let mut t = TaskStatus::Created;
+        assert!(try_apply_task_event(&mut t, TaskEvent::Dispatch).is_err());
+        assert_eq!(t, TaskStatus::Created);
+        let mut t = TaskStatus::Stopped;
+        assert!(try_apply_task_event(&mut t, TaskEvent::Complete).is_err());
+        assert_eq!(t, TaskStatus::Stopped);
+
+        // Bug invariants
+        let mut b = BugStatus::Closed;
+        assert!(try_apply_bug_event(&mut b, BugEvent::StartFix).is_err());
+        assert_eq!(b, BugStatus::Closed);
+        assert!(try_apply_bug_event(&mut b, BugEvent::Resolve).is_err());
+        assert_eq!(b, BugStatus::Closed);
+
+        // Plugin invariants
+        let mut p = PluginLifecycleStatus::Quarantined;
+        assert!(try_apply_plugin_event(&mut p, PluginEvent::SwapToObserving).is_err());
+        assert_eq!(p, PluginLifecycleStatus::Quarantined);
+        assert!(try_apply_plugin_event(&mut p, PluginEvent::MarkLkg).is_err());
+        assert_eq!(p, PluginLifecycleStatus::Quarantined);
+
+        // Upgrade invariants
+        let mut u = UpgradeStatus::Completed;
+        assert!(try_apply_upgrade_event(&mut u, UpgradeEvent::Approve).is_err());
+        assert_eq!(u, UpgradeStatus::Completed);
+        assert!(try_apply_upgrade_event(&mut u, UpgradeEvent::Reject).is_err());
+        assert_eq!(u, UpgradeStatus::Completed);
+
+        // Design, Memory, and Cordis invariants
+        let mut d = DesignSessionStatus::Approved;
+        assert!(try_apply_design_event(&mut d, DesignEvent::Stop).is_err());
+        assert_eq!(d, DesignSessionStatus::Approved);
+        let mut m = MemoryEntryStatus::Archived;
+        assert!(try_apply_memory_event(&mut m, MemoryEvent::Approve).is_err());
+        assert_eq!(m, MemoryEntryStatus::Archived);
+        let mut f = CordisFiberStatus::Disposed;
+        assert!(try_apply_cordis_fiber_event(&mut f, CordisFiberEvent::Activate).is_err());
+        assert_eq!(f, CordisFiberStatus::Disposed);
+        assert!(try_apply_cordis_fiber_event(&mut f, CordisFiberEvent::BeginDrain).is_err());
+        assert_eq!(f, CordisFiberStatus::Disposed);
     }
 }

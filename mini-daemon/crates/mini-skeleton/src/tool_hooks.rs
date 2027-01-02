@@ -210,7 +210,9 @@ impl ToolRuntimeHooks for MiniRuntime {
             .ensure_task_loaded(target_task_id)?
             .ok_or_else(|| format!("task not found: {target_task_id}"))?;
         let updated = self.cas_update_task_with_retry(target_task_id, existing.owner_epoch, |t| {
-            mini_operators::apply_task_event(&mut t.status, TaskEvent::Stop);
+            if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Stop) {
+                crate::util::log_warn("fsm task transition rejected", err);
+            }
             t.stage = TaskStage::Closed;
         })?;
         if let Err(err) = self.store.append_journal_entry(
@@ -251,7 +253,11 @@ impl ToolRuntimeHooks for MiniRuntime {
         let existing = self.ensure_task_loaded(task_id)?;
         if let Some(t) = existing {
             let updated = self.cas_update_task_with_retry(task_id, t.owner_epoch, |task| {
-                mini_operators::apply_task_event(&mut task.status, TaskEvent::YieldWait);
+                if let Err(err) =
+                    mini_operators::try_apply_task_event(&mut task.status, TaskEvent::YieldWait)
+                {
+                    crate::util::log_warn("fsm task transition rejected", err);
+                }
                 task.stage = TaskStage::WaitingUser;
                 task.pending_ask = Some(ask.clone());
             })?;

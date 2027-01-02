@@ -648,7 +648,12 @@ pub(crate) fn handle_design_op(
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         }
         if let Some(mut d) = rt.store.snapshot().designs.get(id).cloned() {
-            mini_operators::apply_design_event(&mut d.status, mini_operators::DesignEvent::Stop);
+            if let Err(err) = mini_operators::try_apply_design_event(
+                &mut d.status,
+                mini_operators::DesignEvent::Stop,
+            ) {
+                crate::util::log_warn("design.delete fsm transition rejected", err);
+            }
             d.extra.insert("deleted".to_string(), json!(true));
             d.updated_at = ts.to_string();
             rt.store
@@ -680,7 +685,8 @@ pub(crate) fn handle_design_op(
     match op_key {
         "design.stop" | "design.finalize" | "design.continue" => {
             if let Some(ev) = mini_operators::resolve_design_event(op_key) {
-                mini_operators::apply_design_event(&mut design.status, ev);
+                mini_operators::try_apply_design_event(&mut design.status, ev)
+                    .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
             }
         }
         "design.interject" => {
@@ -765,10 +771,11 @@ pub(crate) fn handle_misc_kernel_op(
                 mem.title = t.to_string();
             }
             if op_key == "memory_conflict.resolve" {
-                mini_operators::apply_memory_event(
+                mini_operators::try_apply_memory_event(
                     &mut mem.status,
                     mini_operators::MemoryEvent::Approve,
-                );
+                )
+                .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
                 if let Some(res) = body.get("resolution") {
                     mem.extra.insert("conflictResolution".to_string(), res.clone());
                 }

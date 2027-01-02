@@ -126,10 +126,18 @@ impl MiniRuntime {
                     t.extra.insert("lastHumanNote".to_string(), json!(n));
                 }
                 if is_hard_reject {
-                    mini_operators::apply_task_event(&mut t.status, TaskEvent::Stop);
+                    if let Err(err) =
+                        mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Stop)
+                    {
+                        crate::util::log_warn("fsm task transition rejected", err);
+                    }
                     t.stage = TaskStage::Closed;
                 } else {
-                    mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
+                    if let Err(err) =
+                        mini_operators::try_apply_task_event(&mut t.status, TaskEvent::Resume)
+                    {
+                        crate::util::log_warn("fsm task transition rejected", err);
+                    }
                     t.stage = TaskStage::Dispatching;
                 }
                 t.updated_at = stamp.clone();
@@ -386,7 +394,17 @@ impl MiniRuntime {
                 target_task_id,
                 existing.owner_epoch,
                 |t| {
-                    mini_operators::apply_task_event(&mut t.status, TaskEvent::Resume);
+                    let ev = if matches!(
+                        t.status,
+                        TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                    ) {
+                        TaskEvent::Reopen
+                    } else {
+                        TaskEvent::Resume
+                    };
+                    if let Err(err) = mini_operators::try_apply_task_event(&mut t.status, ev) {
+                        crate::util::log_warn("fsm task transition rejected", err);
+                    }
                     t.stage = TaskStage::Dispatching;
                     t.last_error = None;
                     if t.directive.trim().is_empty() && !msg_owned.trim().is_empty() {

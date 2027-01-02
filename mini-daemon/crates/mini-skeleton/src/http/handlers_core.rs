@@ -285,7 +285,11 @@ pub async fn task_steer(
         Ok(entry) => {
             if action == "stop" {
                 if let Some(mut task) = rt.store.snapshot().tasks.get(&id).cloned() {
-                    mini_operators::apply_task_event(&mut task.status, TaskEvent::Stop);
+                    if let Err(err) =
+                        mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Stop)
+                    {
+                        crate::util::log_warn("fsm task transition rejected", err);
+                    }
                     task.owner_epoch = task.owner_epoch.saturating_add(1);
                     task.updated_at = now_rfc3339();
                     if let Err(err) = rt.upsert_task(task) {

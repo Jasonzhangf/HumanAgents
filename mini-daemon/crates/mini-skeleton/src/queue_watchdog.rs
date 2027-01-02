@@ -238,7 +238,11 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
                 BTreeMap::from([("message".to_string(), json!(note))]),
             );
         }
-        mini_operators::apply_task_event(&mut task.status, TaskEvent::Enqueue);
+        if let Err(err) =
+            mini_operators::try_apply_task_event(&mut task.status, TaskEvent::Resume)
+        {
+            crate::util::log_warn("fsm task transition rejected", err);
+        }
         task.stage = TaskStage::Dispatching;
         task.updated_at = stamp.clone();
         rt.store.update_task_in_memory(task.clone());
