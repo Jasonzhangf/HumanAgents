@@ -941,6 +941,7 @@ dependencies = [
 name = "plugin-qqbot"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "base64 0.22.1",
  "chrono",
  "futures-util",

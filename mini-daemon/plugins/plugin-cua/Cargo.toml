@@ -16,3 +16,6 @@ libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys.workspace = true
+
+[build-dependencies]
+mini-config = { path = "../../crates/mini-config", features = ["build-gate"] }

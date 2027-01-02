@@ -134,11 +134,14 @@ impl DeclarativeBundle {
 /// Returns the default embedded declarative bundle used before any disk overlay is applied.
 /// Populates all 9 canonical roles from `MINI_PROMPT_ROLE_COMPOSITION_TABLE`.
 pub fn default_embedded_bundle() -> DeclarativeBundle {
-    let mut role_prompts = BTreeMap::new();
-    for row in crate::prompt_table::MINI_PROMPT_ROLE_COMPOSITION_TABLE {
+    let role_prompts: BTreeMap<String, RolePromptSpec> = appsdk_table_engine::matching(
+        crate::prompt_table::MINI_PROMPT_ROLE_COMPOSITION_TABLE,
+        |_| true,
+    )
+    .map(|row| {
         let system_prefix = crate::prompt_table::compile_role_prompt(row.role_id)
             .unwrap_or_else(|| row.title.to_string());
-        role_prompts.insert(
+        (
             row.role_id.to_string(),
             RolePromptSpec {
                 role: row.role_id.to_string(),
@@ -147,8 +150,9 @@ pub fn default_embedded_bundle() -> DeclarativeBundle {
                 read_only: row.read_only,
                 extra: BTreeMap::new(),
             },
-        );
-    }
+        )
+    })
+    .collect();
 
     DeclarativeBundle {
         bundle_id: "mini-daemon-embedded-v1-full-prompts".to_string(),

@@ -11,3 +11,6 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[build-dependencies]
+mini-config = { path = "../../crates/mini-config", features = ["build-gate"] }

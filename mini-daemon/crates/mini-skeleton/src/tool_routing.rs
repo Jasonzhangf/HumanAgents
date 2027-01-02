@@ -3,6 +3,7 @@
 
 use crate::plugin_host::PluginHost;
 use crate::tools::{ToolDispatchResult, ToolExecContext};
+use mini_config::{NnCodeOpSpec, NN_CODE_OP_TABLE};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::time::Duration;
@@ -148,33 +149,8 @@ pub(crate) async fn exec_managed_or_zterm_op(
 
 // ---------------------------------------------------------------------------
 // Table-driven `code.op` routing to real `nn-code` CLI (11 subcommands)
+// (`NnCodeOpSpec` and `NN_CODE_OP_TABLE` live in `mini_config::tables_dispatch`)
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NnCodeOpSpec {
-    pub op: &'static str,
-    pub subcmd: &'static str,
-    pub required_flag: Option<&'static str>,
-    pub allow_fallback_scan: bool,
-}
-
-// @table:protocols object=NnCodeOpSpec module=tool_routing
-pub(crate) const NN_CODE_OP_TABLE: &[NnCodeOpSpec] = &[
-    NnCodeOpSpec { op: "search", subcmd: "search", required_flag: Some("--pattern"), allow_fallback_scan: true },
-    NnCodeOpSpec { op: "symbols", subcmd: "symbols", required_flag: None, allow_fallback_scan: false },
-    NnCodeOpSpec { op: "discover-verify", subcmd: "discover-verify", required_flag: Some("--symbol"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "discover_verify", subcmd: "discover-verify", required_flag: Some("--symbol"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "calls", subcmd: "calls", required_flag: Some("--symbol"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "value-flow", subcmd: "value-flow", required_flag: Some("--symbol"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "value_flow", subcmd: "value-flow", required_flag: Some("--symbol"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "unused", subcmd: "unused", required_flag: Some("--symbol"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "ast", subcmd: "ast", required_flag: Some("--pattern"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "check", subcmd: "check", required_flag: None, allow_fallback_scan: false },
-    NnCodeOpSpec { op: "files", subcmd: "files", required_flag: None, allow_fallback_scan: false },
-    NnCodeOpSpec { op: "slice", subcmd: "slice", required_flag: Some("--range"), allow_fallback_scan: false },
-    NnCodeOpSpec { op: "diff-impact", subcmd: "diff-impact", required_flag: None, allow_fallback_scan: false },
-    NnCodeOpSpec { op: "diff_impact", subcmd: "diff-impact", required_flag: None, allow_fallback_scan: false },
-];
 
 fn push_opt_str(cli: &mut Vec<String>, args: &Value, keys: &[&str], flag: &str) {
     if let Some(v) = crate::tools::first_non_empty_str(args, keys) {

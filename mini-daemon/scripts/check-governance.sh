@@ -132,14 +132,13 @@ for g in "${graphs[@]}"; do
 done
 echo "[OK] ${#graphs[@]} DAGPipe graphs validated"
 
-# 4. Table Standard v1 & strict extraction
+# 4. Table Standard v1, strict extraction & live ontology audit
 echo "[governance] running table_tool.py (${TABLE_TOOL_MODE})..."
 if [[ "${TABLE_TOOL_MODE}" == "skill" ]]; then
   python3 "${TABLE_TOOL}" check-standard --root "${ROOT}" --strict
-else
-  python3 "${TABLE_TOOL}" audit --root "${ROOT}" --strict
 fi
 python3 "${TABLE_TOOL}" extract --root "${ROOT}" --strict
+python3 "${TABLE_TOOL}" audit --root "${ROOT}" --live --check-code --strict
 echo "[OK] table_tool.py passed"
 
 # 5. Chip netlist strict verification

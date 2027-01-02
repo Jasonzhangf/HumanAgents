@@ -145,7 +145,7 @@ pub fn build_project_live_state_message(
     current_task_id: &str,
     max_chars: usize,
 ) -> Option<String> {
-    let is_ceo = role.eq_ignore_ascii_case("ceo");
+    let (viewer_policy, _) = crate::board_visibility::resolve_viewer_policy(Some(role));
     let target_proj = project_id.map(str::trim).filter(|s| !s.is_empty());
     let snap = rt.store.snapshot();
     let mut active_tasks: Vec<&TaskSnapshot> = Vec::new();
@@ -155,7 +155,7 @@ pub fn build_project_live_state_message(
         if t.task_id == current_task_id || crate::projection::is_task_archived(t) {
             continue;
         }
-        if !is_ceo {
+        if !viewer_policy.top_layer_only {
             let matches_proj = match target_proj {
                 Some(pid) => t.project_id.as_deref() == Some(pid),
                 None => t.project_id.is_none() || t.project_id.as_deref() == Some("global"),
@@ -185,7 +185,7 @@ pub fn build_project_live_state_message(
         sections.push(format!("### Recently Completed Tasks\n{}", lines.join("\n")));
     }
 
-    let scope_key = if is_ceo {
+    let scope_key = if viewer_policy.top_layer_only {
         "global"
     } else {
         target_proj.unwrap_or("global")
@@ -193,7 +193,10 @@ pub fn build_project_live_state_message(
     if let Ok(entries) = rt.store.read_scoped_board(scope_key) {
         let visible: Vec<_> = entries
             .iter()
-            .filter(|b| !is_ceo || crate::board_visibility::is_top_manager_speaker(&b.author_agent_key))
+            .filter(|b| {
+                !viewer_policy.manager_speakers_only
+                    || crate::board_visibility::is_top_manager_speaker(&b.author_agent_key)
+            })
             .collect();
         if !visible.is_empty() {
             let start = visible.len().saturating_sub(6);

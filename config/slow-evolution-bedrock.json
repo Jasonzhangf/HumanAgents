@@ -55,7 +55,14 @@
     "crates/ha-runtime/src/plugin_host/cordis.rs",
     "crates/ha-operators/src/context_op/mod.rs",
     "crates/ha-operators/src/context_op_workspace_instruction_policy.rs",
-    "crates/ha-operators/src/context_op_workspace_instructions.rs"
+    "crates/ha-operators/src/context_op_workspace_instructions.rs",
+    "mini-daemon/crates/mini-store/src/ledger.rs",
+    "mini-daemon/crates/mini-store/src/wal_tail.rs",
+    "mini-daemon/crates/mini-operators/src/lib.rs",
+    "mini-daemon/crates/mini-skeleton/src/turn_loop.rs",
+    "mini-daemon/crates/mini-skeleton/src/boot_recovery.rs",
+    "mini-daemon/crates/mini-skeleton/src/pause_control.rs",
+    "mini-daemon/crates/mini-skeleton/src/turn_settlement.rs"
   ],
   "globs": [
     "crates/ha-runtime/src/turn_loop/**/*.rs"

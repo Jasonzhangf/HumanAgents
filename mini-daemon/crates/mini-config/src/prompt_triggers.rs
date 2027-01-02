@@ -175,11 +175,18 @@ pub fn skill_trigger_hint(skill_name: &str) -> Option<&'static str> {
 
 /// Render the concise `## Action Selection (Ontology Triggers)` block for `role_id`.
 pub fn render_ontology_triggers_for_role(role_id: &str) -> String {
-    let lines: Vec<String> = MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE
-        .iter()
-        .filter(|row| row.applies_to_roles.is_empty() || row.applies_to_roles.contains(&role_id))
-        .map(|row| format!("- [{}] {} -> {}", row.ontology_object, row.when, row.action))
-        .collect();
+    let lines: Vec<String> = appsdk_table_engine::decide(
+        MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE,
+        appsdk_table_engine::Mode::All,
+        |row| row.applies_to_roles.is_empty() || row.applies_to_roles.contains(&role_id),
+        |row| {
+            Ok(format!(
+                "- [{}] {} -> {}",
+                row.ontology_object, row.when, row.action
+            ))
+        },
+    )
+    .unwrap_or_default();
     if lines.is_empty() {
         String::new()
     } else {

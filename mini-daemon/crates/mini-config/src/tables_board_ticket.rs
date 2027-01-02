@@ -174,7 +174,7 @@ pub const SWARM_COMPLETION_AUTO_MENTION_TABLE: &[FlagRow<SwarmCompletionRouteAct
     FlagRow { when: [IS, ANY, NOT, NOT], out: SwarmCompletionRouteAction::NotifyLeadDirect },
 ];
 
-// @table:decisions id=mini_config.swarm_model_switch hit=unique object=Task
+// @table:decisions id=mini_config.swarm_model_switch hit=unique object=SwarmModelSwitch
 pub const SWARM_MODEL_SWITCH_TABLE: &[SwarmModelSwitchRule] = &[
     SwarmModelSwitchRule {
         status: None,
@@ -256,7 +256,7 @@ pub const STATUS_GROUP_MATCH_TABLE: &[StatusGroupMatchRow] = &[
 ];
 
 /// Non-blocking automated Ticket Binding Policy matching `origin/main` (16 exhaustive rows).
-// @table:decisions id=mini_config.ticket_binding_policy hit=unique object=Ticket
+// @table:decisions id=mini_config.ticket_binding_policy hit=unique object=TicketBinding
 pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow { engineering_task: true, source: TicketBindingSource::ExplicitEngineering, action: TicketBindingAction::BindExisting },
     TicketBindingDecisionRow { engineering_task: true, source: TicketBindingSource::ExplicitLightweight, action: TicketBindingAction::BindExisting },

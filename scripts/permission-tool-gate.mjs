@@ -23,6 +23,21 @@ const REQUIRED_COMPILE_GATE_FILES = [
   'crates/ha-plugins/build.rs',
   'crates/ha-server/build.rs',
   'crates/ha-operators/build.rs',
+  'mini-daemon/crates/mini-config/src/gate_scanner.rs',
+  'mini-daemon/crates/mini-config/build.rs',
+  'mini-daemon/crates/mini-operators/build.rs',
+  'mini-daemon/crates/mini-store/build.rs',
+  'mini-daemon/crates/mini-rollback/build.rs',
+  'mini-daemon/crates/mini-skeleton/build.rs',
+  'mini-daemon/plugins/common/build.rs',
+  'mini-daemon/plugins/plugin-agy/build.rs',
+  'mini-daemon/plugins/plugin-browser/build.rs',
+  'mini-daemon/plugins/plugin-cua/build.rs',
+  'mini-daemon/plugins/plugin-http-llm/build.rs',
+  'mini-daemon/plugins/plugin-mcp/build.rs',
+  'mini-daemon/plugins/plugin-patrol/build.rs',
+  'mini-daemon/plugins/plugin-qqbot/build.rs',
+  'mini-daemon/plugins/plugin-zterm/build.rs',
 ];
 
 const SCAN_ROOTS = [
@@ -30,6 +45,12 @@ const SCAN_ROOTS = [
   'crates/ha-plugins/src',
   'crates/ha-server/src',
   'crates/ha-operators/src',
+  'mini-daemon/crates/mini-config/src',
+  'mini-daemon/crates/mini-operators/src',
+  'mini-daemon/crates/mini-store/src',
+  'mini-daemon/crates/mini-rollback/src',
+  'mini-daemon/crates/mini-skeleton/src',
+  'mini-daemon/plugins',
 ];
 
 export function normalizeRel(rel) {
@@ -197,6 +218,14 @@ export function verifyCompileGateIntegrity(root = SCRIPT_REPO_ROOT) {
           failures.push(`[G11-INTEGRITY] ${rel}: missing scanner function \`${fnName}\``);
         }
       }
+    } else if (rel === 'mini-daemon/crates/mini-config/src/gate_scanner.rs') {
+      if (!text.includes('fn contains_manual_table_scan')) {
+        failures.push(`[G11-INTEGRITY] ${rel}: missing scanner function \`contains_manual_table_scan\``);
+      }
+    } else if (rel.startsWith('mini-daemon/') && rel.endsWith('/build.rs')) {
+      if (!text.includes('enforce_crate_gate')) {
+        failures.push(`[G11-INTEGRITY] ${rel}: missing \`enforce_crate_gate\` enforcement`);
+      }
     } else if (!text.includes('COMPILE_GATE_VIOLATION [G11]')) {
       failures.push(`[G11-INTEGRITY] ${rel}: missing \`COMPILE_GATE_VIOLATION [G11]\` enforcement`);
     }
@@ -206,7 +235,14 @@ export function verifyCompileGateIntegrity(root = SCRIPT_REPO_ROOT) {
 
 export function scanRustFile(relPath, content) {
   const rel = normalizeRel(relPath);
-  if (!rel.endsWith('.rs') || rel.includes('/tests/') || rel.endsWith('/tests.rs')) {
+  if (
+    !rel.endsWith('.rs') ||
+    rel.includes('/tests/') ||
+    rel.endsWith('/tests.rs') ||
+    rel.endsWith('_tests.rs') ||
+    rel.endsWith('/build.rs') ||
+    rel.endsWith('/gate_scanner.rs')
+  ) {
     return [];
   }
   const inRuntime = rel.startsWith('crates/ha-runtime/src/');
@@ -215,7 +251,12 @@ export function scanRustFile(relPath, content) {
   const inServer = rel.startsWith('crates/ha-server/src/');
   const inOps = rel.startsWith('crates/ha-operators/src/');
   const inOpsToolOps = rel.startsWith('crates/ha-operators/src/tool_ops/');
-  if (!inRuntime && !inPlugins && !inServer && !inOps) {
+  const inMiniAll =
+    rel.startsWith('mini-daemon/crates/') || rel.startsWith('mini-daemon/plugins/');
+  const inMiniSkeletonOrPlugins =
+    rel.startsWith('mini-daemon/crates/mini-skeleton/src/') ||
+    rel.startsWith('mini-daemon/plugins/');
+  if (!inRuntime && !inPlugins && !inServer && !inOps && !inMiniAll) {
     return [];
   }
 
@@ -227,8 +268,40 @@ export function scanRustFile(relPath, content) {
     const line = lines[idx];
     const lineNo = idx + 1;
 
-    // G1: forbid manual table scans in any scanned crate
-    if (line.includes('_TABLE')) {
+    // G1: forbid manual table scans in any scanned crate.
+    // Legacy crates/ha-* retain the original `_TABLE` + find/find_map/any contract so
+    // frozen legacy chips are not retroactively broken; mini-daemon enforces the expanded rule set.
+    if (inMiniAll) {
+      if (
+        line.includes('_TABLE') ||
+        line.includes('_RULES') ||
+        line.includes('_PERMISSIONS') ||
+        line.includes('_TRANSITIONS')
+      ) {
+        const compactWin = compactWs(collectStatementWindow(lines, idx, 4));
+        let hasManualScan = false;
+        for (const suffix of ['_TABLE', '_RULES', '_PERMISSIONS', '_TRANSITIONS']) {
+          for (const meth of [
+            '.iter().find(',
+            '.iter().find_map(',
+            '.iter().any(',
+            '.iter().position(',
+            '.iter().filter(',
+          ]) {
+            if (compactWin.includes(`${suffix}${meth}`)) {
+              hasManualScan = true;
+              break;
+            }
+          }
+          if (hasManualScan) break;
+        }
+        if (hasManualScan) {
+          violations.push(
+            `[G1] ${rel}:${lineNo}: manual table scan is forbidden; use appsdk_table_engine::find_rule.`,
+          );
+        }
+      }
+    } else if (line.includes('_TABLE')) {
       const compactWin = compactWs(collectStatementWindow(lines, idx, 4));
       if (
         compactWin.includes('_TABLE.iter().find(') ||
@@ -241,8 +314,8 @@ export function scanRustFile(relPath, content) {
       }
     }
 
-    // G11a: runtime, plugins, server, and operators/tool_ops
-    if (inRuntime || inPlugins || inServer || inOpsToolOps) {
+    // G11a: runtime, plugins, server, operators/tool_ops, mini-skeleton, and mini-daemon plugins
+    if (inRuntime || inPlugins || inServer || inOpsToolOps || inMiniSkeletonOrPlugins) {
       const win = collectStatementWindow(lines, idx, 3);
       const compactWin = compactWs(win);
       for (const [pat, label] of G11A_PATTERNS) {
@@ -255,8 +328,9 @@ export function scanRustFile(relPath, content) {
       }
     }
 
-    // G11b: runtime, plugins, server
-    if (inRuntime || inPlugins || inServer) {
+    // G11b: runtime, plugins, server, mini-skeleton, and mini-daemon plugins
+    // (excludes mini-operators which owns the canonical sensitive-path permission gate operator)
+    if (inRuntime || inPlugins || inServer || inMiniSkeletonOrPlugins) {
       for (const [pat, label] of G11B_PATTERNS) {
         if (line.includes(pat)) {
           violations.push(
@@ -267,8 +341,8 @@ export function scanRustFile(relPath, content) {
       }
     }
 
-    // G11c: runtime/dispatch, plugins, server
-    if (inRuntimeDispatch || inPlugins || inServer) {
+    // G11c: runtime/dispatch, plugins, server, mini-skeleton, and mini-daemon plugins
+    if (inRuntimeDispatch || inPlugins || inServer || inMiniSkeletonOrPlugins) {
       const compactLine = compactWs(line);
       let hit = '';
       for (const [pat, label] of G11C_LINE_PATTERNS) {

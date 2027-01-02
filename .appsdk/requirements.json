@@ -1430,9 +1430,36 @@
         "version": 1
       },
       "version": 53
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "堵住假绿与漏装门禁，清零 plugin-qqbot 手动扫表及 127 个 table_tool audit --live --check-code --strict 错误",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-gov-mini-daemon-step1-20270102",
+        "requirement_id": "humanagent-gov-mini-daemon-step1",
+        "text": "Close mini-daemon governance false-green gates, install build.rs across all 14 mini-daemon crates, replace manual table scans in plugin-qqbot/src/routing.rs and mini-config with appsdk_table_engine, clear all 127 table_tool audit --live --check-code --strict errors, and align root quality/permission/bedrock gates.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-mini-daemon-step1\",\"files\":[\"mini-daemon/plugins/plugin-qqbot/src/routing.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p plugin-qqbot --quiet && node scripts/permission-tool-gate.mjs --all\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "堵住假绿与漏装门禁，清零 plugin-qqbot 手动扫表及 127 个 table_tool audit --live --check-code --strict 错误",
+          "role": "user",
+          "source": "当前会话用户明确指令（2027-01-02）"
+        },
+        "requirement_id": "humanagent-gov-mini-daemon-step1",
+        "status": "active",
+        "text": "Close mini-daemon governance false-green gates, install build.rs across all 14 mini-daemon crates, replace manual table scans in plugin-qqbot/src/routing.rs and mini-config with appsdk_table_engine, clear all 127 table_tool audit --live --check-code --strict errors, and align root quality/permission/bedrock gates.\nappsdk-feature: {\"feature_id\":\"FEAT-gov-mini-daemon-step1\",\"files\":[\"mini-daemon/plugins/plugin-qqbot/src/routing.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p plugin-qqbot --quiet && node scripts/permission-tool-gate.mjs --all\"}",
+        "version": 1
+      },
+      "version": 54
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 53
+  "version": 54
 }

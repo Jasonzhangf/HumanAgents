@@ -262,12 +262,32 @@ fn contains_let_discard(line: &str) -> bool {
     false
 }
 
+fn has_table_suffix(token: &str) -> bool {
+    token.ends_with("_TABLE")
+        || token.ends_with("_RULES")
+        || token.ends_with("_PERMISSIONS")
+        || token.ends_with("_TRANSITIONS")
+}
+
 fn contains_manual_table_scan(lines: &[&str], idx: usize) -> bool {
     let Some(cur) = lines.get(idx) else {
         return false;
     };
-    if !cur.contains("_TABLE") {
+    let has_table_ident = cur
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(has_table_suffix);
+    if !has_table_ident {
         return false;
+    }
+    let trimmed = cur.trim();
+    if trimmed.starts_with("for ") && trimmed.contains(" in ") {
+        let after_in = trimmed.split_once(" in ").map(|(_, r)| r).unwrap_or("");
+        if after_in
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(has_table_suffix)
+        {
+            return true;
+        }
     }
     let end = (idx + 4).min(lines.len());
     let mut compact = String::new();
@@ -281,9 +301,30 @@ fn contains_manual_table_scan(lines: &[&str], idx: usize) -> bool {
             break;
         }
     }
-    compact.contains("_TABLE.iter().find(")
-        || compact.contains("_TABLE.iter().find_map(")
-        || compact.contains("_TABLE.iter().any(")
+    for suffix in ["_TABLE", "_RULES", "_PERMISSIONS", "_TRANSITIONS"] {
+        for meth in [
+            ".iter().find(",
+            ".iter().find_map(",
+            ".iter().any(",
+            ".iter().position(",
+            ".iter().filter(",
+        ] {
+            if compact.contains(&format!("{suffix}{meth}")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn contains_prod_panic(line: &str) -> bool {
+    ["panic!(", "unreachable!(", "todo!(", "unimplemented!("]
+        .iter()
+        .any(|pat| line.contains(pat))
+}
+
+fn contains_prod_allow(line: &str) -> bool {
+    line.contains("#[allow(")
 }
 
 fn detect_control_flow_keyword(line: &str) -> Option<&'static str> {
@@ -351,7 +392,23 @@ pub fn scan_crate(src_dir: &Path, cfg: &GateConfig) -> Vec<GateViolation> {
                     file: file.clone(),
                     line: line_no,
                     rule: "G_NO_MANUAL_TABLE_SCAN",
-                    detail: "forbidden manual `_TABLE.iter().find/any` scan; use appsdk_table_engine".to_string(),
+                    detail: "forbidden manual table scan (`_TABLE/_RULES/_PERMISSIONS/_TRANSITIONS`); use appsdk_table_engine".to_string(),
+                });
+            }
+            if contains_prod_panic(line) {
+                violations.push(GateViolation {
+                    file: file.clone(),
+                    line: line_no,
+                    rule: "G_NO_PROD_PANIC",
+                    detail: "forbidden `panic!/unreachable!/todo!/unimplemented!` in production code".to_string(),
+                });
+            }
+            if contains_prod_allow(line) {
+                violations.push(GateViolation {
+                    file: file.clone(),
+                    line: line_no,
+                    rule: "G_NO_PROD_ALLOW",
+                    detail: "forbidden `#[allow(...)]` suppression in production code".to_string(),
                 });
             }
             if cfg.enforce_zero_control_flow {
@@ -467,5 +524,23 @@ mod inner_tests {
         let src = "fn demo(r#type: &str) -> &str { r#type }\n";
         let stripped = strip_comments_strings_and_tests(src);
         assert!(stripped.contains("r#type"));
+    }
+
+    #[test]
+    fn detects_manual_table_for_loops_suffixes_filter_panics_and_allows() {
+        let sample = [
+            "for r in FOO_TABLE { let x = r; }",
+            "BAR_RULES.iter().find(|r| r.id == 1);",
+            "BAZ_PERMISSIONS.iter().position(|r| r.ok);",
+            "QUX_TRANSITIONS.iter().filter(|r| r.ok);",
+            "panic!(\"boom\");",
+            "#[allow(dead_code)]",
+        ];
+        assert!(contains_manual_table_scan(&sample, 0));
+        assert!(contains_manual_table_scan(&sample, 1));
+        assert!(contains_manual_table_scan(&sample, 2));
+        assert!(contains_manual_table_scan(&sample, 3));
+        assert!(contains_prod_panic(sample[4]));
+        assert!(contains_prod_allow(sample[5]));
     }
 }

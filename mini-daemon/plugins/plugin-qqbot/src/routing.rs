@@ -42,9 +42,9 @@ pub const QQ_GATEWAY_OPCODE_TABLE: &[(u64, QqGatewayOpcodeKind)] = &[
 ];
 
 pub fn classify_gateway_opcode(op: u64) -> Option<QqGatewayOpcodeKind> {
-    QQ_GATEWAY_OPCODE_TABLE
-        .iter()
-        .find(|(code, _)| *code == op)
+    appsdk_table_engine::find_rule(QQ_GATEWAY_OPCODE_TABLE, |(code, _)| *code == op)
+        .ok()
+        .flatten()
         .map(|(_, kind)| *kind)
 }
 
@@ -63,9 +63,9 @@ pub const QQ_DISPATCH_EVENT_TABLE: &[(&str, QqDispatchEventKind)] = &[
 ];
 
 pub fn classify_dispatch_event(event: &str) -> Option<QqDispatchEventKind> {
-    QQ_DISPATCH_EVENT_TABLE
-        .iter()
-        .find(|(name, _)| *name == event)
+    appsdk_table_engine::find_rule(QQ_DISPATCH_EVENT_TABLE, |(name, _)| *name == event)
+        .ok()
+        .flatten()
         .map(|(_, kind)| *kind)
 }
 
@@ -85,9 +85,9 @@ pub const QQ_WS_CLOSE_RECOVERY_TABLE: &[QqWsCloseRecoveryRule] = &[
 ];
 
 pub fn decide_ws_close_recovery(close_code: u16) -> (bool, bool) {
-    QQ_WS_CLOSE_RECOVERY_TABLE
-        .iter()
-        .find(|r| r.close_code == close_code)
+    appsdk_table_engine::find_rule(QQ_WS_CLOSE_RECOVERY_TABLE, |r| r.close_code == close_code)
+        .ok()
+        .flatten()
         .map(|r| (r.clear_session, r.force_refresh_token))
         .unwrap_or((false, false))
 }
@@ -192,16 +192,16 @@ pub fn evaluate_pairing_bind_decision(
     let has_code = active_pair_code.is_some();
     let code_matches = active_pair_code.is_some_and(|c| c == content.trim());
     let matches_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    QQ_PAIRING_BIND_DECISION_TABLE
-        .iter()
-        .find(|r| {
-            matches_opt(r.has_bound_target, has_bound_target)
-                && matches_opt(r.has_active_pair_code, has_code)
-                && matches_opt(r.content_matches_pair_code, code_matches)
-                && matches_opt(r.sender_matches_bound, sender_matches_bound)
-        })
-        .map(|r| r.action)
-        .unwrap_or(QqPairingBindAction::DropUnauthorizedOrUnpaired)
+    appsdk_table_engine::find_rule(QQ_PAIRING_BIND_DECISION_TABLE, |r| {
+        matches_opt(r.has_bound_target, has_bound_target)
+            && matches_opt(r.has_active_pair_code, has_code)
+            && matches_opt(r.content_matches_pair_code, code_matches)
+            && matches_opt(r.sender_matches_bound, sender_matches_bound)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.action)
+    .unwrap_or(QqPairingBindAction::DropUnauthorizedOrUnpaired)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,10 +231,12 @@ pub fn parse_slash_command(content: &str) -> Option<QqSlashCommandKind> {
         return None;
     }
     let cmd = trimmed.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-    QQ_SLASH_COMMAND_SPEC_TABLE
-        .iter()
-        .find(|(aliases, _)| aliases.contains(&cmd.as_str()))
-        .map(|(_, kind)| *kind)
+    appsdk_table_engine::find_rule(QQ_SLASH_COMMAND_SPEC_TABLE, |(aliases, _)| {
+        aliases.contains(&cmd.as_str())
+    })
+    .ok()
+    .flatten()
+    .map(|(_, kind)| *kind)
 }
 
 pub fn format_slash_reply(cmd: QqSlashCommandKind, bot_name: &str, connected: bool) -> String {
@@ -265,9 +267,9 @@ pub fn normalize_target_scope(raw: Option<&str>) -> &'static str {
 }
 
 pub fn build_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> String {
-    let bucket = QQ_SCOPE_ENDPOINT_TABLE
-        .iter()
-        .find(|(k, _)| *k == scope)
+    let bucket = appsdk_table_engine::find_rule(QQ_SCOPE_ENDPOINT_TABLE, |(k, _)| *k == scope)
+        .ok()
+        .flatten()
         .map(|(_, v)| *v)
         .unwrap_or("users");
     format!("/v2/{bucket}/{target_id}/{resource}")
@@ -287,9 +289,9 @@ pub const QQ_MEDIA_UPLOAD_KIND_TABLE: &[QqMediaUploadKindRow] = &[
 ];
 
 pub fn lookup_media_upload_kind(kind: &str) -> &'static QqMediaUploadKindRow {
-    QQ_MEDIA_UPLOAD_KIND_TABLE
-        .iter()
-        .find(|r| r.kind == kind)
+    appsdk_table_engine::find_rule(QQ_MEDIA_UPLOAD_KIND_TABLE, |r| r.kind == kind)
+        .ok()
+        .flatten()
         .unwrap_or(&QQ_MEDIA_UPLOAD_KIND_TABLE[1])
 }
 
@@ -307,7 +309,9 @@ pub const QQ_ATTACHMENT_MIME_EXT_TABLE: &[(&str, &str)] = &[
 pub fn resolve_attachment_ext(content_type: &str, filename: &str) -> &'static str {
     let lower = content_type.to_ascii_lowercase();
     let base_ct = lower.split(';').next().unwrap_or("").trim();
-    if let Some((_, ext)) = QQ_ATTACHMENT_MIME_EXT_TABLE.iter().find(|(ct, _)| *ct == base_ct) {
+    if let Ok(Some((_, ext))) =
+        appsdk_table_engine::find_rule(QQ_ATTACHMENT_MIME_EXT_TABLE, |(ct, _)| *ct == base_ct)
+    {
         return ext;
     }
     if base_ct.starts_with("image/") {
@@ -343,7 +347,10 @@ pub const QQ_NON_ADDRESS_BADGE_TABLE: &[(&str, &str)] = &[
 
 pub fn is_non_address_badge(addr: &str) -> bool {
     let trimmed = addr.trim();
-    QQ_NON_ADDRESS_BADGE_TABLE.iter().any(|(b, _)| *b == trimmed)
+    appsdk_table_engine::find_rule(QQ_NON_ADDRESS_BADGE_TABLE, |(b, _)| *b == trimmed)
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 pub fn parse_leading_bracket_header(text: &str) -> (Option<String>, String) {
@@ -474,9 +481,9 @@ pub const QQ_RPC_METHOD_ALIAS_TABLE: &[(&str, &str)] = &[
 ];
 
 pub fn canonical_rpc_method(method: &str) -> Option<&'static str> {
-    QQ_RPC_METHOD_ALIAS_TABLE
-        .iter()
-        .find(|(alias, _)| *alias == method)
+    appsdk_table_engine::find_rule(QQ_RPC_METHOD_ALIAS_TABLE, |(alias, _)| *alias == method)
+        .ok()
+        .flatten()
         .map(|(_, canon)| *canon)
 }
 

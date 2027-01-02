@@ -7,4 +7,13 @@ to justify why the write does not belong to a store/IO shell instead.
 
 | File | Direct write sites |
 | --- | --- |
-
+| `mini-daemon/crates/mini-skeleton/src/builtin_skills.rs` | 2 |
+| `mini-daemon/crates/mini-skeleton/src/cli.rs` | 2 |
+| `mini-daemon/crates/mini-skeleton/src/declarative_host.rs` | 1 |
+| `mini-daemon/crates/mini-skeleton/src/http/op_kernel_handlers.rs` | 1 |
+| `mini-daemon/crates/mini-skeleton/src/plugin_host/mod.rs` | 2 |
+| `mini-daemon/crates/mini-skeleton/src/plugin_host/sidecar.rs` | 4 |
+| `mini-daemon/crates/mini-skeleton/src/plugin_host/upgrade.rs` | 6 |
+| `mini-daemon/crates/mini-skeleton/src/plugin_host/wasm_host.rs` | 1 |
+| `mini-daemon/crates/mini-skeleton/src/runtime.rs` | 2 |
+| `mini-daemon/crates/mini-skeleton/src/tools.rs` | 1 |
