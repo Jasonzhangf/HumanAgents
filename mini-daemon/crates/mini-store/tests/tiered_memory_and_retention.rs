@@ -3,11 +3,10 @@ use mini_config::entities::{
     TaskCategory, TaskKind, TaskSnapshot, TaskStage, TaskStatus,
 };
 use mini_store::{
-    advance_consolidation_watermark, delete_tagged_memory, is_interactive_chat_filename,
-    list_tagged_memory_index, load_consolidation_watermark, normalize_and_validate_memory_tags,
-    offload_terminal_task_dir, read_tagged_memory_detail, render_l1_memory_context,
-    run_retention_cleanup, upsert_tagged_memory, JsonlStore, MemoryScope, RetentionCleanupOptions,
-    TaggedMemoryUpsert,
+    advance_consolidation_watermark, delete_tagged_memory, list_tagged_memory_index,
+    load_consolidation_watermark, offload_terminal_task_dir, read_tagged_memory_detail,
+    render_l1_memory_context, run_retention_cleanup, upsert_tagged_memory, JsonlStore,
+    MemoryScope, RetentionCleanupOptions, TaggedMemoryUpsert,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -94,26 +93,19 @@ fn tagged_memory_l1_l2_crud_filtering_and_context_render() {
     let dir = TempDir::new("mem");
     let root = &dir.0;
 
-    // Tag validation rules
-    let norm = normalize_and_validate_memory_tags(&[
-        "#Preference".to_string(),
-        "  architecture ".to_string(),
-        "preference".to_string(),
-        "rust_core".to_string(),
-        "wal-tier".to_string(),
-    ])
-    .expect("valid tags");
-    assert_eq!(norm, vec!["preference", "architecture", "rust_core", "wal-tier"]);
-    assert!(normalize_and_validate_memory_tags(&[]).is_err());
-    assert!(
-        normalize_and_validate_memory_tags(&[
-            "dom1".to_string(),
-            "dom2".to_string(),
-            "dom3".to_string(),
-        ])
-        .is_err()
-    );
-    assert!(normalize_and_validate_memory_tags(&["Bad/Tag".to_string()]).is_err());
+    // Invalid tags rejected via mini_config SSOT validator
+    assert!(upsert_tagged_memory(
+        root,
+        TaggedMemoryUpsert {
+            scope: MemoryScope::Global,
+            id: "bad-tags".to_string(),
+            title: "Bad".to_string(),
+            tags: Vec::new(),
+            summary: "s".to_string(),
+            detail: "d".to_string(),
+        },
+    )
+    .is_err());
 
     // Upsert global and project entries
     let g_row = upsert_tagged_memory(
@@ -255,10 +247,6 @@ fn retention_cleanup_and_offload_respect_watermark_backstop_and_protections() {
         fs::write(&p, "{}\n").expect("write chat");
         set_mtime_epoch_secs(&p, now - 40 * day);
     }
-    assert!(is_interactive_chat_filename("proj_explicit.jsonl"));
-    assert!(is_interactive_chat_filename("global_ceo.jsonl"));
-    assert!(is_interactive_chat_filename("proj_tech_master_1.jsonl"));
-    assert!(!is_interactive_chat_filename("proj_worker.jsonl"));
 
     // Sessions: protect chat-sessions.json, delete legacy files
     let sessions_dir = root.join("sessions");

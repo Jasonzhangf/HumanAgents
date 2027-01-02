@@ -9,25 +9,13 @@
 use crate::atomic::{atomic_write_bytes, atomic_write_json, read_json_optional, validate_safe_segment};
 use crate::error::{StoreError, StoreResult};
 use chrono::Utc;
+pub use mini_config::storage_memory_policy::{
+    normalize_and_validate_memory_tags, CORE_MEMORY_TAGS,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-
-/// Core allowed tags matching `mini_config::storage_memory_policy::CORE_MEMORY_TAGS`.
-pub const CORE_MEMORY_TAGS: &[&str] = &[
-    "preference",
-    "correction",
-    "architecture",
-    "pitfall",
-    "release",
-    "workflow",
-    "decision",
-    "ops",
-];
-
-const MAX_DOMAIN_TAGS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,59 +66,6 @@ pub struct ConsolidationWatermark {
     pub last_consolidated_at: String,
     pub last_consolidated_epoch_ms: i64,
     pub notes: String,
-}
-
-fn is_valid_domain_tag(tag: &str) -> bool {
-    let bytes = tag.as_bytes();
-    if bytes.is_empty() || bytes.len() > 32 {
-        return false;
-    }
-    let first_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
-    if !first_ok {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
-}
-
-/// Normalize (trim, strip optional leading `#`, lowercase, deduplicate preserving order)
-/// and validate tags: requires `>= 1` tag, allows any core tag plus up to 2 lowercase domain tags.
-pub fn normalize_and_validate_memory_tags(raw: &[String]) -> StoreResult<Vec<String>> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    let mut domain_count = 0usize;
-
-    for item in raw {
-        let normalized = item.trim().trim_start_matches('#').trim().to_ascii_lowercase();
-        if normalized.is_empty() || !seen.insert(normalized.clone()) {
-            continue;
-        }
-        if !CORE_MEMORY_TAGS.contains(&normalized.as_str()) {
-            if !is_valid_domain_tag(&normalized) {
-                return Err(StoreError::InvalidId {
-                    label: "memory_tag",
-                    value: normalized,
-                });
-            }
-            domain_count += 1;
-            if domain_count > MAX_DOMAIN_TAGS {
-                return Err(StoreError::InvalidId {
-                    label: "memory_domain_tag_limit",
-                    value: normalized,
-                });
-            }
-        }
-        out.push(normalized);
-    }
-
-    if out.is_empty() {
-        return Err(StoreError::InvalidId {
-            label: "memory_tags",
-            value: "at least one tag is required".to_string(),
-        });
-    }
-    Ok(out)
 }
 
 fn sanitize_single_line(raw: &str) -> String {
@@ -205,24 +140,10 @@ fn read_index_rows(index_path: &Path, scope: &MemoryScope) -> StoreResult<Vec<Ta
 }
 
 fn write_index_rows(index_path: &Path, scope: &MemoryScope, rows: &[TaggedMemoryIndexRow]) -> StoreResult<()> {
-    let heading = match scope {
-        MemoryScope::Global => "# Global Memory Index (L1)\n\n",
-        MemoryScope::Project(pid) => return write_project_index_rows(index_path, pid, rows),
+    let mut out = match scope {
+        MemoryScope::Global => String::from("# Global Memory Index (L1)\n\n"),
+        MemoryScope::Project(pid) => format!("# Project Memory Index: {pid} (L1)\n\n"),
     };
-    let mut out = String::from(heading);
-    for row in rows {
-        out.push_str(&format_index_line(row));
-        out.push('\n');
-    }
-    atomic_write_bytes(index_path, out.as_bytes())
-}
-
-fn write_project_index_rows(
-    index_path: &Path,
-    project_id: &str,
-    rows: &[TaggedMemoryIndexRow],
-) -> StoreResult<()> {
-    let mut out = format!("# Project Memory Index: {project_id} (L1)\n\n");
     for row in rows {
         out.push_str(&format_index_line(row));
         out.push('\n');
@@ -256,7 +177,10 @@ pub fn upsert_tagged_memory(
     req: TaggedMemoryUpsert,
 ) -> StoreResult<TaggedMemoryIndexRow> {
     validate_safe_segment("memory_id", &req.id)?;
-    let tags = normalize_and_validate_memory_tags(&req.tags)?;
+    let tags = normalize_and_validate_memory_tags(&req.tags).map_err(|msg| StoreError::InvalidId {
+        label: "memory_tags",
+        value: msg,
+    })?;
     let title = sanitize_single_line(&req.title);
     let summary = sanitize_single_line(&req.summary);
     if title.is_empty() {

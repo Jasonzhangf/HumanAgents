@@ -25,13 +25,17 @@ pub use error::{StoreError, StoreResult};
 pub use ledger::{EntityRecord, LeaseState, RuntimeSnapshot};
 pub use memory_store::{
     advance_consolidation_watermark, delete_tagged_memory, list_tagged_memory_index,
-    load_consolidation_watermark, normalize_and_validate_memory_tags, read_tagged_memory_detail,
-    render_l1_memory_context, upsert_tagged_memory, ConsolidationWatermark, MemoryScope,
-    TaggedMemoryDetail, TaggedMemoryIndexRow, TaggedMemoryUpsert, CORE_MEMORY_TAGS,
+    load_consolidation_watermark, read_tagged_memory_detail, render_l1_memory_context,
+    upsert_tagged_memory, ConsolidationWatermark, MemoryScope, TaggedMemoryDetail,
+    TaggedMemoryIndexRow, TaggedMemoryUpsert,
+};
+pub use mini_config::storage_memory_policy::{
+    is_interactive_chat_filename, normalize_and_validate_memory_tags, CORE_MEMORY_TAGS,
+    DEFAULT_BACKSTOP_DAYS, DEFAULT_RETENTION_DAYS,
 };
 pub use retention::{
-    is_interactive_chat_filename, offload_terminal_task_dir, run_retention_cleanup,
-    RetentionCleanupOptions, RetentionCleanupReport, DEFAULT_BACKSTOP_DAYS, DEFAULT_RETENTION_DAYS,
+    offload_terminal_task_dir, run_retention_cleanup, RetentionCleanupOptions,
+    RetentionCleanupReport,
 };
 pub use wal::{
     parse_journal_lenient, parse_jsonl_crash_tolerant, CorruptLine, JsonlReplay, JsonlStore,

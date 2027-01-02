@@ -11,6 +11,9 @@ use crate::memory_store::load_consolidation_watermark;
 use crate::wal::JsonlStore;
 use crate::wal_tail::extract_json_str_field;
 use mini_config::entities::{TaskSnapshot, TaskStatus};
+pub use mini_config::storage_memory_policy::{
+    is_interactive_chat_filename, DEFAULT_BACKSTOP_DAYS, DEFAULT_RETENTION_DAYS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -19,8 +22,6 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_RETENTION_DAYS: u64 = 7;
-pub const DEFAULT_BACKSTOP_DAYS: u64 = 30;
 const SECS_PER_DAY: u64 = 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,17 +60,6 @@ pub struct RetentionCleanupReport {
     pub skipped_unconsolidated: usize,
     pub skipped_active: usize,
     pub warnings: Vec<String>,
-}
-
-/// Interactive chats that are retained permanently (`*_explicit.jsonl`, `global_ceo.jsonl`, `*tech_master*.jsonl`).
-pub fn is_interactive_chat_filename(filename: &str) -> bool {
-    let lower = filename.trim().to_ascii_lowercase();
-    if !lower.ends_with(".jsonl") {
-        return false;
-    }
-    lower.ends_with("_explicit.jsonl")
-        || lower == "global_ceo.jsonl"
-        || lower.contains("tech_master")
 }
 
 fn dir_size_bytes(path: &Path) -> u64 {
