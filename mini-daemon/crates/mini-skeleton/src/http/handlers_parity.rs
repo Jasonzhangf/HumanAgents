@@ -233,12 +233,7 @@ fn truncate_title(raw: &str, max_chars: usize) -> String {
 /// persists `chat.message` WAL envelope, steers active task when `mode == "steer"`,
 /// otherwise enqueues a new `Queued` task and wakes `queue_pump` immediately.
 pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode, Json<Value>) {
-    let text = body
-        .get("input")
-        .or_else(|| body.get("text"))
-        .or_else(|| body.get("message"))
-        .or_else(|| body.get("prompt"))
-        .and_then(Value::as_str)
+    let text = crate::tools::first_non_empty_str(body, &["input", "text", "message", "prompt"])
         .unwrap_or("")
         .trim()
         .to_string();
