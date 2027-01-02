@@ -63,6 +63,13 @@ impl MiniRuntime {
         let existing = self
             .ensure_task_loaded(task_id)?
             .ok_or_else(|| format!("task not found: {task_id}"))?;
+        let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+        crate::task_lifecycle::guard_parent_op_against_active_children(
+            &self.store.snapshot().tasks,
+            task_id,
+            sub_op,
+            force,
+        )?;
         if matches!(sub_op, "approve" | "reject" | "answer" | "resolve_approval") {
             let decision = args
                 .get("decision")
@@ -280,6 +287,15 @@ impl MiniRuntime {
             Some(TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed)
         ) {
             self.offload_closed_task_best_effort(task_id);
+        }
+        if next_status == Some(TaskStatus::Succeeded) {
+            let settled_children =
+                crate::task_lifecycle::settle_ready_for_review_children_on_parent_close(
+                    self, task_id,
+                );
+            if !settled_children.is_empty() {
+                self.sync_active_tasks_index();
+            }
         }
         if next_status == Some(TaskStatus::Queued) {
             self.queue_notify.notify_one();

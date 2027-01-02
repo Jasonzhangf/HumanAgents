@@ -6,7 +6,7 @@
 //! - NEVER prematurely closes a turn that hit `max_steps`, exited empty without progress,
 //!   still awaits human input, or still has live children, pending timers, or running exec jobs.
 
-use crate::boot_recovery::{is_live_inflight_child, load_pending_timer_task_ids};
+use crate::boot_recovery::load_pending_timer_task_ids;
 use crate::runtime::MiniRuntime;
 use crate::turn_loop::MultiTurnOutcome;
 use crate::util::{log_warn, now_ms, now_rfc3339};
@@ -254,6 +254,36 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
+    // 6b. In-flight descendant guard: never let a leader or sub-leader move to
+    // `ReadyForReview` or close `Succeeded` while any child/grandchild is still in-flight.
+    let inflight_children =
+        crate::task_lifecycle::collect_inflight_descendants(&rt.store.snapshot().tasks, &task_id);
+    if !inflight_children.is_empty() {
+        let count = inflight_children.len();
+        latest.status = TaskStatus::Waiting;
+        latest.stage = TaskStage::WaitingUser;
+        latest
+            .extra
+            .insert("waitingReason".to_string(), json!("waiting_children"));
+        latest.extra.insert("activeChildCount".to_string(), json!(count));
+        latest.extra.insert(
+            "waitDetail".to_string(),
+            json!(format!("等待 {count} 个子任务完成")),
+        );
+        append_ev(
+            rt,
+            &task_id,
+            "task.waiting",
+            BTreeMap::from([
+                ("reason".to_string(), json!("waiting_children")),
+                ("activeChildCount".to_string(), json!(count)),
+                ("activeChildren".to_string(), json!(inflight_children)),
+            ]),
+        );
+        commit_and_publish(rt, &latest);
+        return;
+    }
+
     // 7. Explicit `turn.end` status handling:
     // - Workers/non-leaders CANNOT unilaterally mark a task `Blocked` or `Failed`: reporting
     //   `blocked` / `blocked_candidate` / `needs_human` / `paused` / `failed` / `error` submits
@@ -381,13 +411,22 @@ pub async fn settle_dispatched_turn_ok(
     }
 
     // 8. Live dependency guards: never close while children, timers, or exec jobs are active.
-    let has_live_children = rt.store.snapshot().tasks.values().any(|c| {
-        c.parent_task_id.as_deref() == Some(task_id.as_str()) && is_live_inflight_child(c)
-    });
+    let blocking_children =
+        crate::task_lifecycle::collect_blocking_descendants(&rt.store.snapshot().tasks, &task_id);
+    let has_live_children = !blocking_children.is_empty();
     let has_pending_timer = load_pending_timer_task_ids(&rt.store).contains(&task_id);
     let has_exec_job = has_running_exec_job(rt, &task_id);
     if has_live_children || has_pending_timer || has_exec_job {
         let reason = if has_live_children {
+            let count = blocking_children.len();
+            latest
+                .extra
+                .insert("waitingReason".to_string(), json!("waiting_children"));
+            latest.extra.insert("activeChildCount".to_string(), json!(count));
+            latest.extra.insert(
+                "waitDetail".to_string(),
+                json!(format!("等待 {count} 个子任务完成")),
+            );
             "waiting_children"
         } else if has_pending_timer {
             "waiting_timer"
@@ -407,6 +446,11 @@ pub async fn settle_dispatched_turn_ok(
     }
 
     // 9. Substantive clean completion.
+    if latest.extra.get("waitingReason").and_then(Value::as_str) == Some("waiting_children") {
+        latest.extra.remove("waitDetail");
+    }
+    latest.extra.remove("waitingReason");
+    latest.extra.remove("activeChildCount");
     latest.status = TaskStatus::Succeeded;
     latest.stage = TaskStage::Closed;
     append_ev(
@@ -417,6 +461,11 @@ pub async fn settle_dispatched_turn_ok(
     );
     commit_and_publish(rt, &latest);
     rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
+    let settled_children =
+        crate::task_lifecycle::settle_ready_for_review_children_on_parent_close(rt, &task_id);
+    if !settled_children.is_empty() {
+        rt.sync_active_tasks_index();
+    }
     rt.offload_closed_task_best_effort(&task_id);
     rt.queue_notify.notify_one();
 }

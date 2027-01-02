@@ -25,6 +25,7 @@ pub mod queue_pump;
 pub(crate) mod retention_scheduler;
 pub mod runtime;
 pub mod scheduler;
+pub mod task_lifecycle;
 mod tool_hooks;
 pub(crate) mod tool_routing;
 pub mod tool_schemas;
