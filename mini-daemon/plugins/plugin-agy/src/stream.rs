@@ -350,20 +350,23 @@ pub async fn run_agy_turn(
     }
 
     let status = child.wait().await;
-    let stderr_text = stderr_task.await.unwrap_or_default();
     let duration_ms = started.elapsed().as_millis() as u64;
 
     if aborted {
+        stderr_task.abort();
         return Err(RpcServiceError::new(-32002, "AGY turn aborted during drain/cancel"));
     }
     if timed_out {
+        stderr_task.abort();
         return Err(RpcServiceError::internal(format!(
             "AGY CLI timed out after {timeout_ms}ms"
         )));
     }
     if let Some(err_msg) = result_error {
+        stderr_task.abort();
         return Err(RpcServiceError::internal(err_msg));
     }
+    let stderr_text = stderr_task.await.unwrap_or_default();
     if let Ok(st) = &status {
         if !st.success() && final_response.is_none() {
             let detail = if stderr_text.trim().is_empty() {
