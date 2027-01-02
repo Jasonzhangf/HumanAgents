@@ -91,6 +91,7 @@ pub struct MiniRuntime {
     lazy_handle: Mutex<Option<JoinHandle<()>>>,
     relay_handle: Mutex<Option<JoinHandle<()>>>,
     cluster_handle: Mutex<Option<JoinHandle<()>>>,
+    retention_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MiniRuntime {
@@ -105,7 +106,8 @@ impl MiniRuntime {
         }
         crate::builtin_skills::install_builtin_skills(&config.data_root);
 
-        let store = Arc::new(JsonlStore::new(&config.data_root));
+        let cold_tasks_dir = crate::retention_scheduler::detect_cold_tasks_dir(&config.data_root);
+        let store = Arc::new(JsonlStore::new(&config.data_root).with_cold_tasks_dir(cold_tasks_dir));
         let declarative = DeclarativeHost::boot(config.data_root.clone())?;
         let plugins = PluginHost::new(config.data_root.clone())?;
 
@@ -168,6 +170,7 @@ impl MiniRuntime {
             lazy_handle: Mutex::new(None),
             relay_handle: Mutex::new(None),
             cluster_handle: Mutex::new(None),
+            retention_handle: Mutex::new(None),
         }))
     }
 
@@ -264,6 +267,13 @@ impl MiniRuntime {
                 if let Some(ch) = crate::cluster::spawn_cluster_poll(Arc::clone(self)) {
                     if let Ok(mut guard) = self.cluster_handle.lock() {
                         *guard = Some(ch);
+                    }
+                }
+                if let Some(rh) =
+                    crate::retention_scheduler::spawn_daily_retention_loop(Arc::clone(self))
+                {
+                    if let Ok(mut guard) = self.retention_handle.lock() {
+                        *guard = Some(rh);
                     }
                 }
                 self.queue_notify.notify_one();
@@ -481,6 +491,13 @@ impl MiniRuntime {
             if let Some(ch) = crate::cluster::spawn_cluster_poll(Arc::clone(self)) {
                 if let Ok(mut guard) = self.cluster_handle.lock() {
                     *guard = Some(ch);
+                }
+            }
+            if let Some(rh) =
+                crate::retention_scheduler::spawn_daily_retention_loop(Arc::clone(self))
+            {
+                if let Ok(mut guard) = self.retention_handle.lock() {
+                    *guard = Some(rh);
                 }
             }
             self.queue_notify.notify_one();
@@ -879,8 +896,21 @@ impl MiniRuntime {
         );
     }
 
+    /// Best-effort synchronous offload of a closed terminal task to `cold_tasks_dir`.
+    /// Logs a warning on failure and keeps the task safely on internal storage.
+    pub fn offload_closed_task_best_effort(&self, task_id: &str) {
+        if let Err(err) = self.store.offload_closed_task(task_id) {
+            log_warn(&format!("offload closed task {task_id} failed"), err);
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.abort_relay();
+        if let Ok(mut guard) = self.retention_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
         if let Ok(mut guard) = self.lazy_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();

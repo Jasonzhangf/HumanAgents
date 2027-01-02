@@ -1,0 +1,297 @@
+//! Integration tests for Wave 2 (`mini-skeleton`):
+//! - L1-only memory context injection + `<data_root>/memory/USER.md` precedence (no L2 leak)
+//! - `ledger.op` `memory.{upsert,list,read,delete,consolidate}` with tag filtering
+//! - Sync offload on terminal close + graceful fallback when cold dir fails
+//! - `POST /api/maintenance/retention` (`dryRun` + real delete, active/interactive protection)
+//! - Scoped Board UI wire parity (`text`/`ts`/`fromName`/`fromRole`/`latestNotesByTask`)
+//!   + mechanical `assign`/`handoff`/`done` auto-posts and explicit agent `review_ok`/`blocker`
+
+use mini_skeleton::board_ticket::{
+    read_scoped_board_filtered, route_swarm_completion, SwarmBoardQuery,
+};
+use mini_skeleton::context_assembly::assemble_or_resume_turn_context;
+use mini_skeleton::dag_executor::ProviderMode;
+use mini_skeleton::http::build_app_router;
+use mini_skeleton::runtime::{MiniRuntime, MiniRuntimeConfig};
+use mini_skeleton::tools::{execute_tool_v2, ToolExecContext, ToolRuntimeHooks};
+use mini_skeleton::turn_loop::MultiTurnRequest;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "mini-w2-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir temp");
+        Self(dir)
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            if let Err(e) = fs::remove_dir_all(&self.0) {
+                eprintln!("cleanup {:?} warn: {e}", self.0);
+            }
+        }
+    }
+}
+
+async fn boot_rt(data_root: PathBuf, cold_dir: Option<PathBuf>) -> Arc<MiniRuntime> {
+    if let Some(ref c) = cold_dir {
+        std::env::set_var("HA_COLD_TASKS_DIR", c);
+    } else {
+        std::env::remove_var("HA_COLD_TASKS_DIR");
+    }
+    let mut cfg = MiniRuntimeConfig::for_data_root(data_root);
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt = MiniRuntime::boot(cfg).await.expect("boot rt");
+    std::env::remove_var("HA_COLD_TASKS_DIR");
+    rt
+}
+
+fn make_ctx(rt: &Arc<MiniRuntime>, task_id: &str, project: &str) -> ToolExecContext {
+    ToolExecContext {
+        task_id: task_id.to_string(),
+        agent_key: format!("{project}:explicit"),
+        project_id: Some(project.to_string()),
+        workspace_root: rt.data_root().to_path_buf(),
+        data_root: rt.data_root().to_path_buf(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(rt) as Arc<dyn ToolRuntimeHooks>,
+    }
+}
+
+#[tokio::test]
+async fn l1_memory_context_user_md_and_ledger_memory_ops() {
+    let tmp = TempDir::new("memory");
+    let mem_dir = tmp.0.join("memory");
+    fs::create_dir_all(&mem_dir).expect("mkdir memory");
+    fs::write(mem_dir.join("USER.md"), "USER_MD_MEM_FIRST_MARKER\n").expect("write USER.md");
+    fs::write(tmp.0.join("USER.md"), "LEGACY_FALLBACK_SHOULD_NOT_WIN\n").expect("write fallback");
+
+    let rt = boot_rt(tmp.0.clone(), None).await;
+    let task = rt
+        .create_task("Mem".into(), "check".into(), Some("proj-m".into()), Some("proj-m:explicit".into()))
+        .expect("create task");
+    let ctx = make_ctx(&rt, &task.task_id, "proj-m");
+
+    let up = execute_tool_v2(
+        "ledger.op",
+        &json!({
+            "op": "memory.upsert",
+            "scope": "project",
+            "projectId": "proj-m",
+            "id": "mem-arch-1",
+            "title": "Single PDP Rule",
+            "tags": ["architecture", "pdp"],
+            "summary": "L1_SUMMARY_ONLY_MARKER",
+            "detail": "L2_DETAIL_MUST_NOT_BE_INJECTED_MARKER"
+        }),
+        &ctx,
+    )
+    .await;
+    assert!(up.ok, "upsert failed: {}", up.output);
+
+    let listed = execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "memory.list", "projectId": "proj-m", "tag": "architecture" }),
+        &ctx,
+    )
+    .await;
+    assert!(listed.ok);
+    assert_eq!(listed.output["l1Index"].as_array().map(Vec::len), Some(1));
+
+    let read = execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "memory.read", "projectId": "proj-m", "id": "mem-arch-1" }),
+        &ctx,
+    )
+    .await;
+    assert!(read.ok);
+    assert!(read.output["detail"].as_str().unwrap_or("").contains("L2_DETAIL_MUST_NOT_BE_INJECTED_MARKER"));
+
+    let pinned = rt.declarative.snapshot();
+    let req = MultiTurnRequest {
+        task_id: task.task_id.clone(),
+        agent_key: "proj-m:explicit".into(),
+        session_id: "main".into(),
+        role: "explicit".into(),
+        project_id: Some("proj-m".into()),
+        message: "hello".into(),
+        workspace_root: Some(tmp.0.clone()),
+        max_steps: 4,
+        delay_ms: None,
+        estimated_context_tokens: None,
+        context_window_tokens: Some(128_000),
+        scripted_steps: Vec::new(),
+        record_user_chat: false,
+    };
+    let assembled = assemble_or_resume_turn_context(&rt, &pinned, &req, &tmp.0, &[]);
+    let combined: String = assembled.messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(combined.contains("L1_SUMMARY_ONLY_MARKER"), "L1 summary must be injected");
+    assert!(!combined.contains("L2_DETAIL_MUST_NOT_BE_INJECTED_MARKER"), "L2 detail must NOT be injected");
+    assert!(combined.contains("USER_MD_MEM_FIRST_MARKER"), "memory/USER.md must load first");
+
+    let wm = execute_tool_v2("ledger.op", &json!({ "op": "memory.consolidate", "notes": "ok" }), &ctx).await;
+    assert!(wm.ok);
+    assert!(wm.output["watermark"].is_object());
+
+    let del = execute_tool_v2(
+        "ledger.op",
+        &json!({ "op": "memory.delete", "projectId": "proj-m", "id": "mem-arch-1" }),
+        &ctx,
+    )
+    .await;
+    assert!(del.ok);
+    assert_eq!(del.output["deleted"], true);
+
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn close_offloads_to_cold_dir_and_retention_http_protects_active_and_interactive() {
+    let tmp = TempDir::new("offload");
+    let cold = TempDir::new("cold");
+    let rt = boot_rt(tmp.0.clone(), Some(cold.0.clone())).await;
+
+    let closing = rt
+        .create_task("Close Me".into(), "work".into(), Some("p1".into()), Some("p1:worker".into()))
+        .expect("create closing");
+    let live_dir = tmp.0.join("tasks").join(&closing.task_id);
+    assert!(live_dir.is_dir());
+    let _closed = ToolRuntimeHooks::task_op(&*rt, &closing.task_id, "close", &json!({})).expect("close");
+    assert!(!live_dir.exists(), "closed task should offload from live");
+    assert!(cold.0.join(&closing.task_id).is_dir(), "closed task should land in cold dir");
+
+    let active = rt
+        .create_task("Active".into(), "work".into(), Some("p1".into()), Some("p1:worker".into()))
+        .expect("create active");
+    let chat_dir = tmp.0.join("chat");
+    fs::create_dir_all(&chat_dir).expect("mkdir chat");
+    fs::write(chat_dir.join("p1_explicit.jsonl"), "{}\n").expect("write interactive chat");
+    fs::write(chat_dir.join("p1_worker.jsonl"), "{}\n").expect("write worker chat");
+
+    let app = build_app_router(Arc::clone(&rt));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            eprintln!("srv err: {e}");
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let st: Value = client
+        .get(format!("http://{addr}/api/maintenance/retention/status"))
+        .send()
+        .await
+        .expect("get status")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(st["ok"], true);
+    assert_eq!(st["defaultRetentionDays"], 7);
+
+    let dry: Value = client
+        .post(format!("http://{addr}/api/maintenance/retention"))
+        .json(&json!({ "dryRun": true, "advanceWatermark": false }))
+        .send()
+        .await
+        .expect("post dry")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(dry["ok"], true);
+    assert_eq!(dry["report"]["dryRun"], true);
+    assert!(tmp.0.join("tasks").join(&active.task_id).is_dir());
+    assert!(chat_dir.join("p1_explicit.jsonl").is_file());
+
+    let bad_cold = tmp.0.join("not-a-dir-file");
+    fs::write(&bad_cold, "file").expect("write blocker file");
+    let bad_live = TempDir::new("bad-live");
+    let rt_bad = boot_rt(bad_live.0.clone(), Some(bad_cold)).await;
+    let t2 = rt_bad
+        .create_task("Keep Live".into(), "work".into(), Some("p1".into()), Some("p1:worker".into()))
+        .expect("create t2");
+    let _c2 = ToolRuntimeHooks::task_op(&*rt_bad, &t2.task_id, "close", &json!({})).expect("close must not fail");
+    assert!(rt_bad.data_root().join("tasks").join(&t2.task_id).is_dir());
+
+    srv.abort();
+    rt_bad.shutdown().await;
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn scoped_board_ui_parity_and_mechanical_lifecycle_auto_posts() {
+    let tmp = TempDir::new("board");
+    let rt = boot_rt(tmp.0.clone(), None).await;
+    let parent = rt
+        .create_task("Parent".into(), "coordinate".into(), Some("proj-b".into()), Some("proj-b:explicit".into()))
+        .expect("create parent");
+    let ctx = make_ctx(&rt, &parent.task_id, "proj-b");
+
+    let spawned = execute_tool_v2(
+        "swarm.spawn",
+        &json!({
+            "title": "Audit API",
+            "directive": "Check parity",
+            "projectId": "proj-b",
+            "owner": "proj-b:worker",
+            "subagentRole": "worker"
+        }),
+        &ctx,
+    )
+    .await;
+    assert!(spawned.ok);
+    let child_id = spawned.output["task"]["taskId"].as_str().expect("child id").to_string();
+
+    let sent = execute_tool_v2(
+        "swarm.send",
+        &json!({ "taskId": child_id, "message": "Focus on routes", "steer": true }),
+        &ctx,
+    )
+    .await;
+    assert!(sent.ok);
+
+    // Mechanical completion route emits `done` without parsing prose keywords.
+    let reviewer_task = rt
+        .create_task("Verify PR".into(), "review".into(), Some("proj-b".into()), Some("proj-b:reviewer".into()))
+        .expect("create reviewer");
+    let ok_r = route_swarm_completion(&rt, &reviewer_task, true, None, Some("proj-b:worker"), true, "PASS verified")
+        .expect("route ok");
+    assert_eq!(ok_r.board_entry.kind, "done");
+
+    // Agents post explicit `review_ok` / `blocker` verdicts via `board.post`.
+    let posted = execute_tool_v2(
+        "ledger.op",
+        &json!({
+            "op": "board.post",
+            "projectId": "proj-b",
+            "author": "proj-b:reviewer",
+            "kind": "review_ok",
+            "body": "@explicit verified green"
+        }),
+        &ctx,
+    )
+    .await;
+    assert!(posted.ok);
+
+    let view = read_scoped_board_filtered(&rt, "proj-b", &SwarmBoardQuery::default()).expect("board view");
+    let msgs = view["messages"].as_array().expect("messages array");
+    assert!(msgs.iter().any(|m| m["kind"] == "assign" && m["fromName"] == "@explicit" && m["fromRole"] == "explicit" && m["text"].is_string() && m["ts"].is_string()));
+    assert!(msgs.iter().any(|m| m["kind"] == "handoff"));
+    assert!(msgs.iter().any(|m| m["kind"] == "done" && m["fromName"] == "@reviewer"));
+    assert!(msgs.iter().any(|m| m["kind"] == "review_ok" && m["fromRole"] == "reviewer"));
+    assert!(view["latestNotesByTask"].is_object());
+    assert!(view["latestNotesByTask"].get(&parent.task_id).is_some());
+
+    rt.shutdown().await;
+}

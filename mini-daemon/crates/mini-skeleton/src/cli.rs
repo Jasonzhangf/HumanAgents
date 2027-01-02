@@ -96,6 +96,14 @@ impl CliArgs {
                 "--watch-declarative" => watch_declarative = true,
                 "--auto-load-plugins" => auto_load_plugins = Some(true),
                 "--no-auto-load-plugins" => auto_load_plugins = Some(false),
+                "--cold-tasks-dir" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --cold-tasks-dir".to_string())?;
+                    rest.push(format!("--cold-tasks-dir={v}"));
+                }
+                "--dry-run" => rest.push("--dry-run".to_string()),
+                "--advance-watermark" => rest.push("--advance-watermark".to_string()),
                 other => rest.push(other.to_string()),
             }
         }
@@ -139,6 +147,7 @@ pub async fn run_cli(args: CliArgs) -> Result<(), String> {
         "bug" | "bugs" => run_bugs(&args).await,
         "reload" => run_reload(&args).await,
         "rollback" => run_rollback(&args).await,
+        "maintenance" => run_maintenance(&args).await,
         other => Err(format!("unknown subcommand `{other}`")),
     }
 }
@@ -485,4 +494,25 @@ async fn run_reload(args: &CliArgs) -> Result<(), String> {
 
 async fn run_rollback(args: &CliArgs) -> Result<(), String> {
     run_declarative_action(args, true).await
+}
+
+async fn run_maintenance(args: &CliArgs) -> Result<(), String> {
+    let sub = args.rest.first().map(String::as_str).unwrap_or("cleanup");
+    if sub != "cleanup" {
+        return Err(format!("unknown maintenance subcommand `{sub}`"));
+    }
+    let dry_run = args.rest.iter().any(|a| a == "--dry-run");
+    let advance_watermark = args.rest.iter().any(|a| a == "--advance-watermark");
+    let cold_override = args
+        .rest
+        .iter()
+        .find_map(|a| a.strip_prefix("--cold-tasks-dir=").map(PathBuf::from));
+    let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
+    let res = crate::retention_scheduler::run_maintenance_cleanup_with_cold(
+        &rt,
+        cold_override.as_deref(),
+        dry_run,
+        advance_watermark,
+    )?;
+    print_json(&res)
 }

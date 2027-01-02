@@ -157,6 +157,8 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/android/browser/op", post(parity::android_forward))
         .route("/api/android/browser/search", post(parity::android_forward))
         // Governance & Skills
+        .route("/api/maintenance/retention/status", get(crate::retention_scheduler::retention_status))
+        .route("/api/maintenance/retention", post(crate::retention_scheduler::retention_run))
         .route("/api/skills", get(plugins::skills_list))
         .route("/api/safety-guard", get(plugins::safety_guard_status).put(plugins::safety_guard_status))
         // Live mtime-aware static UI serving
