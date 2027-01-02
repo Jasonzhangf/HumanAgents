@@ -63,6 +63,7 @@ test('document start publishes the active and saved addresses only on the select
       supportsZTermRelay: true,
       supportsNetworkLifecycle: true,
       supportsUiBundleOta: true,
+      supportsSessionCache: true,
       nativeHapOtaSupported: false,
     },
     preferences: {

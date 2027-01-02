@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="3b3e4d6e78b4aa0b" />
+  <meta name="ha-ui-build-id" content="bbf3ed3c38855c18" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2366,6 +2366,638 @@
       }
     }
 
+    // Shared declarative cache contract mirroring `clients/harmony/.../session-cache-policy.ts`.
+    const SESSION_CACHE_LIMITS = Object.freeze({
+      maxSessions: 50,
+      maxMessagesPerSession: 80,
+      maxTotalBytes: 4 * 1024 * 1024,
+      maxSessionBytes: 192 * 1024,
+      maxSummaryBytes: 256 * 1024,
+      maxAgeMs: 14 * 24 * 3600 * 1000,
+    });
+    const SESSION_CACHE_SYNC_RULES = Object.freeze([
+      { isOlder: true, mode: 'older', limit: 25, includeTasks: false },
+      { isOlder: false, canIncremental: true, mode: 'incremental', limit: 30, includeTasks: false },
+      { mode: 'tail', limit: 20, includeTasks: true, activeTasksOnly: true, taskLimit: 12 },
+    ]);
+    const SESSION_CACHE_LS_PREFIX = 'ha.v2.sessionCache.v1';
+    const SESSION_CACHE_IDB_NAME = 'ha_session_cache_v1';
+
+    function currentCacheEndpoint() {
+      const raw = activeDirectEndpoint || readStored(DAEMON_URL_KEY) || (window.location?.origin && /^https?:\/\//i.test(window.location.origin) ? window.location.origin : '');
+      const clean = String(raw || '').trim().replace(/\/+$/, '').toLowerCase();
+      return clean || 'local';
+    }
+
+    function normalizeCacheKey(endpoint, agentKey, sessionId) {
+      const ep = String(endpoint || 'local').trim().replace(/\/+$/, '').toLowerCase() || 'local';
+      const ak = String(agentKey || '').trim() || 'global:ceo';
+      const sid = String(sessionId || '').trim() || 'main';
+      return `${ep}\u001f${ak}\u001f${sid}`;
+    }
+
+    function selectCacheSyncRule(isOlder, cachedLatestSeq) {
+      const canIncremental = !isOlder && Number(cachedLatestSeq) > 0;
+      for (let i = 0; i < SESSION_CACHE_SYNC_RULES.length; i += 1) {
+        const r = SESSION_CACHE_SYNC_RULES[i];
+        if (r.isOlder !== undefined && r.isOlder !== isOlder) continue;
+        if (r.canIncremental !== undefined && r.canIncremental !== canIncremental) continue;
+        return r;
+      }
+      return SESSION_CACHE_SYNC_RULES[SESSION_CACHE_SYNC_RULES.length - 1];
+    }
+
+    function mergeCachedMessages(existingEntry, input, prependOlder) {
+      const existingMsgs = Array.isArray(existingEntry?.messages) ? existingEntry.messages : [];
+      const incomingMsgs = Array.isArray(input?.messages) ? input.messages : [];
+      const isIncremental = !prependOlder && Boolean(input?.incremental);
+      const rawList = prependOlder
+        ? [...incomingMsgs, ...existingMsgs]
+        : isIncremental
+          ? [...existingMsgs, ...incomingMsgs]
+          : [...incomingMsgs];
+      const byKey = new Map();
+      const order = [];
+      for (let i = 0; i < rawList.length; i += 1) {
+        const m = rawList[i];
+        if (!m || typeof m !== 'object') continue;
+        const seqNum = Number(m.seq);
+        const key = Number.isFinite(seqNum) && seqNum > 0
+          ? `seq:${Math.floor(seqNum)}`
+          : (typeof m.id === 'string' && m.id ? `id:${m.id}` : `idx:${i}`);
+        if (!byKey.has(key)) order.push(key);
+        byKey.set(key, m);
+      }
+      let merged = order.map((k) => byKey.get(k)).filter(Boolean);
+      merged.sort((a, b) => {
+        const sa = Number(a?.seq) || 0;
+        const sb = Number(b?.seq) || 0;
+        return (sa > 0 && sb > 0) ? (sa - sb) : 0;
+      });
+      let hasMoreBefore = prependOlder
+        ? Boolean(input?.hasMoreBefore)
+        : isIncremental
+          ? Boolean(existingEntry?.hasMoreBefore)
+          : Boolean(input?.hasMoreBefore);
+      if (merged.length > SESSION_CACHE_LIMITS.maxMessagesPerSession) {
+        merged = merged.slice(merged.length - SESSION_CACHE_LIMITS.maxMessagesPerSession);
+        hasMoreBefore = true;
+      }
+      let approxBytes = JSON.stringify(merged).length;
+      while (merged.length > 1 && approxBytes > SESSION_CACHE_LIMITS.maxSessionBytes) {
+        merged = merged.slice(Math.max(1, Math.floor(merged.length / 4)));
+        hasMoreBefore = true;
+        approxBytes = JSON.stringify(merged).length;
+      }
+      let minSeq = Number.MAX_SAFE_INTEGER;
+      let maxSeq = 0;
+      for (const m of merged) {
+        const s = Number(m?.seq) || 0;
+        if (s > 0) {
+          if (s < minSeq) minSeq = s;
+          if (s > maxSeq) maxSeq = s;
+        }
+      }
+      const fallbackEarliest = Number(input?.earliestSeq ?? input?.oldestSeq ?? existingEntry?.earliestSeq ?? 0) || 0;
+      const fallbackLatest = Math.max(Number(input?.latestSeq || 0), Number(existingEntry?.latestSeq || 0));
+      return {
+        endpoint: String(input.endpoint || 'local'),
+        agentKey: String(input.agentKey || 'global:ceo'),
+        sessionId: String(input.sessionId || 'main'),
+        earliestSeq: minSeq < Number.MAX_SAFE_INTEGER ? minSeq : fallbackEarliest,
+        latestSeq: maxSeq > 0 ? Math.max(maxSeq, fallbackLatest) : fallbackLatest,
+        hasMoreBefore,
+        messages: merged,
+        cachedAt: Number(input.nowMs || Date.now()),
+        approxBytes,
+      };
+    }
+
+    const SessionCacheClient = {
+      memSessions: new Map(),
+      memSummaries: new Map(),
+      idb: null,
+      preloaded: false,
+
+      hasHarmonyNative() {
+        return Boolean(window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function');
+      },
+
+      openIdb() {
+        if (this.idb) return Promise.resolve(this.idb);
+        if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+        return new Promise((resolve) => {
+          let settled = false;
+          const finish = (db) => { if (!settled) { settled = true; this.idb = db; resolve(db); } };
+          const timer = setTimeout(() => finish(null), 500);
+          try {
+            const req = indexedDB.open(SESSION_CACHE_IDB_NAME, 1);
+            req.onupgradeneeded = () => {
+              const db = req.result;
+              if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'cacheKey' });
+              if (!db.objectStoreNames.contains('summaries')) db.createObjectStore('summaries', { keyPath: 'endpoint' });
+            };
+            req.onsuccess = () => { clearTimeout(timer); finish(req.result); };
+            req.onerror = () => { clearTimeout(timer); finish(null); };
+          } catch {
+            clearTimeout(timer);
+            finish(null);
+          }
+        });
+      },
+
+      async preload(_endpoint) {
+        if (this.preloaded || this.hasHarmonyNative()) {
+          this.preloaded = true;
+          return;
+        }
+        const now = Date.now();
+        this.loadLocalStorageFallback(now);
+        const db = await this.openIdb();
+        if (!db) {
+          this.preloaded = true;
+          return;
+        }
+        await new Promise((resolve) => {
+          try {
+            const tx = db.transaction(['sessions', 'summaries'], 'readonly');
+            const sReq = tx.objectStore('sessions').getAll();
+            sReq.onsuccess = () => {
+              const rows = Array.isArray(sReq.result) ? sReq.result : [];
+              for (const row of rows) {
+                if (!row || !row.cacheKey) continue;
+                if (now - (Number(row.cachedAt) || 0) > SESSION_CACHE_LIMITS.maxAgeMs) {
+                  this.deleteFromIdb(row.cacheKey);
+                  continue;
+                }
+                this.memSessions.set(row.cacheKey, row);
+              }
+            };
+            const mReq = tx.objectStore('summaries').getAll();
+            mReq.onsuccess = () => {
+              const rows = Array.isArray(mReq.result) ? mReq.result : [];
+              for (const row of rows) {
+                if (!row || !row.endpoint) continue;
+                if (now - (Number(row.cachedAt) || 0) > SESSION_CACHE_LIMITS.maxAgeMs) {
+                  this.deleteSummaryFromIdb(row.endpoint);
+                  continue;
+                }
+                this.memSummaries.set(row.endpoint, row);
+              }
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch {
+            resolve();
+          }
+        });
+        this.preloaded = true;
+      },
+
+      loadLocalStorageFallback(now = Date.now()) {
+        try {
+          const rawIdx = window.localStorage?.getItem(`${SESSION_CACHE_LS_PREFIX}.index`);
+          if (!rawIdx) return;
+          const idx = JSON.parse(rawIdx);
+          if (!idx || !idx.slots || typeof idx.slots !== 'object' || !Array.isArray(idx.order)) return;
+          const liveOrder = [];
+          const liveSlots = {};
+          let dirty = false;
+          for (const cacheKey of idx.order) {
+            const slotId = idx.slots[cacheKey];
+            if (!slotId) { dirty = true; continue; }
+            const storageKey = `${SESSION_CACHE_LS_PREFIX}.s.${slotId}`;
+            const rawEntry = window.localStorage?.getItem(storageKey);
+            if (!rawEntry) { dirty = true; continue; }
+            const entry = JSON.parse(rawEntry);
+            if (!entry || !entry.cacheKey || now - (Number(entry.cachedAt) || 0) > SESSION_CACHE_LIMITS.maxAgeMs) {
+              window.localStorage?.removeItem(storageKey);
+              dirty = true;
+              continue;
+            }
+            liveSlots[entry.cacheKey] = slotId;
+            liveOrder.push(entry.cacheKey);
+            this.memSessions.set(entry.cacheKey, entry);
+          }
+          if (dirty) {
+            const nextSlotId = Number(idx.nextSlotId) >= 1 ? Math.floor(Number(idx.nextSlotId)) : 1;
+            window.localStorage?.setItem(
+              `${SESSION_CACHE_LS_PREFIX}.index`,
+              JSON.stringify({ nextSlotId, slots: liveSlots, order: liveOrder }),
+            );
+          }
+        } catch {}
+      },
+
+      persistLocalStorageSession(cacheKey, record) {
+        try {
+          const rawIdx = window.localStorage?.getItem(`${SESSION_CACHE_LS_PREFIX}.index`);
+          const parsed = rawIdx ? JSON.parse(rawIdx) : null;
+          let nextSlotId = parsed && Number(parsed.nextSlotId) >= 1 ? Math.floor(Number(parsed.nextSlotId)) : 1;
+          const slots = parsed && parsed.slots && typeof parsed.slots === 'object' ? { ...parsed.slots } : {};
+          const order = parsed && Array.isArray(parsed.order) ? parsed.order.filter((k) => k !== cacheKey) : [];
+          let slotId = slots[cacheKey];
+          if (!slotId) {
+            slotId = nextSlotId;
+            nextSlotId += 1;
+            slots[cacheKey] = slotId;
+          }
+          window.localStorage?.setItem(`${SESSION_CACHE_LS_PREFIX}.s.${slotId}`, JSON.stringify(record));
+          order.push(cacheKey);
+          while (order.length > SESSION_CACHE_LIMITS.maxSessions) {
+            const droppedKey = order.shift();
+            const droppedSlot = droppedKey ? slots[droppedKey] : null;
+            if (droppedKey) delete slots[droppedKey];
+            if (droppedSlot) window.localStorage?.removeItem(`${SESSION_CACHE_LS_PREFIX}.s.${droppedSlot}`);
+          }
+          window.localStorage?.setItem(
+            `${SESSION_CACHE_LS_PREFIX}.index`,
+            JSON.stringify({ nextSlotId, slots, order }),
+          );
+        } catch {}
+      },
+
+      deleteSummaryFromIdb(endpoint) {
+        if (!this.idb) return;
+        try {
+          const tx = this.idb.transaction(['summaries'], 'readwrite');
+          tx.objectStore('summaries').delete(endpoint);
+        } catch {}
+      },
+
+      enforceMemLru(protectedKey) {
+        const now = Date.now();
+        let totalBytes = 0;
+        const list = [];
+        for (const [k, v] of this.memSessions.entries()) {
+          if (k !== protectedKey && now - (Number(v.cachedAt) || 0) > SESSION_CACHE_LIMITS.maxAgeMs) {
+            this.memSessions.delete(k);
+            this.deleteFromIdb(k);
+            continue;
+          }
+          totalBytes += Number(v.approxBytes) || 0;
+          list.push([k, v]);
+        }
+        list.sort((a, b) => (Number(a[1].lastAccessAt || a[1].cachedAt) || 0) - (Number(b[1].lastAccessAt || b[1].cachedAt) || 0));
+        let count = list.length;
+        for (const [k, v] of list) {
+          if (count <= SESSION_CACHE_LIMITS.maxSessions && totalBytes <= SESSION_CACHE_LIMITS.maxTotalBytes) break;
+          if (k === protectedKey) continue;
+          this.memSessions.delete(k);
+          this.deleteFromIdb(k);
+          count -= 1;
+          totalBytes -= Number(v.approxBytes) || 0;
+        }
+      },
+
+      deleteFromIdb(cacheKey) {
+        if (!this.idb) return;
+        try {
+          const tx = this.idb.transaction(['sessions'], 'readwrite');
+          tx.objectStore('sessions').delete(cacheKey);
+        } catch {}
+      },
+
+      getSession(endpoint, agentKey, sessionId) {
+        const cacheKey = normalizeCacheKey(endpoint, agentKey, sessionId);
+        if (this.memSessions.has(cacheKey)) {
+          const hit = this.memSessions.get(cacheKey);
+          hit.lastAccessAt = Date.now();
+          return hit;
+        }
+        if (this.hasHarmonyNative()) {
+          const res = callHarmonyBridge({
+            action: 'sessionCacheGet',
+            endpoint,
+            agentKey,
+            sessionId,
+          });
+          if (res && res.ok && res.entry && typeof res.entry === 'object') {
+            this.memSessions.set(cacheKey, { ...res.entry, cacheKey, lastAccessAt: Date.now() });
+            return res.entry;
+          }
+          return null;
+        }
+        return null;
+      },
+
+      putSession(input, prependOlder) {
+        const endpoint = String(input.endpoint || currentCacheEndpoint());
+        const agentKey = String(input.agentKey || 'global:ceo');
+        const sessionId = String(input.sessionId || 'main');
+        const cacheKey = normalizeCacheKey(endpoint, agentKey, sessionId);
+        const nowMs = Date.now();
+        if (this.hasHarmonyNative()) {
+          const res = callHarmonyBridge({
+            action: 'sessionCachePut',
+            payloadJson: JSON.stringify({
+              endpoint,
+              agentKey,
+              sessionId,
+              messages: Array.isArray(input.messages) ? input.messages : [],
+              latestSeq: Number(input.latestSeq || 0),
+              earliestSeq: Number(input.earliestSeq ?? input.oldestSeq ?? 0),
+              hasMoreBefore: Boolean(input.hasMoreBefore),
+              incremental: Boolean(input.incremental),
+              prependOlder: Boolean(prependOlder),
+              nowMs,
+            }),
+          });
+          if (res && res.ok && res.entry) {
+            this.memSessions.set(cacheKey, { ...res.entry, cacheKey, lastAccessAt: nowMs });
+            this.enforceMemLru(cacheKey);
+            return res.entry;
+          }
+        }
+        const existing = this.memSessions.get(cacheKey) || null;
+        const merged = mergeCachedMessages(existing, { ...input, endpoint, agentKey, sessionId, nowMs }, Boolean(prependOlder));
+        const record = { ...merged, cacheKey, lastAccessAt: nowMs };
+        this.memSessions.set(cacheKey, record);
+        this.enforceMemLru(cacheKey);
+        if (this.idb) {
+          try {
+            const tx = this.idb.transaction(['sessions'], 'readwrite');
+            tx.objectStore('sessions').put(record);
+          } catch {}
+        } else {
+          this.persistLocalStorageSession(cacheKey, record);
+        }
+        return record;
+      },
+
+      getSummaries(endpoint) {
+        const ep = String(endpoint || currentCacheEndpoint()).trim().replace(/\/+$/, '').toLowerCase() || 'local';
+        if (this.memSummaries.has(ep)) return this.memSummaries.get(ep);
+        if (this.hasHarmonyNative()) {
+          const res = callHarmonyBridge({ action: 'sessionCacheGetSummaries', endpoint: ep });
+          if (res && res.ok && res.summaries) {
+            this.memSummaries.set(ep, res.summaries);
+            return res.summaries;
+          }
+        }
+        try {
+          const raw = window.localStorage?.getItem(`${SESSION_CACHE_LS_PREFIX}.sum.${encodeURIComponent(ep)}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            this.memSummaries.set(ep, parsed);
+            return parsed;
+          }
+        } catch {}
+        return null;
+      },
+
+      putSummaries(endpoint, patch) {
+        const ep = String(endpoint || currentCacheEndpoint()).trim().replace(/\/+$/, '').toLowerCase() || 'local';
+        if (this.hasHarmonyNative()) {
+          const res = callHarmonyBridge({
+            action: 'sessionCachePutSummaries',
+            endpoint: ep,
+            payloadJson: JSON.stringify(patch || {}),
+          });
+          if (res && res.ok && res.summaries) {
+            this.memSummaries.set(ep, res.summaries);
+            return res.summaries;
+          }
+        }
+        const prev = this.memSummaries.get(ep) || { endpoint: ep, workspaces: null, sessionsByAgent: {} };
+        const merged = {
+          endpoint: ep,
+          workspaces: patch.workspaces !== undefined ? patch.workspaces : prev.workspaces,
+          sessionsByAgent: patch.sessionsByAgent
+            ? { ...(prev.sessionsByAgent || {}), ...patch.sessionsByAgent }
+            : (prev.sessionsByAgent || {}),
+          cachedAt: Date.now(),
+        };
+        const raw = JSON.stringify(merged);
+        if (raw.length > SESSION_CACHE_LIMITS.maxSummaryBytes) {
+          merged.sessionsByAgent = {};
+        }
+        this.memSummaries.set(ep, merged);
+        if (this.idb) {
+          try {
+            const tx = this.idb.transaction(['summaries'], 'readwrite');
+            tx.objectStore('summaries').put(merged);
+          } catch {}
+        } else {
+          try {
+            window.localStorage?.setItem(`${SESSION_CACHE_LS_PREFIX}.sum.${encodeURIComponent(ep)}`, JSON.stringify(merged));
+          } catch {}
+        }
+        return merged;
+      },
+    };
+
+    function parseChatHistoryEffectParams(urlStr) {
+      try {
+        const u = new URL(urlStr, 'http://localhost');
+        return {
+          isChatHistory: u.pathname.endsWith('/api/chat/history'),
+          agentKey: u.searchParams.get('agentKey') || 'global:ceo',
+          sessionId: u.searchParams.get('sessionId') || 'main',
+          hasSinceSeq: u.searchParams.has('sinceSeq'),
+          hasBeforeSeq: u.searchParams.has('beforeSeq'),
+          url: u,
+        };
+      } catch {
+        return { isChatHistory: false, agentKey: '', sessionId: '', hasSinceSeq: false, hasBeforeSeq: false, url: null };
+      }
+    }
+
+    function rewriteChatEffectFromCache(effect, applyLiveDiff = true) {
+      if (!effect || !effect.request || String(effect.request.method || 'GET').toUpperCase() !== 'GET') return effect;
+      const tag = String(effect.tag || '');
+      const isChatOlder = tag.startsWith('chat_older:');
+      const isChat = tag.startsWith('chat:');
+      if (!isChat && !isChatOlder) return effect;
+      const parsed = parseChatHistoryEffectParams(effect.request.url);
+      if (!parsed.isChatHistory || !parsed.url) return effect;
+      if (isChatOlder) {
+        if (parsed.url.searchParams.has('includeTasks')) return effect;
+        parsed.url.searchParams.set('includeTasks', 'false');
+        const nextUrl = `${parsed.url.origin}${parsed.url.pathname}${parsed.url.search}`;
+        const finalUrl = effect.request.url.startsWith('http') ? nextUrl : `${parsed.url.pathname}${parsed.url.search}`;
+        return {
+          ...effect,
+          request: {
+            ...effect.request,
+            url: finalUrl,
+          },
+        };
+      }
+      if (parsed.hasSinceSeq || parsed.hasBeforeSeq) return effect;
+      const ep = currentCacheEndpoint();
+      const cached = SessionCacheClient.getSession(ep, parsed.agentKey, parsed.sessionId);
+      if (!cached || !(Number(cached.latestSeq) > 0) || !Array.isArray(cached.messages) || cached.messages.length === 0) {
+        return effect;
+      }
+      if (wasmExports) {
+        const cacheBody = JSON.stringify({
+          sessionId: parsed.sessionId,
+          oldestSeq: Number(cached.earliestSeq || 0),
+          latestSeq: Number(cached.latestSeq || 0),
+          hasMoreBefore: Boolean(cached.hasMoreBefore),
+          incremental: false,
+          messages: cached.messages,
+        });
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action: {
+            act: 'ingest_http_response',
+            tag: `chat:${parsed.agentKey}`,
+            status_code: 200,
+            content_type: 'application/json',
+            body: cacheBody,
+          },
+          include_shell_html: false,
+          include_shell_diff: Boolean(applyLiveDiff),
+        });
+        if (applyLiveDiff && res && res.ok && res.payload?.shellDiff) {
+          applyShellDiff(res.payload.shellDiff, false);
+        }
+      }
+      const rule = selectCacheSyncRule(false, cached.latestSeq);
+      parsed.url.searchParams.set('sinceSeq', String(cached.latestSeq));
+      parsed.url.searchParams.set('limit', String(rule.limit));
+      parsed.url.searchParams.set('includeTasks', String(rule.includeTasks));
+      parsed.url.searchParams.delete('activeTasksOnly');
+      parsed.url.searchParams.delete('taskLimit');
+      const nextUrl = `${parsed.url.origin}${parsed.url.pathname}${parsed.url.search}`;
+      const finalUrl = effect.request.url.startsWith('http') ? nextUrl : `${parsed.url.pathname}${parsed.url.search}`;
+      return {
+        ...effect,
+        request: {
+          ...effect.request,
+          url: finalUrl,
+        },
+      };
+    }
+
+    // Declarative HTTP tag -> cache writer dispatch table.
+    const CACHE_PERSIST_RULES = Object.freeze([
+      {
+        match: (tag) => tag.startsWith('chat:') || tag.startsWith('chat_older:'),
+        apply: (ep, tag, rawUrl, parsed) => {
+          if (!parsed || !Array.isArray(parsed.messages)) return;
+          const urlMeta = parseChatHistoryEffectParams(rawUrl);
+          const agentKey = parsed.agentKey || urlMeta.agentKey || tag.replace(/^chat(_older)?:/, '');
+          const sessionId = parsed.sessionId || urlMeta.sessionId || 'main';
+          const prependOlder = tag.startsWith('chat_older:') || urlMeta.hasBeforeSeq;
+          SessionCacheClient.putSession({
+            endpoint: ep,
+            agentKey,
+            sessionId,
+            messages: parsed.messages,
+            latestSeq: parsed.latestSeq || 0,
+            earliestSeq: parsed.earliestSeq ?? parsed.oldestSeq ?? 0,
+            hasMoreBefore: Boolean(parsed.hasMoreBefore),
+            incremental: Boolean(parsed.incremental || urlMeta.hasSinceSeq),
+          }, prependOlder);
+          if (Array.isArray(parsed.sessions) && parsed.sessions.length > 0) {
+            SessionCacheClient.putSummaries(ep, { sessionsByAgent: { [agentKey]: parsed.sessions } });
+          }
+        },
+      },
+      {
+        match: (tag) => tag === 'workspaces',
+        apply: (ep, _tag, _rawUrl, parsed) => {
+          if (parsed && typeof parsed === 'object') {
+            SessionCacheClient.putSummaries(ep, { workspaces: parsed });
+          }
+        },
+      },
+      {
+        match: (tag) => tag === 'agent_sessions' || tag.startsWith('agent_sessions:'),
+        apply: (ep, tag, _rawUrl, parsed) => {
+          const map = {};
+          const byAgent = parsed && (parsed.byAgent || parsed.sessionsByAgent);
+          if (byAgent && typeof byAgent === 'object') {
+            Object.assign(map, byAgent);
+          } else if (parsed && Array.isArray(parsed.sessions)) {
+            const ak = tag.includes(':') ? tag.slice(tag.indexOf(':') + 1) : (parsed.agentKey || 'global:ceo');
+            map[ak] = parsed.sessions;
+          }
+          if (Object.keys(map).length > 0) {
+            SessionCacheClient.putSummaries(ep, { sessionsByAgent: map });
+          }
+        },
+      },
+    ]);
+
+    function persistCacheFromHttpResponse(tag, rawUrl, statusCode, bodyText) {
+      if (statusCode !== 200 || !bodyText) return;
+      const rule = CACHE_PERSIST_RULES.find((r) => r.match(tag));
+      if (!rule) return;
+      try {
+        rule.apply(currentCacheEndpoint(), tag, rawUrl, JSON.parse(bodyText));
+      } catch {
+        // Ignore malformed payloads or storage quota errors.
+      }
+    }
+
+    function hydrateCachedBootstrapState(bootRes) {
+      if (!wasmExports) return bootRes;
+      let hydratedAny = false;
+      const ep = currentCacheEndpoint();
+      const summaries = SessionCacheClient.getSummaries(ep);
+      if (summaries) {
+        if (summaries.workspaces && typeof summaries.workspaces === 'object') {
+          const wsRes = callWasm({
+            cmd: 'dispatch_action',
+            action: {
+              act: 'ingest_http_response',
+              tag: 'workspaces',
+              status_code: 200,
+              content_type: 'application/json',
+              body: JSON.stringify(summaries.workspaces),
+            },
+            include_shell_html: false,
+            include_shell_diff: false,
+          });
+          if (wsRes && wsRes.ok) hydratedAny = true;
+        }
+        if (summaries.sessionsByAgent && typeof summaries.sessionsByAgent === 'object' && Object.keys(summaries.sessionsByAgent).length > 0) {
+          const sessRes = callWasm({
+            cmd: 'dispatch_action',
+            action: {
+              act: 'ingest_http_response',
+              tag: 'agent_sessions',
+              status_code: 200,
+              content_type: 'application/json',
+              body: JSON.stringify({ byAgent: summaries.sessionsByAgent }),
+            },
+            include_shell_html: false,
+            include_shell_diff: false,
+          });
+          if (sessRes && sessRes.ok) hydratedAny = true;
+        }
+      }
+      let nextEffects = bootRes && bootRes.payload && Array.isArray(bootRes.payload.httpEffects)
+        ? bootRes.payload.httpEffects
+        : [];
+      if (nextEffects.length > 0) {
+        nextEffects = nextEffects.map((ef) => {
+          const rewritten = rewriteChatEffectFromCache(ef, false);
+          if (rewritten !== ef) hydratedAny = true;
+          return rewritten;
+        });
+      }
+      if (!bootRes || !bootRes.payload) return bootRes;
+      const nextPayload = {
+        ...bootRes.payload,
+        httpEffects: nextEffects,
+      };
+      if (hydratedAny) {
+        const freshShell = callWasm({ cmd: 'render_shell' });
+        if (freshShell && freshShell.ok && freshShell.payload && freshShell.payload.html) {
+          nextPayload.shellHtml = freshShell.payload.html;
+        }
+      }
+      return {
+        ...bootRes,
+        payload: nextPayload,
+      };
+    }
+
     function callWasm(cmdObj) {
       if (!wasmExports) return null;
       const payloadObj = cmdObj && typeof cmdObj === 'object' && cmdObj.now_ms == null
@@ -3589,10 +4221,13 @@
 
     async function runHttpEffect(effect) {
       if (!effect || !effect.request) return;
-      const req = effect.request;
-      const method = String(req.method || 'GET').toUpperCase();
+      const method = String(effect.request.method || 'GET').toUpperCase();
       const isGet = method === 'GET';
       const tag = String(effect.tag || '');
+      if (isGet && (tag.startsWith('chat:') || tag.startsWith('chat_older:'))) {
+        effect = rewriteChatEffectFromCache(effect);
+      }
+      const req = effect.request;
 
       if (isGet && tag) {
         if (inFlightGets.has(tag)) {
@@ -3660,6 +4295,7 @@
         if (res.ok) {
           if (isChatTag) chatRetryCounts.delete(tag);
           if (activeTransportMode !== 'zterm-relay') markDirectTransportOnline();
+          persistCacheFromHttpResponse(tag, req.url, res.status, text);
         } else if (res.status >= 500 && scheduleChatRetry(`HTTP ${res.status}`)) {
           return;
         }
@@ -6659,7 +7295,8 @@
         instance = (await WebAssembly.instantiate(bytes, {})).instance;
       }
       wasmExports = instance.exports;
-      const bootRes = callWasm({
+      await SessionCacheClient.preload(currentCacheEndpoint());
+      const rawBootRes = callWasm({
         cmd: 'boot',
         viewport_width_px: Math.round(window.innerWidth || 1280),
         live_sync: true,
@@ -6669,6 +7306,7 @@
         bearer_token: readStored(DAEMON_TOKEN_KEY),
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });
+      const bootRes = hydrateCachedBootstrapState(rawBootRes);
       processWasmResponse(bootRes, false);
       callWasm({ cmd: 'render_shell_diff' });
       if (initialDebug) {

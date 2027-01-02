@@ -67,6 +67,11 @@ const HARMONY_SUPPORTED_ACTIONS = new Set([
   'rollbackUiOta',
   'applyPendingUiOta',
   'takeInboundItem',
+  'sessionCacheGet',
+  'sessionCachePut',
+  'sessionCacheGetSummaries',
+  'sessionCachePutSummaries',
+  'sessionCacheEvict',
 ]);
 
 export function postBridgeCommand(command) {
