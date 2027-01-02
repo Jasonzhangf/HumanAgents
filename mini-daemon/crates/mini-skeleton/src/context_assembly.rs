@@ -9,7 +9,7 @@ use crate::turn_telemetry::{append_journal_kv, truncate_chars};
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use mini_config::{
     CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
-    CompressedCheckpoint, JournalEntry, MemoryEntryStatus, MessageRole, ModelMessage, TaskStatus,
+    CompressedCheckpoint, JournalEntry, MessageRole, ModelMessage, TaskStatus,
     CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
@@ -225,27 +225,7 @@ fn load_checkpoints_for_context(rt: &MiniRuntime, task_id: &str, entries: &[Jour
         .collect()
 }
 
-fn build_memory_reference_message(rt: &MiniRuntime, project_id: Option<&str>) -> Option<String> {
-    let snap = rt.store.snapshot();
-    let lines: Vec<String> = snap
-        .memory
-        .values()
-        .filter(|m| m.status == MemoryEntryStatus::Approved)
-        .filter(|m| match (project_id, m.project_id.as_deref()) {
-            (Some(pid), Some(mp)) => pid == mp,
-            (_, None) => true,
-            (None, Some(_)) => false,
-        })
-        .map(|m| format!("- [{}] {}", m.title.trim(), truncate_chars(m.content.trim(), 240)))
-        .collect();
-    if lines.is_empty() {
-        return None;
-    }
-    let body = truncate_chars(&lines.join("\n"), MAX_MEMORY_REF_CHARS);
-    Some(format!("<project-memory-reference>\n{body}\n</project-memory-reference>"))
-}
-
-fn build_persona_and_user_reference_message(role: &str) -> Option<String> {
+fn build_persona_and_user_reference_message(data_root: &Path, role: &str) -> Option<String> {
     if !mini_config::role_includes_persona_profile(role) {
         return None;
     }
@@ -262,18 +242,11 @@ fn build_persona_and_user_reference_message(role: &str) -> Option<String> {
             ));
         }
     }
-    for user_rel in [".humanagent/USER.md", ".codex/USER.md"] {
-        let up = home_path.join(user_rel);
-        if let Ok(raw) = fs::read_to_string(&up) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                parts.push(format!(
-                    "## 用户偏好与沟通习惯 (USER.md)\n{}",
-                    truncate_chars(trimmed, MAX_PERSONA_REF_CHARS)
-                ));
-                break;
-            }
-        }
+    if let Some(user_md) = crate::memory_ops::resolve_user_profile_md(data_root, home_path) {
+        parts.push(format!(
+            "## 用户偏好与沟通习惯 (USER.md)\n{}",
+            truncate_chars(&user_md, MAX_PERSONA_REF_CHARS)
+        ));
     }
     if parts.is_empty() {
         None
@@ -477,10 +450,16 @@ pub fn assemble_or_resume_turn_context(
         extra: BTreeMap::new(),
     });
     if req.scripted_steps.is_empty() {
-        if let Some(mem_ref) = build_memory_reference_message(rt, req.project_id.as_deref()) {
+        if let Some(mem_ref) = crate::memory_ops::build_l1_memory_reference_message(
+            rt,
+            req.project_id.as_deref(),
+            MAX_MEMORY_REF_CHARS,
+        ) {
             messages.push(user_msg(mem_ref));
         }
-        if let Some(persona_ref) = build_persona_and_user_reference_message(&req.role) {
+        if let Some(persona_ref) =
+            build_persona_and_user_reference_message(rt.data_root(), &req.role)
+        {
             messages.push(user_msg(persona_ref));
         }
         if let Some(cp_ref) = build_checkpoints_reference_message(&checkpoints, &entries) {

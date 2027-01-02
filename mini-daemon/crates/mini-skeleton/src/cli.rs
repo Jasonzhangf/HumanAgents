@@ -25,6 +25,9 @@ pub struct CliArgs {
     pub plugins_dir: Option<PathBuf>,
     pub watch_declarative: bool,
     pub auto_load_plugins: bool,
+    pub cold_tasks_dir: Option<PathBuf>,
+    pub dry_run: bool,
+    pub advance_watermark: bool,
     pub rest: Vec<String>,
 }
 
@@ -54,6 +57,9 @@ impl CliArgs {
         let mut plugins_dir: Option<PathBuf> = None;
         let mut watch_declarative = false;
         let mut auto_load_plugins: Option<bool> = None;
+        let mut cold_tasks_dir: Option<PathBuf> = None;
+        let mut dry_run = false;
+        let mut advance_watermark = false;
         let mut rest = Vec::new();
 
         while let Some(arg) = iter.next() {
@@ -96,6 +102,14 @@ impl CliArgs {
                 "--watch-declarative" => watch_declarative = true,
                 "--auto-load-plugins" => auto_load_plugins = Some(true),
                 "--no-auto-load-plugins" => auto_load_plugins = Some(false),
+                "--cold-tasks-dir" => {
+                    let v = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --cold-tasks-dir".to_string())?;
+                    cold_tasks_dir = Some(PathBuf::from(v));
+                }
+                "--dry-run" => dry_run = true,
+                "--advance-watermark" => advance_watermark = true,
                 other => rest.push(other.to_string()),
             }
         }
@@ -119,6 +133,9 @@ impl CliArgs {
             plugins_dir: effective_plugins_dir,
             watch_declarative,
             auto_load_plugins: effective_auto_load,
+            cold_tasks_dir,
+            dry_run,
+            advance_watermark,
             rest,
         })
     }
@@ -139,6 +156,7 @@ pub async fn run_cli(args: CliArgs) -> Result<(), String> {
         "bug" | "bugs" => run_bugs(&args).await,
         "reload" => run_reload(&args).await,
         "rollback" => run_rollback(&args).await,
+        "maintenance" => run_maintenance(&args).await,
         other => Err(format!("unknown subcommand `{other}`")),
     }
 }
@@ -485,4 +503,19 @@ async fn run_reload(args: &CliArgs) -> Result<(), String> {
 
 async fn run_rollback(args: &CliArgs) -> Result<(), String> {
     run_declarative_action(args, true).await
+}
+
+async fn run_maintenance(args: &CliArgs) -> Result<(), String> {
+    let sub = args.rest.first().map(String::as_str).unwrap_or("cleanup");
+    if sub != "cleanup" {
+        return Err(format!("unknown maintenance subcommand `{sub}`"));
+    }
+    let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
+    let res = crate::retention_scheduler::run_maintenance_cleanup(
+        &rt,
+        args.cold_tasks_dir.as_deref(),
+        args.dry_run,
+        args.advance_watermark,
+    )?;
+    print_json(&res)
 }

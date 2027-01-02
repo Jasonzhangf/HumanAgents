@@ -294,6 +294,103 @@ pub fn post_scoped_board_message(
     Ok((saved, woken))
 }
 
+// @table:decisions object=BoardLifecycleKind module=board_ticket
+struct BoardLifecycleKindRule {
+    event: &'static str,
+    kind: &'static str,
+}
+
+const BOARD_LIFECYCLE_KIND_TABLE: &[BoardLifecycleKindRule] = &[
+    BoardLifecycleKindRule { event: "spawn", kind: "assign" },
+    BoardLifecycleKindRule { event: "send_steer", kind: "handoff" },
+    BoardLifecycleKindRule { event: "send_note", kind: "note" },
+    BoardLifecycleKindRule { event: "complete", kind: "done" },
+];
+
+#[derive(Clone, Copy)]
+enum CompletionTargetSlot {
+    Verifier,
+    Worker,
+    Lead,
+}
+
+// @table:decisions object=CompletionRouteBoardRule module=board_ticket
+struct CompletionRouteBoardRule {
+    action: SwarmCompletionRouteAction,
+    kind: &'static str,
+    target_slot: CompletionTargetSlot,
+}
+
+const COMPLETION_ROUTE_BOARD_TABLE: &[CompletionRouteBoardRule] = &[
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyVerifierAndParkWorker, kind: "assign", target_slot: CompletionTargetSlot::Verifier },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyLeadDirect, kind: "done", target_slot: CompletionTargetSlot::Lead },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyLeadVerified, kind: "done", target_slot: CompletionTargetSlot::Lead },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyWorkerRework, kind: "assign", target_slot: CompletionTargetSlot::Worker },
+];
+
+fn short_agent_role(agent_key: &str) -> &str {
+    agent_key
+        .trim()
+        .rsplit_once(':')
+        .map(|(_, role)| role.trim())
+        .filter(|role| !role.is_empty())
+        .or_else(|| {
+            let trimmed = agent_key.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .unwrap_or("worker")
+}
+
+/// Project a `BoardEntry` with both canonical keys and `ha-ui` `parse_swarm_note_entry` keys.
+pub fn project_board_entry_for_ui(entry: &BoardEntry) -> Value {
+    let role = short_agent_role(&entry.author_agent_key);
+    let mut obj = serde_json::to_value(entry).unwrap_or_else(|_| json!({}));
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("text".to_string(), json!(entry.body));
+        map.insert("ts".to_string(), json!(entry.created_at));
+        map.insert("fromName".to_string(), json!(format!("@{role}")));
+        map.insert("fromRole".to_string(), json!(role));
+    }
+    obj
+}
+
+/// Parameters for a mechanical Scoped Board lifecycle auto-post.
+pub(crate) struct BoardLifecycleEvent<'a> {
+    pub(crate) project_id: &'a str,
+    pub(crate) root_task_id: &'a str,
+    pub(crate) from_task_id: Option<&'a str>,
+    pub(crate) author_key: &'a str,
+    pub(crate) target_key: &'a str,
+    pub(crate) lifecycle_event: &'a str,
+    pub(crate) summary: &'a str,
+}
+
+/// Best-effort Scoped Board lifecycle auto-post driven by `BOARD_LIFECYCLE_KIND_TABLE`.
+pub(crate) fn auto_post_board_event_best_effort(rt: &MiniRuntime, ev: BoardLifecycleEvent<'_>) {
+    let kind = appsdk_table_engine::find_rule(BOARD_LIFECYCLE_KIND_TABLE, |r| {
+        r.event == ev.lifecycle_event
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind)
+    .unwrap_or("note");
+    let target_tag = short_agent_role(ev.target_key);
+    let entry = BoardEntry {
+        entry_id: format!("brd-auto-{}", uuid::Uuid::new_v4().simple()),
+        root_task_id: ev.root_task_id.to_string(),
+        from_task_id: ev.from_task_id.map(ToOwned::to_owned),
+        author_agent_key: ev.author_key.to_string(),
+        mentions: vec![ev.target_key.to_string()],
+        kind: kind.to_string(),
+        body: format!("@{target_tag} {}", ev.summary),
+        created_at: now_rfc3339(),
+        ..BoardEntry::default()
+    };
+    if let Err(err) = post_scoped_board_message(rt, "project", ev.project_id, entry) {
+        log_warn(&format!("auto-post board {kind} failed"), err);
+    }
+}
+
 /// Read & filter scoped board messages matching `origin/main` `SwarmBoardQuery`.
 pub fn read_scoped_board_filtered(
     rt: &MiniRuntime,
@@ -403,13 +500,22 @@ pub fn read_scoped_board_filtered(
         json!([])
     };
 
+    let projected_messages: Vec<Value> = filtered.iter().map(project_board_entry_for_ui).collect();
+    let mut latest_notes_by_task = serde_json::Map::new();
+    for (entry, proj) in filtered.iter().zip(projected_messages.iter()) {
+        if let Some(ref fid) = entry.from_task_id {
+            latest_notes_by_task.insert(fid.clone(), proj.clone());
+        }
+    }
+
     Ok(json!({
         "ok": true,
         "scope": scope_key,
         "filter": query.filter.as_deref().unwrap_or("all"),
         "projectId": project_id,
         "head": head,
-        "messages": filtered,
+        "messages": projected_messages,
+        "latestNotesByTask": Value::Object(latest_notes_by_task),
         "roster": roster,
         "screenshots": screenshots,
     }))
@@ -666,16 +772,16 @@ pub fn route_swarm_completion(
     )?;
     let project_id = task.project_id.as_deref().unwrap_or("global");
     let lead = format!("{project_id}:explicit");
-    let (target_agent, kind) = match action {
-        SwarmCompletionRouteAction::NotifyVerifierAndParkWorker => {
-            (live_verifier.unwrap_or(&lead).to_string(), "assign")
-        }
-        SwarmCompletionRouteAction::NotifyLeadDirect => (lead.clone(), "done"),
-        SwarmCompletionRouteAction::NotifyLeadVerified => (lead.clone(), "done"),
-        SwarmCompletionRouteAction::NotifyWorkerRework => {
-            (worker_target.unwrap_or(&lead).to_string(), "assign")
-        }
+    let rule = appsdk_table_engine::find_rule(COMPLETION_ROUTE_BOARD_TABLE, |r| {
+        r.action == action
+    })?
+    .ok_or_else(|| format!("missing completion route board rule for {action:?}"))?;
+    let target_agent = match rule.target_slot {
+        CompletionTargetSlot::Verifier => live_verifier.unwrap_or(&lead).to_string(),
+        CompletionTargetSlot::Worker => worker_target.unwrap_or(&lead).to_string(),
+        CompletionTargetSlot::Lead => lead.clone(),
     };
+    let kind = rule.kind;
     let entry = BoardEntry {
         entry_id: format!("brd-cmp-{}", uuid::Uuid::new_v4().simple()),
         root_task_id: task

@@ -79,6 +79,7 @@ pub async fn settle_dispatched_turn_ok(
         }
         append_ev(rt, &task_id, "task.stopped", BTreeMap::new());
         commit_and_publish(rt, &latest);
+        rt.offload_closed_task_best_effort(&task_id);
         return;
     }
 
@@ -227,6 +228,7 @@ pub async fn settle_dispatched_turn_ok(
         );
         commit_and_publish(rt, &latest);
         rt.handoff_completed_child_to_parent(&latest, "failed", &final_summary);
+        rt.offload_closed_task_best_effort(&task_id);
         rt.queue_notify.notify_one();
         return;
     }
@@ -307,6 +309,7 @@ pub async fn settle_dispatched_turn_ok(
     );
     commit_and_publish(rt, &latest);
     rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
+    rt.offload_closed_task_best_effort(&task_id);
     rt.queue_notify.notify_one();
 }
 

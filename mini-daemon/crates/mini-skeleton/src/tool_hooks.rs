@@ -7,11 +7,11 @@
 //! - Bug 8a: `spawn_child_task_with_meta` rejects empty directive, persists full metadata, wakes pump
 
 use crate::runtime::MiniRuntime;
-use crate::tools::{build_bug_record, SpawnChildRequest, ToolRuntimeHooks};
+use crate::tools::{SpawnChildRequest, ToolRuntimeHooks};
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
-    BugStatus, CheckpointData, EventScope, PendingAsk, TaskCategory, TaskKind, TaskSnapshot,
-    TaskStage, TaskStatus,
+    CheckpointData, EventScope, PendingAsk, TaskCategory, TaskKind, TaskSnapshot, TaskStage,
+    TaskStatus,
 };
 use mini_store::StoreError;
 use serde_json::{json, Value};
@@ -275,6 +275,12 @@ impl MiniRuntime {
         }
         self.sync_active_tasks_index();
         self.publish_task_updated_inline(&updated);
+        if matches!(
+            next_status,
+            Some(TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed)
+        ) {
+            self.offload_closed_task_best_effort(task_id);
+        }
         if next_status == Some(TaskStatus::Queued) {
             self.queue_notify.notify_one();
         }
@@ -470,6 +476,27 @@ impl ToolRuntimeHooks for MiniRuntime {
         }
         self.sync_active_tasks_index();
         self.publish_task_updated_inline(&task);
+        let author_key = self
+            .store
+            .snapshot()
+            .tasks
+            .get(task.parent_task_id.as_deref().unwrap_or(""))
+            .map(|p| p.current_owner.clone())
+            .unwrap_or_else(|| "explicit".to_string());
+        let excerpt: String = task.directive.chars().take(160).collect();
+        let summary = format!("{}: {excerpt}", task.title);
+        crate::board_ticket::auto_post_board_event_best_effort(
+            self,
+            crate::board_ticket::BoardLifecycleEvent {
+                project_id: task.project_id.as_deref().unwrap_or("global"),
+                root_task_id: task.parent_task_id.as_deref().unwrap_or(&task.task_id),
+                from_task_id: task.parent_task_id.as_deref(),
+                author_key: &author_key,
+                target_key: &task.current_owner,
+                lifecycle_event: "spawn",
+                summary: &summary,
+            },
+        );
         self.queue_notify.notify_one();
         Ok(json!({ "task": task }))
     }
@@ -543,6 +570,19 @@ impl ToolRuntimeHooks for MiniRuntime {
             self.queue_notify.notify_one();
             woke = true;
         }
+        let msg_excerpt: String = message.chars().take(160).collect();
+        crate::board_ticket::auto_post_board_event_best_effort(
+            self,
+            crate::board_ticket::BoardLifecycleEvent {
+                project_id: existing.project_id.as_deref().unwrap_or("global"),
+                root_task_id: existing.parent_task_id.as_deref().unwrap_or(target_task_id),
+                from_task_id: Some(target_task_id),
+                author_key: "system",
+                target_key: &existing.current_owner,
+                lifecycle_event: if steer { "send_steer" } else { "send_note" },
+                summary: &msg_excerpt,
+            },
+        );
         Ok(json!({
             "taskId": target_task_id,
             "signaled": signaled,
@@ -569,6 +609,7 @@ impl ToolRuntimeHooks for MiniRuntime {
         }
         self.sync_active_tasks_index();
         self.publish_task_updated_inline(&updated);
+        self.offload_closed_task_best_effort(target_task_id);
         Ok(json!({ "taskId": target_task_id, "signaled": signaled, "status": updated.status }))
     }
 
@@ -698,92 +739,7 @@ impl ToolRuntimeHooks for MiniRuntime {
     }
 
     fn ledger_op(&self, op: &str, args: &Value) -> Result<Value, String> {
-        match op {
-            "bug.list" => Ok(json!({ "bugs": self.store.snapshot().bugs.values().cloned().collect::<Vec<_>>() })),
-            "bug.create" => {
-                let id = args
-                    .get("bugId")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| format!("BUG-{}", uuid::Uuid::new_v4().simple()));
-                let saved = self.append_bug(build_bug_record(id, args))?;
-                Ok(json!({ "bug": saved }))
-            }
-            "bug.update" => {
-                let id = args.get("bugId").and_then(Value::as_str).ok_or("missing `bugId`")?;
-                let mut bug = self
-                    .store
-                    .snapshot()
-                    .bugs
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| build_bug_record(id.to_string(), args));
-                if args.get("status").and_then(Value::as_str) == Some("resolved") {
-                    bug.status = BugStatus::Resolved;
-                }
-                if args.get("status").and_then(Value::as_str) == Some("closed") {
-                    bug.status = BugStatus::Closed;
-                }
-                bug.updated_at = now_rfc3339();
-                Ok(json!({ "bug": self.append_bug(bug)? }))
-            }
-            "memory.list" => Ok(json!({ "memories": self.store.snapshot().memory.values().cloned().collect::<Vec<_>>() })),
-            "workspace.list" => Ok(json!({ "workspaces": self.store.snapshot().workspaces.values().cloned().collect::<Vec<_>>() })),
-            "design.list" => Ok(json!({ "designs": self.store.snapshot().designs.values().cloned().collect::<Vec<_>>() })),
-            "board.list" => {
-                let scope = args.get("projectId").and_then(Value::as_str).unwrap_or("global");
-                let msgs = self.store.read_scoped_board(scope).map_err(|e| e.to_string())?;
-                Ok(json!({ "scope": scope, "messages": msgs }))
-            }
-            "board.post" => {
-                let project_id = args.get("projectId").and_then(Value::as_str).unwrap_or("global");
-                let raw_scope = args.get("scope").and_then(Value::as_str).unwrap_or("project");
-                let entry = mini_config::BoardEntry {
-                    root_task_id: args.get("rootTaskId").and_then(Value::as_str).unwrap_or(project_id).to_string(),
-                    author_agent_key: args.get("author").and_then(Value::as_str).unwrap_or("worker").to_string(),
-                    kind: args.get("kind").and_then(Value::as_str).unwrap_or("post").to_string(),
-                    body: args.get("body").and_then(Value::as_str).unwrap_or("").to_string(),
-                    ..mini_config::BoardEntry::default()
-                };
-                let (saved, woken) = crate::board_ticket::post_scoped_board_message(self, raw_scope, project_id, entry)?;
-                Ok(json!({ "entry": saved, "woken": woken }))
-            }
-            "ticket.list" => {
-                let items = self.store.list_tickets().map_err(|e| e.to_string())?;
-                Ok(json!({ "tickets": items }))
-            }
-            "ticket.get" => {
-                let id = args.get("ticketId").and_then(Value::as_str).ok_or("missing `ticketId`")?;
-                let item = self.store.get_ticket(id).map_err(|e| e.to_string())?;
-                Ok(json!({ "ticket": item }))
-            }
-            "ticket.op" => {
-                let id = args.get("ticketId").and_then(Value::as_str).ok_or("missing `ticketId`")?;
-                let sub = args.get("ticketOp").and_then(Value::as_str).unwrap_or("ticket.update");
-                crate::board_ticket::apply_ticket_op(self, id, sub, args)
-            }
-            op @ ("ticket.create" | "ticket_create" | "ticket.update" | "ticket_update" | "ticket.resolve" | "ticket.reject" | "ticket.close" | "ticket.reopen" | "ticket.triage" | "ticket.start" | "ticket.audit") => {
-                let is_create = matches!(op, "ticket.create" | "ticket_create");
-                let id = args
-                    .get("ticketId")
-                    .or_else(|| args.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string)
-                    .or_else(|| is_create.then(|| format!("tkt-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])))
-                    .ok_or("missing `ticketId`")?;
-                let normalized = match op {
-                    "ticket.create" | "ticket_create" | "ticket_update" => "ticket.update",
-                    other => other,
-                };
-                crate::board_ticket::apply_ticket_op(self, &id, normalized, args)
-            }
-            "bug.dispatch_ticket" => {
-                let id = args.get("bugId").and_then(Value::as_str).ok_or("missing `bugId`")?;
-                crate::board_ticket::dispatch_bug_to_ticket(self, id, args)
-            }
-            other => Err(format!("unsupported ledger.op `{other}`")),
-        }
+        crate::memory_ops::exec_ledger_op(self, op, args)
     }
 }
 
