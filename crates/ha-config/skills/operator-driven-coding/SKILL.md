@@ -38,4 +38,4 @@ Apply all 6 pillars strictly when the workspace declares table/operator governan
 ## 6. Repo-Native Gates & Empirical Proof
 - Run the repository's native governance, lint, type, build, and test gates before delivery.
 - Verify user-visible behavior through the public entry point as a blackbox regression test (never rely only on internal mocks or prose claims).
-- Do not add defensive checks or unrequested edge-case scaffolding outside the real trust boundary.
+- **Hard Ban on Unnecessary Defensive Code & SHA**: Apply one strict rule—**if omitting a check, guard, fallback, or SHA/hash will not collapse or break the system, do NOT add it**. Strictly forbid self-invented SHA/SHA-256 checksums, manifest digests, or tree fingerprints (allowed only when strictly mandated by an external protocol such as OAuth PKCE S256 or webhook HMAC).
