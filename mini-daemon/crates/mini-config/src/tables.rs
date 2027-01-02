@@ -320,7 +320,7 @@ pub enum SidecarPrefixTarget {
     PatrolSchedule,
 }
 
-// @table:protocols id=mini_config.sidecar_method_prefix direction=req_in
+// @table:decisions id=mini_config.sidecar_method_prefix object=SidecarMethod
 pub const SIDECAR_METHOD_PREFIXES: &[PrefixRouteRow<SidecarPrefixTarget>] = &[
     PrefixRouteRow { prefix: b"plugin.", action: SidecarPrefixTarget::PluginLifecycle },
     PrefixRouteRow { prefix: b"backend.", action: SidecarPrefixTarget::BackendExecution },
@@ -329,7 +329,7 @@ pub const SIDECAR_METHOD_PREFIXES: &[PrefixRouteRow<SidecarPrefixTarget>] = &[
     PrefixRouteRow { prefix: b"patrol.", action: SidecarPrefixTarget::PatrolSchedule },
 ];
 
-// @table:protocols id=mini_config.entity_aliases direction=req_in
+// @table:decisions id=mini_config.entity_aliases object=EntityAlias
 pub const ENTITY_ALIASES: &[AliasRow] = &[
     AliasRow { alias: "tasks", canonical: "task" },
     AliasRow { alias: "sessions", canonical: "session" },

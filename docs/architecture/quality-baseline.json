@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29",
+  "generatedAt": "2027-01-02",
   "swallow": {},
   "panics": {},
   "allows": {
@@ -7,5 +7,16 @@
     "crates/ha-types/src/ontology/mod.rs": 1,
     "crates/ha-types/src/ontology/s5_turn_verification.rs": 1
   },
-  "fsEffects": {}
+  "fsEffects": {
+    "mini-daemon/crates/mini-skeleton/src/builtin_skills.rs": 2,
+    "mini-daemon/crates/mini-skeleton/src/cli.rs": 2,
+    "mini-daemon/crates/mini-skeleton/src/declarative_host.rs": 1,
+    "mini-daemon/crates/mini-skeleton/src/http/op_kernel_handlers.rs": 1,
+    "mini-daemon/crates/mini-skeleton/src/plugin_host/mod.rs": 2,
+    "mini-daemon/crates/mini-skeleton/src/plugin_host/sidecar.rs": 4,
+    "mini-daemon/crates/mini-skeleton/src/plugin_host/upgrade.rs": 6,
+    "mini-daemon/crates/mini-skeleton/src/plugin_host/wasm_host.rs": 1,
+    "mini-daemon/crates/mini-skeleton/src/runtime.rs": 2,
+    "mini-daemon/crates/mini-skeleton/src/tools.rs": 1
+  }
 }

@@ -62,3 +62,4 @@ pub use storage_memory_policy::{
     MAX_DOMAIN_MEMORY_TAGS, STORAGE_RETENTION_POLICY_TABLE,
 };
 pub use tables::*;
+pub use tables_dispatch::{NnCodeOpSpec, NN_CODE_OP_TABLE};

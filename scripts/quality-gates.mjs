@@ -19,7 +19,7 @@ const ROOT = process.cwd();
 const BASELINE_PATH = 'docs/architecture/quality-baseline.json';
 const FS_EFFECTORS_DOC = 'docs/architecture/fs-effectors.md';
 
-const RUST_CRATE_DIRS = ['crates'];
+const RUST_CRATE_DIRS = ['crates', 'mini-daemon/crates', 'mini-daemon/plugins'];
 const UI_DIR = 'docs/ui';
 
 function walk(dir, accept, out = []) {
@@ -40,7 +40,12 @@ const read = p => readFileSync(p, 'utf8');
 // Production-only scanner view: test modules and test targets are not runtime code.
 function productionRustFiles(dir) {
   return walk(join(ROOT, dir), f =>
-    f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/tests.rs') && !f.endsWith('/build.rs'),
+    f.endsWith('.rs') &&
+    !f.includes('/tests/') &&
+    !f.endsWith('/tests.rs') &&
+    !f.endsWith('_tests.rs') &&
+    !f.endsWith('/build.rs') &&
+    !f.endsWith('/gate_scanner.rs'),
   );
 }
 
@@ -95,8 +100,11 @@ function scanAllows() {
 // generated inventory doc is the audit surface for "who writes to disk from the runtime".
 function scanFsEffects() {
   const hits = {};
-  const runtimeFiles = walk(join(ROOT, 'crates/ha-runtime/src'), f =>
-    f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/tests.rs'),
+  const runtimeDirs = ['crates/ha-runtime/src', 'mini-daemon/crates/mini-skeleton/src'];
+  const runtimeFiles = runtimeDirs.flatMap(dir =>
+    walk(join(ROOT, dir), f =>
+      f.endsWith('.rs') && !f.includes('/tests/') && !f.endsWith('/tests.rs') && !f.endsWith('_tests.rs'),
+    ),
   );
   const writePattern = /\b(fs::write|fs::create_dir_all|fs::remove_file|fs::remove_dir_all|fs::rename|fs::copy|OpenOptions|File::create)\b/g;
   for (const file of runtimeFiles) {
@@ -109,7 +117,13 @@ function scanFsEffects() {
 // R14 — supply chain: every git dependency must be pinned to a full immutable rev.
 function scanGitDeps() {
   const problems = [];
-  const manifests = ['Cargo.toml', ...walk(join(ROOT, 'crates'), f => f.endsWith('Cargo.toml'))].map(p =>
+  const manifests = [
+    'Cargo.toml',
+    'mini-daemon/Cargo.toml',
+    ...walk(join(ROOT, 'crates'), f => f.endsWith('Cargo.toml')),
+    ...walk(join(ROOT, 'mini-daemon/crates'), f => f.endsWith('Cargo.toml')),
+    ...walk(join(ROOT, 'mini-daemon/plugins'), f => f.endsWith('Cargo.toml')),
+  ].map(p =>
     typeof p === 'string' && p.startsWith('/') ? p : join(ROOT, p),
   );
   for (const manifest of manifests) {
