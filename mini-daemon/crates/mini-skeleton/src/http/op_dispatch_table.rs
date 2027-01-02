@@ -316,6 +316,11 @@ pub(crate) struct OpRouteErrorStatusRule {
 pub(crate) const OP_ROUTE_ERROR_STATUS_TABLE: &[OpRouteErrorStatusRule] = &[
     OpRouteErrorStatusRule { needle: "GATE_REQUIRES_HUMAN", status: StatusCode::FORBIDDEN },
     OpRouteErrorStatusRule { needle: "PERMISSION", status: StatusCode::FORBIDDEN },
+    OpRouteErrorStatusRule { needle: "DISPATCH_HUMAN_CONFIRM_REQUIRED", status: StatusCode::FORBIDDEN },
+    OpRouteErrorStatusRule { needle: "DISPATCH_GUARD_UNKNOWN", status: StatusCode::FORBIDDEN },
+    OpRouteErrorStatusRule { needle: "DISPATCH_TECH_MASTER_OR_HUMAN_REQUIRED", status: StatusCode::FORBIDDEN },
+    OpRouteErrorStatusRule { needle: "DISPATCH_HUMAN_OR_CEO_REQUIRED", status: StatusCode::FORBIDDEN },
+    OpRouteErrorStatusRule { needle: "DISPATCH_HUMAN_OR_SENTINEL_REQUIRED", status: StatusCode::FORBIDDEN },
 ];
 
 pub(crate) fn map_op_route_error_status(err: &str) -> StatusCode {

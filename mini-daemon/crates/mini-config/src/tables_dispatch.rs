@@ -636,6 +636,73 @@ pub const RETENTION_JOURNAL_KIND_TABLE: &[(&str, bool)] = &[
     ("task.resumed", false),
 ];
 
+/// Declarative authorization policy row for every guard name referenced by
+/// `RESOURCE_OP_DISPATCH_TABLE` and `RESOURCE_QUERY_DISPATCH_TABLE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchGuardPolicyRow {
+    pub guard: &'static str,
+    pub requires_human_ui: bool,
+    pub requires_confirmed: bool,
+    pub requires_tech_master_or_human: bool,
+    pub requires_human_or_ceo: bool,
+    pub requires_human_or_sentinel: bool,
+}
+
+const fn guard_row(
+    guard: &'static str,
+    requires_human_ui: bool,
+    requires_confirmed: bool,
+    requires_tech_master_or_human: bool,
+    requires_human_or_ceo: bool,
+    requires_human_or_sentinel: bool,
+) -> DispatchGuardPolicyRow {
+    DispatchGuardPolicyRow {
+        guard,
+        requires_human_ui,
+        requires_confirmed,
+        requires_tech_master_or_human,
+        requires_human_or_ceo,
+        requires_human_or_sentinel,
+    }
+}
+
+// @table:decisions id=mini_config.dispatch_guard_policy object=DispatchGuardPolicyRow
+pub const DISPATCH_GUARD_POLICY_TABLE: &[DispatchGuardPolicyRow] = &[
+    guard_row("agent_scoped", false, false, false, false, false),
+    guard_row("archived_task_only", false, false, false, false, false),
+    guard_row("configured_channel_only", false, false, false, false, false),
+    guard_row("design_approved", false, false, false, false, false),
+    guard_row("design_exists", false, false, false, false, false),
+    guard_row("global_patrol_singleton", false, false, false, false, false),
+    guard_row("host_safety_guard", false, false, false, false, false),
+    guard_row("human_confirmed", true, true, false, false, false),
+    guard_row("human_only", true, false, false, false, false),
+    guard_row("human_or_approver", false, false, false, false, false),
+    guard_row("human_or_ceo", false, false, false, true, false),
+    guard_row("human_or_sentinel", false, false, false, false, true),
+    guard_row("human_or_tech_master", false, false, true, false, false),
+    guard_row("human_ui_only", true, false, false, false, false),
+    guard_row("live_task_only", false, false, false, false, false),
+    guard_row("lkg_available", false, false, false, false, false),
+    guard_row("non_blocking_ticket_fsm", false, false, false, false, false),
+    guard_row("non_main_session", false, false, false, false, false),
+    guard_row("owner_or_human", false, false, false, false, false),
+    guard_row("project_scoped", false, false, false, false, false),
+    guard_row("provider_configured", false, false, false, false, false),
+    guard_row("readonly_fs_browse", false, false, false, false, false),
+    guard_row("readonly_inspect", false, false, false, false, false),
+    guard_row("readonly_query", false, false, false, false, false),
+    guard_row("readonly_review", false, false, false, false, false),
+    guard_row("redacted_vault_readonly", false, false, false, false, false),
+    guard_row("rehearsal_receipt_passed", true, false, false, false, false),
+    guard_row("resumable_task_only", false, false, false, false, false),
+    guard_row("task_exists", false, false, false, false, false),
+    guard_row("tech_master_or_human", false, false, true, false, false),
+    guard_row("terminal_task_only", false, false, false, false, false),
+    guard_row("user_facing_session", false, false, false, false, false),
+    guard_row("workspace_doc_scope", false, false, false, false, false),
+];
+
 /// Look up a `journal.jsonl` event projection rule uniquely via `appsdk_table_engine::find_rule`.
 pub fn lookup_task_journal_event(kind: &str) -> Result<Option<&'static TaskJournalEventRule>, &'static str> {
     appsdk_table_engine::find_rule(TASK_JOURNAL_EVENT_TABLE, |row| row.kind == kind)

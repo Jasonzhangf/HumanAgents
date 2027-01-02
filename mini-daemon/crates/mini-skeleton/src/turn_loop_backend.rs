@@ -1,8 +1,6 @@
 //! Backend plugin invocation and fallback step helper extracted from `turn_loop.rs`.
 
 use crate::dag_executor::{ProviderMode, TurnExecError};
-use crate::declarative_host::DeclarativeSnapshot;
-use crate::prompt_builder::AssembledSystemPrompt;
 use crate::runtime::MiniRuntime;
 use crate::turn_loop::MultiTurnRequest;
 use crate::turn_telemetry::{

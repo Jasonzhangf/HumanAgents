@@ -622,32 +622,34 @@ pub async fn safety_guard_update(
             })),
         );
     }
-    let mut settings = super::op_kernel_handlers::load_settings_obj(&rt);
-    let mut next = settings
-        .get("safetyGuard")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(default_safety_guard_config);
-    if let Some(obj) = next.as_object_mut() {
-        for (k, v) in patch {
-            if k != "ok" {
-                obj.insert(k.clone(), v.clone());
+    let mut next_out = Value::Null;
+    if let Err(e) = rt.store.update_runtime_settings_locked(|settings| {
+        let mut next = settings
+            .get("safetyGuard")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(default_safety_guard_config);
+        if let Some(obj) = next.as_object_mut() {
+            for (k, v) in patch {
+                if k != "ok" {
+                    obj.insert(k.clone(), v.clone());
+                }
             }
         }
-    }
-    normalize_safety_guard(&mut next);
-    if let Some(obj) = next.as_object_mut() {
-        obj.remove("ok");
-    }
-    settings.insert("safetyGuard".to_string(), next.clone());
-    if let Err(e) = rt.store.save_runtime_settings(&Value::Object(settings)) {
+        normalize_safety_guard(&mut next);
+        if let Some(obj) = next.as_object_mut() {
+            obj.remove("ok");
+        }
+        settings.insert("safetyGuard".to_string(), next.clone());
+        next_out = next;
+    }) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),
         );
     }
-    normalize_safety_guard(&mut next);
-    (StatusCode::OK, Json(next))
+    normalize_safety_guard(&mut next_out);
+    (StatusCode::OK, Json(next_out))
 }
 
 // ---------------------------------------------------------------------------

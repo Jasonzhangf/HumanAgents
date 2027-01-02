@@ -9,7 +9,7 @@ use mini_config::entities::{BoardEntry, DesignSession, WorkspaceRecord};
 use mini_config::provider_config::{
     AgentInboxMessage, ChatSessionLedger, ClusterStatusRecord, LearnedPermissionEntry,
     ManagedExecJob, McpEventSubscription, McpServerConfig, ModelMessage, PatrolJobRecord,
-    ToolIdempotencyRecord, VaultSecretEntry,
+    QueuedChatItem, ToolIdempotencyRecord, VaultSecretEntry,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -155,6 +155,7 @@ impl JsonlStore {
     pub fn chat_sessions_path(&self) -> PathBuf { self.root_dir.join("sessions").join("chat-sessions.json") }
     pub fn chat_dir(&self) -> PathBuf { self.root_dir.join("chat") }
     pub fn agent_inbox_path(&self) -> PathBuf { self.root_dir.join("agent-inbox.json") }
+    pub fn chat_queues_path(&self) -> PathBuf { self.root_dir.join("chat-queues.json") }
     pub fn designs_dir(&self) -> PathBuf { self.root_dir.join("designs") }
     pub fn managed_exec_jobs_path(&self) -> PathBuf { self.root_dir.join("managed-exec-jobs.json") }
     pub fn inference_pause_path(&self) -> PathBuf { self.root_dir.join("inference-pause.json") }
@@ -508,6 +509,47 @@ impl JsonlStore {
 
     pub fn load_agent_inbox(&self) -> StoreResult<Vec<AgentInboxMessage>> { self.load_json_or_default(&self.agent_inbox_path()) }
     pub fn save_agent_inbox(&self, items: &[AgentInboxMessage]) -> StoreResult<()> { self.save_json_locked(&self.agent_inbox_path(), &items) }
+
+    /// Atomically load, mutate, and persist `agent-inbox.json` under a single path lock.
+    pub fn update_agent_inbox_locked<F, R>(&self, f: F) -> StoreResult<R>
+    where
+        F: FnOnce(&mut Vec<AgentInboxMessage>) -> R,
+    {
+        let path = self.agent_inbox_path();
+        self.with_path_lock(&path, || {
+            let mut items: Vec<AgentInboxMessage> = read_json_optional(&path)?.unwrap_or_default();
+            let out = f(&mut items);
+            atomic_write_json(&path, &items)?;
+            Ok(out)
+        })
+    }
+
+    /// Atomically load, mutate, and persist `runtime-settings.json` under a single path lock.
+    pub fn update_runtime_settings_locked<F>(&self, f: F) -> StoreResult<Value>
+    where
+        F: FnOnce(&mut serde_json::Map<String, Value>),
+    {
+        let path = self.runtime_settings_path();
+        self.with_path_lock(&path, || {
+            let mut obj = read_json_optional::<Value>(&path)?
+                .and_then(|v| match v {
+                    Value::Object(m) => Some(m),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            f(&mut obj);
+            let val = Value::Object(obj);
+            atomic_write_json(&path, &val)?;
+            Ok(val)
+        })
+    }
+
+    pub fn load_chat_queues(&self) -> StoreResult<BTreeMap<String, Vec<QueuedChatItem>>> {
+        self.load_json_or_default(&self.chat_queues_path())
+    }
+    pub fn save_chat_queues(&self, queues: &BTreeMap<String, Vec<QueuedChatItem>>) -> StoreResult<()> {
+        self.save_json_locked(&self.chat_queues_path(), queues)
+    }
 
     pub fn load_design_file(&self, design_id: &str) -> StoreResult<Option<DesignSession>> {
         validate_safe_segment("design_id", design_id)?;

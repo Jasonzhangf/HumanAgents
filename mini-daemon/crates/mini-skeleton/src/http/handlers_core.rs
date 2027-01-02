@@ -340,12 +340,72 @@ pub async fn task_kernel_tool(
 ) -> (StatusCode, Json<Value>) {
     let tool = crate::tools::first_non_empty_str(&body, &["tool", "name"]).unwrap_or("");
     let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
+    let task = match rt.ensure_task_loaded(&id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": format!("TASK_NOT_FOUND:{id}") })),
+            );
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": err })),
+            );
+        }
+    };
+    let (_agent_key, raw_role) = crate::queue_pump::infer_agent_and_role(&task);
+    let role = crate::g15_tables::normalize_runtime_role(&raw_role);
+    let pinned = rt.declarative.snapshot();
+    let role_allowed = pinned
+        .bundle
+        .role_prompts
+        .get(role)
+        .map(|s| s.allowed_tools.as_slice())
+        .unwrap_or(&[]);
+    let allowed = !role_allowed.is_empty() && role_allowed.iter().any(|t| t == tool);
+    if !allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "error": format!("TOOL_FORBIDDEN_FOR_ROLE:{role}:{tool}"),
+            })),
+        );
+    }
     let ws = body
         .get("workspaceRoot")
         .and_then(Value::as_str)
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| rt.data_root().to_path_buf());
+    if let Err(err) = rt.store.append_journal_entry(
+        &id,
+        "tool.call",
+        BTreeMap::from([
+            ("name".to_string(), json!(tool)),
+            ("source".to_string(), json!("http_kernel_tool")),
+            ("args".to_string(), args.clone()),
+        ]),
+    ) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("WAL_APPEND_FAILED:{id}:tool.call:{err}") })),
+        );
+    }
     let (ok, output) = execute_tool_primitive(tool, &args, &ws, &rt.plugins).await;
+    if let Err(err) = rt.store.append_journal_entry(
+        &id,
+        "tool.result",
+        BTreeMap::from([
+            ("name".to_string(), json!(tool)),
+            ("source".to_string(), json!("http_kernel_tool")),
+            ("ok".to_string(), json!(ok)),
+            ("output".to_string(), output.clone()),
+        ]),
+    ) {
+        crate::util::log_warn(&format!("append tool.result for {id}"), err);
+    }
     let status = if ok {
         StatusCode::OK
     } else if output.get("error").and_then(Value::as_str).is_some_and(|s| s.starts_with("PLUGIN_UNAVAILABLE")) {

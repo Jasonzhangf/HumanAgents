@@ -2,8 +2,9 @@
 //! per-task `steer`/`stop` watch channels, chat queue management, parent wakeups,
 //! and read-only `InspectStall` diagnostics.
 
-use crate::util::now_ms;
-use serde::{Deserialize, Serialize};
+use crate::util::{log_warn, now_ms};
+pub use mini_config::QueuedChatItem;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -54,17 +55,6 @@ pub enum TaskSignal {
     Freeze,
 }
 
-/// One queued user message held inside an agent's `chat_queue`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueuedChatItem {
-    pub item_id: String,
-    pub agent_key: String,
-    pub session_id: String,
-    pub message: String,
-    pub created_at_ms: u64,
-}
-
 /// Runtime telemetry snapshot for one active task execution.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +78,7 @@ pub struct RunToYieldScheduler {
     active: Mutex<BTreeMap<String, ActiveTaskInfo>>,
     steer_inboxes: Mutex<BTreeMap<String, VecDeque<String>>>,
     chat_queues: Mutex<BTreeMap<String, VecDeque<QueuedChatItem>>>,
+    store: Option<Arc<mini_store::JsonlStore>>,
 }
 
 impl Default for RunToYieldScheduler {
@@ -108,6 +99,47 @@ impl RunToYieldScheduler {
             active: Mutex::new(BTreeMap::new()),
             steer_inboxes: Mutex::new(BTreeMap::new()),
             chat_queues: Mutex::new(BTreeMap::new()),
+            store: None,
+        }
+    }
+
+    /// Construct a scheduler backed by `JsonlStore` so `chat_queues` survive restarts.
+    pub fn with_store(
+        global_limit: usize,
+        project_limit: usize,
+        store: Arc<mini_store::JsonlStore>,
+    ) -> Self {
+        let loaded = store
+            .load_chat_queues()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| (k, VecDeque::from(v)))
+            .collect();
+        Self {
+            global_limit: global_limit.max(1),
+            project_limit: project_limit.max(1),
+            global_sem: Arc::new(Semaphore::new(global_limit.max(1))),
+            project_sems: Mutex::new(BTreeMap::new()),
+            signals: Mutex::new(BTreeMap::new()),
+            done_notifies: Mutex::new(BTreeMap::new()),
+            active: Mutex::new(BTreeMap::new()),
+            steer_inboxes: Mutex::new(BTreeMap::new()),
+            chat_queues: Mutex::new(loaded),
+            store: Some(store),
+        }
+    }
+
+    fn persist_chat_queues(&self, map: &BTreeMap<String, VecDeque<QueuedChatItem>>) {
+        let Some(ref store) = self.store else {
+            return;
+        };
+        let serializable: BTreeMap<String, Vec<QueuedChatItem>> = map
+            .iter()
+            .filter(|(_, q)| !q.is_empty())
+            .map(|(k, q)| (k.clone(), q.iter().cloned().collect()))
+            .collect();
+        if let Err(err) = store.save_chat_queues(&serializable) {
+            log_warn("save chat-queues.json", err);
         }
     }
 
@@ -367,6 +399,7 @@ impl RunToYieldScheduler {
             q.entry(agent_key.to_string())
                 .or_default()
                 .push_back(item.clone());
+            self.persist_chat_queues(&q);
         }
         item
     }
@@ -383,26 +416,36 @@ impl RunToYieldScheduler {
 
     pub fn edit_chat_queue_item(&self, item_id: &str, new_message: &str) -> Option<QueuedChatItem> {
         let mut q = self.chat_queues.lock().ok()?;
+        let mut edited = None;
         for deque in q.values_mut() {
             if let Some(item) = deque.iter_mut().find(|i| i.item_id == item_id) {
                 item.message = new_message.to_string();
-                return Some(item.clone());
+                edited = Some(item.clone());
+                break;
             }
         }
-        None
+        if edited.is_some() {
+            self.persist_chat_queues(&q);
+        }
+        edited
     }
 
     pub fn delete_chat_queue_item(&self, item_id: &str) -> bool {
         let Ok(mut q) = self.chat_queues.lock() else {
             return false;
         };
+        let mut removed = false;
         for deque in q.values_mut() {
             if let Some(pos) = deque.iter().position(|i| i.item_id == item_id) {
                 deque.remove(pos);
-                return true;
+                removed = true;
+                break;
             }
         }
-        false
+        if removed {
+            self.persist_chat_queues(&q);
+        }
+        removed
     }
 
     pub fn merge_chat_queue(&self, agent_key: &str) -> Option<QueuedChatItem> {
@@ -426,6 +469,7 @@ impl RunToYieldScheduler {
             created_at_ms: now_ms(),
         };
         deque.push_back(item.clone());
+        self.persist_chat_queues(&q);
         Some(item)
     }
 }

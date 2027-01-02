@@ -62,13 +62,20 @@
     "mini-daemon/crates/mini-skeleton/src/turn_loop.rs",
     "mini-daemon/crates/mini-skeleton/src/boot_recovery.rs",
     "mini-daemon/crates/mini-skeleton/src/pause_control.rs",
-    "mini-daemon/crates/mini-skeleton/src/turn_settlement.rs"
+    "mini-daemon/crates/mini-skeleton/src/turn_settlement.rs",
+    "mini-daemon/crates/mini-skeleton/src/scheduler.rs",
+    "mini-daemon/crates/mini-skeleton/src/task_lifecycle.rs",
+    "mini-daemon/crates/mini-skeleton/src/swarm_closure.rs",
+    "mini-daemon/crates/mini-skeleton/src/http/op_query.rs"
   ],
   "globs": [
     "crates/ha-runtime/src/turn_loop/**/*.rs",
     "mini-daemon/crates/mini-store/src/**/*.rs",
     "mini-daemon/crates/mini-operators/src/**/*.rs",
     "mini-daemon/crates/mini-skeleton/src/turn_*.rs",
-    "mini-daemon/crates/mini-skeleton/src/pause_*.rs"
+    "mini-daemon/crates/mini-skeleton/src/pause_*.rs",
+    "mini-daemon/crates/mini-skeleton/src/queue_*.rs",
+    "mini-daemon/crates/mini-skeleton/src/tool_hooks*.rs",
+    "mini-daemon/crates/mini-skeleton/src/projection*.rs"
   ]
 }

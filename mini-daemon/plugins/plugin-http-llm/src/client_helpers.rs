@@ -5,8 +5,6 @@ use crate::codex_oauth::CODEX_DEFAULT_BASE_URL;
 use crate::wire_tools::{classify_llm_role, encode_wire_tool_name, LlmRole};
 use plugin_common::{opt_bool, opt_str, RpcServiceError};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 

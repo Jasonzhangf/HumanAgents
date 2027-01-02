@@ -2,7 +2,6 @@
 //! extracted from `pause_control.rs`.
 
 use crate::projection::is_task_archived;
-use crate::util::log_warn;
 use mini_config::{TaskSnapshot, TaskStage, TaskStatus};
 use mini_operators::PauseEntryFacts;
 use mini_store::JsonlStore;

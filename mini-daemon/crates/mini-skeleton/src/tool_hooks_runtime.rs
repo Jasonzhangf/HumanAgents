@@ -1,12 +1,8 @@
 //! `MiniRuntime` task/checkpoint/message helper methods extracted from `tool_hooks.rs`.
 
 use crate::runtime::MiniRuntime;
-use crate::tools::SpawnChildRequest;
 use crate::util::{log_warn, now_rfc3339};
-use mini_config::{
-    CheckpointData, EventScope, TaskCategory, TaskEvent, TaskKind, TaskSnapshot, TaskStage,
-    TaskStatus,
-};
+use mini_config::{EventScope, TaskEvent, TaskSnapshot, TaskStage, TaskStatus};
 use mini_store::StoreError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

@@ -13,9 +13,62 @@ use mini_config::{
     CheckpointData, EventScope, PendingAsk, TaskCategory, TaskEvent, TaskKind, TaskSnapshot,
     TaskStage, TaskStatus,
 };
-use mini_store::StoreError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+fn has_inflight_child_tasks(rt: &MiniRuntime, parent_task_id: &str) -> bool {
+    rt.store.snapshot().tasks.values().any(|t| {
+        t.parent_task_id.as_deref() == Some(parent_task_id)
+            && !crate::projection::is_task_archived(t)
+            && crate::task_lifecycle::child_lifecycle_policy(t.status)
+                .is_some_and(|r| r.is_inflight_child)
+    })
+}
+
+fn verify_agent_task_control(
+    rt: &MiniRuntime,
+    caller_task_id: &str,
+    caller_agent_key: &str,
+    target: &TaskSnapshot,
+) -> Result<(), String> {
+    if target.task_id == caller_task_id || target.current_owner == caller_agent_key {
+        return Ok(());
+    }
+    let caller_norm = caller_agent_key.trim();
+    if crate::g15_tables::is_leader_agent_key(caller_norm) {
+        if caller_norm == "global:ceo" {
+            return Ok(());
+        }
+        if let (Some(prefix), Some(target_proj)) = (
+            caller_norm.split(':').next(),
+            target.project_id.as_deref(),
+        ) {
+            if prefix == target_proj {
+                return Ok(());
+            }
+        }
+    }
+    let snap = rt.store.snapshot();
+    let mut cur = target.parent_task_id.as_deref();
+    let mut hops = 0usize;
+    while let Some(pid) = cur {
+        if pid == caller_task_id {
+            return Ok(());
+        }
+        hops += 1;
+        if hops >= 32 {
+            break;
+        }
+        cur = snap
+            .tasks
+            .get(pid)
+            .and_then(|t| t.parent_task_id.as_deref());
+    }
+    Err(format!(
+        "TASK_OP_FORBIDDEN_NOT_OWNER_OR_LEADER:caller={caller_agent_key},target={}",
+        target.task_id
+    ))
+}
 
 impl ToolRuntimeHooks for MiniRuntime {
     fn spawn_child_task(
@@ -229,6 +282,23 @@ impl ToolRuntimeHooks for MiniRuntime {
         Ok(json!({ "taskId": target_task_id, "signaled": signaled, "status": updated.status }))
     }
 
+    fn stop_task_as(
+        &self,
+        caller_task_id: &str,
+        caller_agent_key: &str,
+        target_task_id: &str,
+        reason: &str,
+    ) -> Result<Value, String> {
+        let target = self
+            .ensure_task_loaded(target_task_id)?
+            .ok_or_else(|| format!("task not found: {target_task_id}"))?;
+        verify_agent_task_control(self, caller_task_id, caller_agent_key, &target)?;
+        if target.task_id == caller_task_id && has_inflight_child_tasks(self, target_task_id) {
+            return Err(format!("PARENT_STOP_BLOCKED_INFLIGHT_CHILDREN:{target_task_id}"));
+        }
+        self.stop_task(target_task_id, reason)
+    }
+
     fn query_children(&self, parent_task_id: &str) -> Value {
         let children: Vec<_> = self
             .store
@@ -248,6 +318,29 @@ impl ToolRuntimeHooks for MiniRuntime {
             Some(adv) => Ok(json!({ "task": updated, "advisory": adv })),
             None => Ok(json!({ "task": updated })),
         }
+    }
+
+    fn task_op_as(
+        &self,
+        caller_task_id: &str,
+        caller_agent_key: &str,
+        task_id: &str,
+        op: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        if crate::g15_tables::is_readonly_task_op(op) {
+            return self.task_op(task_id, op, args);
+        }
+        let target = self
+            .ensure_task_loaded(task_id)?
+            .ok_or_else(|| format!("task not found: {task_id}"))?;
+        verify_agent_task_control(self, caller_task_id, caller_agent_key, &target)?;
+        if crate::g15_tables::is_parent_closing_task_op(op)
+            && has_inflight_child_tasks(self, task_id)
+        {
+            return Err(format!("PARENT_CLOSE_BLOCKED_INFLIGHT_CHILDREN:{task_id}"));
+        }
+        self.task_op(task_id, op, args)
     }
 
     fn persist_pending_ask(&self, task_id: &str, ask: PendingAsk) -> Result<Value, String> {

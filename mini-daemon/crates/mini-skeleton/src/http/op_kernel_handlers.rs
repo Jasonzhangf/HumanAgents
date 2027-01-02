@@ -13,9 +13,7 @@ use crate::runtime::MiniRuntime;
 use crate::tools::{build_bug_record, check_path_safety};
 use crate::util::{atomic_write_bytes, atomic_write_ptr, read_ptr};
 use axum::http::StatusCode;
-use mini_config::{
-    DesignSession, DesignSessionStatus, MemoryEntryStatus, WorkspaceRecord,
-};
+use mini_config::{DesignSession, DesignSessionStatus, WorkspaceRecord};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,21 +32,13 @@ pub(crate) fn load_settings_obj(rt: &MiniRuntime) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn save_settings_obj(rt: &MiniRuntime, obj: Map<String, Value>) -> Result<Value, (StatusCode, String)> {
-    let val = Value::Object(obj);
-    rt.store
-        .save_runtime_settings(&val)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(val)
-}
-
 fn mutate_settings<F>(rt: &MiniRuntime, f: F) -> Result<Value, (StatusCode, String)>
 where
     F: FnOnce(&mut Map<String, Value>),
 {
-    let mut obj = load_settings_obj(rt);
-    f(&mut obj);
-    save_settings_obj(rt, obj)
+    rt.store
+        .update_runtime_settings_locked(f)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// Read persisted allowed paths for `agent_key` from `runtime-settings.json`.
@@ -796,6 +786,49 @@ pub(crate) fn handle_misc_kernel_op(
         Some(MiscKernelOp::PluginPromote) => {
             let version = body.get("version").and_then(Value::as_str).unwrap_or("1.0.0");
             let slot_dir = rt.data_root().join("plugins").join(id);
+            let receipt_ok = |r: &mini_config::RehearsalReceipt| {
+                r.plugin_id == id
+                    && r.version == version
+                    && r.deterministic_checks_passed
+                    && r.e2e_task_passed
+                    && r.crash_count == 0
+                    && r.error_count == 0
+            };
+            let version_receipt_path = slot_dir
+                .join("versions")
+                .join(version)
+                .join("rehearsal.receipt.json");
+            let version_receipt_ok = mini_store::read_json_optional::<mini_config::RehearsalReceipt>(
+                &version_receipt_path,
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|r| receipt_ok(&r));
+            let state_receipt_ok = rt
+                .store
+                .load_plugin_state()
+                .ok()
+                .and_then(|s| s.plugins.get(id).and_then(|p| p.last_receipt.clone()))
+                .is_some_and(|r| receipt_ok(&r));
+            let dir_receipt_ok = fs::read_dir(slot_dir.join("receipts"))
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    let path = entry.path();
+                    path.extension().and_then(|e| e.to_str()) == Some("json")
+                        && mini_store::read_json_optional::<mini_config::RehearsalReceipt>(&path)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|r| receipt_ok(&r))
+                });
+            if !version_receipt_ok && !state_receipt_ok && !dir_receipt_ok {
+                return Err((
+                    StatusCode::CONFLICT,
+                    format!("REHEARSAL_RECEIPT_REQUIRED:{id}:{version}"),
+                ));
+            }
             if let Ok(Some(cur)) = read_ptr(&slot_dir.join("active.ptr")) {
                 if cur != version {
                     atomic_write_ptr(&slot_dir.join("lkg.ptr"), &cur)

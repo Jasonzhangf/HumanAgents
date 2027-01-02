@@ -211,7 +211,7 @@ pub(crate) fn wake_mentioned_board_targets(
 }
 
 /// Stash `turn.end` review metadata on `task.extra["lastTurnEndReview"]` for settlement.
-pub(crate) fn stash_turn_end_review(rt: &MiniRuntime, task_id: &str, args: &Value) {
+pub fn stash_turn_end_review(rt: &MiniRuntime, task_id: &str, args: &Value) {
     let has_review = non_empty_str(args, "reviewVerdict").is_some()
         || non_empty_str(args, "reviewedTaskId").is_some()
         || non_empty_str(args, "reportPath").is_some();
@@ -227,8 +227,17 @@ pub(crate) fn stash_turn_end_review(rt: &MiniRuntime, task_id: &str, args: &Valu
             payload.insert(key.to_string(), json!(val));
         }
     }
+    let review_val = Value::Object(payload);
+    if let Err(err) = rt.store.append_journal_entry(
+        task_id,
+        "task.updated",
+        BTreeMap::from([("lastTurnEndReview".to_string(), review_val.clone())]),
+    ) {
+        log_warn(&format!("append lastTurnEndReview for {task_id}"), err);
+        return;
+    }
     task.extra
-        .insert("lastTurnEndReview".to_string(), Value::Object(payload));
+        .insert("lastTurnEndReview".to_string(), review_val);
     rt.store.update_task_in_memory(task);
 }
 
@@ -275,13 +284,14 @@ fn append_receipt_to_task(
         );
     }
     task.updated_at = receipt.issued_at.clone();
-    rt.store.update_task_in_memory(task.clone());
     if let Err(err) = rt
         .store
         .append_journal_entry(&task.task_id, "review.receipt", journal_data)
     {
         log_warn(&format!("append review.receipt for {}", task.task_id), err);
+        return;
     }
+    rt.store.update_task_in_memory(task.clone());
     rt.publish_task_updated_inline(&task);
 }
 

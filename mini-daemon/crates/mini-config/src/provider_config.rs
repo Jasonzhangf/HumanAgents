@@ -661,6 +661,17 @@ pub struct McpEventSubscription {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// One queued user message persisted inside an agent's `chat-queues.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedChatItem {
+    pub item_id: String,
+    pub agent_key: String,
+    pub session_id: String,
+    pub message: String,
+    pub created_at_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -46,17 +46,24 @@ async fn batch2_kernel_ops_persist_and_reject_unimplemented() {
     assert!(reg.is_object(), "workspaces.json must stay object: {reg}");
     assert_eq!(reg["globalProjects"][0]["id"], "g1");
     assert_eq!(reg["workspaces"][0]["projects"][0]["maxConcurrency"], 8);
-    let (st, _) = handle_op(
+    let (st_unconfirmed, _) = handle_op(
         State(Arc::clone(&rt)),
         AxumPath(("project".into(), "p-1".into())),
         Json(json!({ "op": "delete" })),
+    )
+    .await;
+    assert_eq!(st_unconfirmed, StatusCode::FORBIDDEN);
+    let (st, _) = handle_op(
+        State(Arc::clone(&rt)),
+        AxumPath(("project".into(), "p-1".into())),
+        Json(json!({ "op": "delete", "confirmed": true })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     let (st, _) = handle_op(
         State(Arc::clone(&rt)),
         AxumPath(("workspace".into(), "ws-1".into())),
-        Json(json!({ "op": "delete" })),
+        Json(json!({ "op": "delete", "confirmed": true })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -171,7 +178,7 @@ async fn batch2_kernel_ops_persist_and_reject_unimplemented() {
     let (st, _) = handle_op(
         State(Arc::clone(&rt)),
         AxumPath(("design".into(), "des-1".into())),
-        Json(json!({ "op": "delete" })),
+        Json(json!({ "op": "delete", "confirmed": true })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);

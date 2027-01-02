@@ -5,14 +5,12 @@ use crate::declarative_host::DeclarativeSnapshot;
 use crate::prompt_builder::{assemble_role_system_prompt, AssembledSystemPrompt};
 use crate::runtime::MiniRuntime;
 use crate::turn_loop::{MultiTurnOutcome, MultiTurnRequest};
-use crate::turn_telemetry::{append_journal_kv, truncate_chars};
-use crate::util::{log_warn, now_ms, now_rfc3339};
+use crate::turn_telemetry::truncate_chars;
 use mini_config::{
     CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
-    CompressedCheckpoint, JournalEntry, MessageRole, ModelMessage, TaskStatus,
-    CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
+    JournalEntry, MessageRole, ModelMessage, TaskStatus,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;

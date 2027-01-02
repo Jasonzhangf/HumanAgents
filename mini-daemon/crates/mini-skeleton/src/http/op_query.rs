@@ -60,7 +60,7 @@ pub async fn handle_op(
     let confirmed = body
         .get("confirmed")
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(false);
 
     let routed = op_route_adjudicate_chip().run(
         &DEFAULT_DISPATCH_ADJUDICATE_POLICY,
