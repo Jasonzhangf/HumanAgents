@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "kind": "edge_gateway",
   "riskTier": "high",
+  "externalChannelRehearsalMode": "loopback_mock",
   "transport": "sidecar_uds",
   "entrypoint": "plugin-qqbot",
   "protocolMajor": 1,

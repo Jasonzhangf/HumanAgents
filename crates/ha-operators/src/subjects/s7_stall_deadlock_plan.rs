@@ -16,7 +16,6 @@ use crate::fsm::{
     StallCandidateDisposition, StallCandidateFacts, StallWatchdogOp,
 };
 use crate::shared_chips::eval_shared_time_window;
-use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, TimeZone, Utc};
 use ha_types::{JournalEntry, TaskSnapshot, TaskStage, TaskStatus};
 use pipeline_runtime::ontology::{CompositeChip, Effect};

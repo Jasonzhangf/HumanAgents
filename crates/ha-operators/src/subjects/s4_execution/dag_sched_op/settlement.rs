@@ -1,5 +1,4 @@
 use super::*;
-use super::dependency_readiness::opt_eq;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParentCloseChildSettlementFacts {

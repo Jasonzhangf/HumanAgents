@@ -18,7 +18,6 @@
 
 use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::shared_chips::shared_actor_role_identity;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CallChainStallDiagnosis, DeliveryOutcome, LiveToolPhase, LiveToolStep, MilestoneKind,
     ParsedShellTool, TaskLiveStats, TaskMilestoneProjection,

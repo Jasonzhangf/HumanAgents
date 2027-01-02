@@ -4,7 +4,7 @@
 //! `ha_config::ha_ontology()` via `Catalog::bind`, eliminating `enum KernelToolHandler`
 //! and linear dispatch scans while guaranteeing 1:1 bijection with `OPERATION_CONTRACT_TABLE`.
 
-use crate::managed_exec::{LocalShellExecutionInput, ManagedExecCompletionInput};
+use crate::managed_exec::LocalShellExecutionInput;
 use crate::KernelRuntime;
 use ha_types::{FileChangeRecord, TaskSnapshot, ToolCall, ToolResult, DEFAULT_GLOBAL_PROJECT_ID};
 use pipeline_runtime::catalog::{checked, Catalog, Operation};

@@ -160,7 +160,7 @@ enum AskOptionWire {
         label: Option<String>,
         value: Option<String>,
     },
-    Other(Value),
+    Other(serde::de::IgnoredAny),
 }
 
 impl AskOptionWire {
@@ -185,6 +185,7 @@ struct PendingAskWire {
     options: Vec<AskOptionWire>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct PendingAskEnvelope {
@@ -210,6 +211,7 @@ impl PendingAskWire {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_pending_ask_value(v: &Value) -> Option<PendingAsk> {
     let envelope = serde_json::from_value::<PendingAskEnvelope>(v.clone()).ok()?;
     envelope.pending_ask?.into_pending_ask()
@@ -239,6 +241,7 @@ struct PendingApprovalWire {
     created_at: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct PendingApprovalEnvelope {
@@ -286,6 +289,7 @@ impl PendingApprovalWire {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_pending_approval_value(v: &Value) -> Option<PendingApproval> {
     let envelope = serde_json::from_value::<PendingApprovalEnvelope>(v.clone()).ok()?;
     Some(envelope.pending_approval?.into_pending_approval())
@@ -354,7 +358,7 @@ pub(crate) fn parse_session_summary_list(arr: &[Value]) -> Vec<ChatSessionSummar
 enum ProviderModelWire {
     Name(String),
     Object { id: Option<String> },
-    Other(Value),
+    Other(serde::de::IgnoredAny),
 }
 
 impl ProviderModelWire {

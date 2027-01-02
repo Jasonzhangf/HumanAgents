@@ -19,7 +19,6 @@ pub const MAX_DOMAIN_MEMORY_TAGS: usize = 2;
 pub const INTERACTIVE_MEMORY_ROLES: &[&str] = &["explicit", "ceo", "tech_master"];
 
 /// Canonical core tags for two-layer L1/L2 memory entries (`#tags`).
-// @table:config object=CoreMemoryTag module=storage_memory_policy
 pub const CORE_MEMORY_TAGS: &[&str] = &[
     "preference",
     "correction",

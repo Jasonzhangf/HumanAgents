@@ -39,8 +39,10 @@ pub use icons::{
     resolve_task_cartoon_role_rule, TaskCartoonRoleRule, TASK_CARTOON_ROLE_TABLE,
 };
 pub use micro_chips::{
-    ui_v2_action_bar_card_chip, ui_v2_section_fold_chip, ActionBarCardReq, ChipBtn,
-    EntityCardSpec, InlineSubmitRowSpec, SectionFoldReq,
+    render_count_pill, render_pill_tab_strip, render_two_tier_switcher,
+    ui_v2_action_bar_card_chip, ui_v2_pill_tab_strip_chip, ui_v2_section_fold_chip,
+    ActionBarCardReq, ChipBtn, EntityCardSpec, InlineSubmitRowSpec, PillTabStripReq,
+    SectionFoldReq, TabOption,
 };
 pub use ops::task_fsm_gate_op::{
     task_effective_status_short_label, TASK_STATUS_SHORT_LABEL_TABLE,

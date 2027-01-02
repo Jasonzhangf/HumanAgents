@@ -18,7 +18,6 @@ use crate::stats_op::{
     ProviderKeyModelStatsRow, StatsFilter, TaskUsageMeta, TaskUsageStatsRow, TimeBucketPoint,
     UsageLedgerRecord, UsageStatsReport, CACHE_DROP_CAUSE_SPEC_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, FixedOffset, Utc};
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux, timer};

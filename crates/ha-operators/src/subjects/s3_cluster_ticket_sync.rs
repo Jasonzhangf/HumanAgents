@@ -22,7 +22,6 @@ use crate::cluster_op::{
 };
 use crate::fsm::classify_ticket_dispatch_kind;
 use crate::review_op::{adjudicate_remote_engineering_delivery, ReviewReportFileFact};
-use appsdk_chip_compiler::compile_chips;
 use appsdk_table_engine::find_rule;
 use ha_types::{
     DeliveryOutcome, DispatchPurpose, DispatchPurposeKind, RemoteDeliveryProof, ReviewReceipt,

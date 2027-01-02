@@ -24,7 +24,6 @@ use crate::project_center_op::{
     downstream_awaits_upstream_in_scope, evaluate_dead_upstream_audit_phase,
     DeadUpstreamAuditPhaseFacts, DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     is_global_project, project_id_from_agent_key, DeadUpstreamAuditProjection,
     DeadUpstreamAuditProjectionBody, DeliveryOutcome, DispatchPurposeKind, TaskSnapshot,

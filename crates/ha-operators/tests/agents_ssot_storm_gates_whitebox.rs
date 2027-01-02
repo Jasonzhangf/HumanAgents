@@ -261,11 +261,11 @@ fn error_storm_tables_and_tracker_enforce_backoff_throttle_breaker_and_bound() {
 
     let mut tracker = ErrorStormTracker::default();
     for i in 0..(ERROR_STORM_TRACKER_MAX_KEYS + 32) {
-        drop(tracker.record_error(
+        let _ = tracker.record_error(
             ErrorStormDomain::TaskAdmission,
             &format!("task-{i}"),
             1_000 + i as u64,
-        ));
+        );
     }
     assert_eq!(tracker.len(), ERROR_STORM_TRACKER_MAX_KEYS);
 }

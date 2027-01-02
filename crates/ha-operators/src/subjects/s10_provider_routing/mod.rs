@@ -31,7 +31,6 @@ use crate::retry_op::{
     compute_effective_retry_delay_ms, evaluate_provider_congestion_transition,
     ProviderCongestionSignal, ProviderCongestionState,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_config::{
     canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig,
     DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
@@ -43,7 +42,7 @@ use ha_types::{
     ProviderSelectMode, ProviderSelectRequest, ProviderSelectionSource, ProviderTransportMode,
     RoleRoutingSpec, ValidatedProviderFailover, ValidatedProviderSelect,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use std::collections::{BTreeMap, HashSet};
 
 pub mod protocol;

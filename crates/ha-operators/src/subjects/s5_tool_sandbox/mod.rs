@@ -25,12 +25,11 @@ use crate::tool_ops::readonly_plan::READONLY_REFUSAL;
 use crate::tool_ops::shell_semantic::{
     classify_tool_category, denied_result, fail_result, fail_result_with_capability,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     FileChangeRecord, ParsedShellTool, SandboxConfig, SandboxMode, ToolCall, ToolResult,
     ToolSemantic,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use std::path::{Path, PathBuf};
 
 pub mod policy;

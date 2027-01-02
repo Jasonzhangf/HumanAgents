@@ -21,7 +21,6 @@ use crate::fsm::{
     TurnStepDecision,
 };
 use crate::stats_op::UsageLedgerRecord;
-use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ha_types::{
     canonical_project_id, is_global_project, project_id_from_agent_key, ConsoleAgentRole,

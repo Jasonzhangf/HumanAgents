@@ -45,7 +45,6 @@ use crate::subjects::s5_turn_verification::{
     admitted_review_to_verdict, s5_review_acceptance, ReviewAcceptanceRequest,
     DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     canonical_project_id, normalize_session_id, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt,
     SubagentRole, TaskKind, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,

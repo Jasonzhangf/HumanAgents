@@ -11,7 +11,6 @@ use ha_types::chip_chain::{Chain2, Chain3, ChipChainSpec, ChipStepSpec};
 use crate::fsm::{
     authorize_policy_table_mutation, format_agent_error, AgentErrorCode, PolicyMutationScope,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     __mint_seal, AdmittedWorkspaceCreate, AdmittedWorkspaceCreateInput, AuthorizedPolicyPlan,
     AuthorizedPolicyScope, PolicyActionKind, PolicyMutationRequest, PolicyScope,

@@ -18,7 +18,6 @@ pub mod review_tier;
 pub mod acceptance_facts;
 pub mod acceptance_rules;
 pub mod acceptance_adjudicator;
-pub mod acceptance_denial;
 pub mod ownership_verdict;
 pub use gate::*;
 pub use child_scope::*;
@@ -28,6 +27,5 @@ pub use review_tier::*;
 pub use acceptance_facts::*;
 pub use acceptance_rules::*;
 pub use acceptance_adjudicator::*;
-pub(crate) use acceptance_denial::*;
 pub use ownership_verdict::*;
 

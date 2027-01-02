@@ -35,7 +35,6 @@ pub struct SessionRowVm {
     pub dot_cls: &'static str,
     pub has_unreviewed: bool,
     pub worker_count: usize,
-    pub waiting_count: usize,
     pub pending_count: usize,
     pub is_history: bool,
     pub archived: bool,
@@ -56,7 +55,6 @@ pub struct ProjectSessionsVm {
     pub worker_count: usize,
     pub unlisted_worker_count: usize,
     pub waiting_count: usize,
-    pub unlisted_waiting_count: usize,
     pub scheduled_count: usize,
     pub has_live_execution: bool,
     pub pending_count: usize,
@@ -215,7 +213,6 @@ fn session_rows_for_agent(
                 dot_cls,
                 has_unreviewed,
                 worker_count: workers,
-                waiting_count: waiting,
                 pending_count: pending,
                 is_history: archived
                     || (!s.is_main && !has_live && !has_waiting && !has_unreviewed && !is_active),
@@ -278,14 +275,6 @@ fn visible_session_worker_sum(
     visible_session_sum_by(sessions, tech_master_sessions, history_expanded, |r| r.worker_count)
 }
 
-fn visible_session_waiting_sum(
-    sessions: &[SessionRowVm],
-    tech_master_sessions: &[SessionRowVm],
-    history_expanded: bool,
-) -> usize {
-    visible_session_sum_by(sessions, tech_master_sessions, history_expanded, |r| r.waiting_count)
-}
-
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
     let online_hosts_count = store.hosts.iter().filter(|h| h.online).count().max(1);
     let dist = crate::ops::build_global_workers_distribution(store);
@@ -311,7 +300,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         worker_count: ceo_worker_count,
         unlisted_worker_count: ceo_worker_count,
         waiting_count: ceo_waiting_count,
-        unlisted_waiting_count: ceo_waiting_count,
         scheduled_count: store.project_scheduled_count("global"),
         has_live_execution: ceo_worker_count > 0,
         pending_count: ceo_pending,
@@ -348,9 +336,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         let shown_session_workers =
             visible_session_worker_sum(&sessions, &tech_master_sessions, history_expanded);
         let unlisted_worker_count = worker_count.saturating_sub(shown_session_workers);
-        let shown_session_waiting =
-            visible_session_waiting_sum(&sessions, &tech_master_sessions, history_expanded);
-        let unlisted_waiting_count = waiting_count.saturating_sub(shown_session_waiting);
         let upgrade_pending_count = mux::mux2(proj.is_self_source, upgrade_pending_global, 0);
         let name = store.project_display_name(Some(&proj.id), None);
         let fold_key = format!("space_proj:{}", proj.id);
@@ -385,7 +370,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             worker_count,
             unlisted_worker_count,
             waiting_count,
-            unlisted_waiting_count,
             scheduled_count,
             has_live_execution,
             pending_count,

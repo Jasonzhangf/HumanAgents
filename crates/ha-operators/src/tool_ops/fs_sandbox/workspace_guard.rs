@@ -75,18 +75,6 @@ pub(crate) fn check_workspace_boundary(
                 .map(|p| p.display().to_string())
                 .unwrap_or_default()
         )),
-        WorkspaceBoundaryVerdict::DenyOutsideRestrictedScope => {
-            let display_dirs = allowed_restricted_dirs
-                .iter()
-                .map(|r| r.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            Err(format!(
-                "sandbox: write denied outside restricted write scope: {} (allowed write dirs: [{}])",
-                joined.display(),
-                display_dirs
-            ))
-        }
         WorkspaceBoundaryVerdict::DenyReadonlyMode => Err(format!(
             "sandbox: path outside workspace (approval required): {}\nWritable roots: [(none — read-only mode)]. Read-only mode denies all writes.",
             joined.display()

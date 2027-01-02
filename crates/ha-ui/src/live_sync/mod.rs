@@ -17,17 +17,17 @@ use crate::ops::{
     ConnProfileKind, HostHttpEffect, CLIENT_BRIDGE_PROTOCOL_VERSION,
 };
 use crate::store::{
-    ActiveIntakeEntry, AgentSessionEntry, AndroidStoragePolicyState, ApprovalInboxItem,
+    ActiveIntakeEntry, AndroidStoragePolicyState, ApprovalInboxItem,
     AskUserCard, BrowserLiveState,
     BugLedgerItem, CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow,
     DesignSessionRow, LiveAskUser, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
     ProviderPoolOption, QueuedPromptEntry, RoleRoutingSlot, TargetTaskRef, TaskDetailView,
     TaskLiveTelemetry, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
-    WorkspaceEntryRow, WorkspaceProjectEntry, MobileDeviceSecurityMode, PRootSandboxBindMountState,
+    MobileDeviceSecurityMode, PRootSandboxBindMountState,
     PRootSandboxExecResultState, PRootSandboxState, VScreenDisplayEntry,
     VScreenStatusState, ZTermAuthMode, ZTermExecResultState, ZTermMachineEntry, ZTermRemoteState,
 };
-use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
+use ha_types::{TaskSnapshot, TaskStatus};
 use serde_json::Value;
 use std::collections::BTreeMap;
 

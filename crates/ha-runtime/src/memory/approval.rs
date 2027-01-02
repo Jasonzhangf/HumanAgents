@@ -1186,51 +1186,6 @@ impl KernelRuntime {
             .map_err(|e| format!("atomic write {label} {} failed: {e}", path.display()))
     }
 
-    fn update_markdown_file(
-        &self,
-        path: &std::path::Path,
-        label: &str,
-        mode: &str,
-        section: Option<&str>,
-        content: &str,
-    ) -> Result<PathBuf, String> {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return Err("user.habits_save content 不能为空".to_string());
-        }
-        let next = match ha_operators::runtime_wire_op::parse_markdown_update_mode_wire(mode) {
-            Some(ha_operators::runtime_wire_op::MarkdownUpdateModeWire::Replace) => {
-                format!("{trimmed}\n")
-            }
-            Some(ha_operators::runtime_wire_op::MarkdownUpdateModeWire::Append) => {
-                let existing = std::fs::read_to_string(path).unwrap_or_default();
-                let clean_section = section
-                    .map(str::trim)
-                    .map(|s| s.trim_start_matches('#').trim())
-                    .filter(|s| !s.is_empty());
-                match clean_section {
-                    Some(sec) => insert_markdown_into_section(&existing, sec, trimmed),
-                    None => {
-                        let base = existing.trim_end();
-                        if base.is_empty() {
-                            format!("{trimmed}\n")
-                        } else {
-                            format!("{base}\n{trimmed}\n")
-                        }
-                    }
-                }
-            }
-            None => {
-                let other = mode.trim();
-                return Err(format!(
-                    "user.habits_save 不支持的 mode={other:?}（仅支持 append 或 replace）"
-                ));
-            }
-        };
-        self.write_markdown_atomic(path, label, &next)?;
-        Ok(path.to_path_buf())
-    }
-
     /// Ensures `<data_root>/memory/memory.md` (or existing `MEMORY.md`) exists without overwriting edits.
     pub fn ensure_core_memory_md_exists(&self) -> Result<PathBuf, String> {
         let path = self.resolve_core_memory_md_path();
@@ -1908,41 +1863,4 @@ impl KernelRuntime {
         }
         Ok(admitted)
     }
-}
-
-fn insert_markdown_into_section(existing: &str, section: &str, entry: &str) -> String {
-    let target_heading = format!("## {section}");
-    let lines: Vec<&str> = existing.lines().collect();
-    let Some(start_idx) = lines.iter().position(|line| line.trim() == target_heading) else {
-        let base = existing.trim_end();
-        if base.is_empty() {
-            return format!("{target_heading}\n\n{entry}\n");
-        }
-        return format!("{base}\n\n{target_heading}\n\n{entry}\n");
-    };
-    let end_idx = lines
-        .iter()
-        .enumerate()
-        .skip(start_idx + 1)
-        .find(|(_, line)| line.trim_start().starts_with("## "))
-        .map(|(idx, _)| idx)
-        .unwrap_or(lines.len());
-    let mut insert_at = end_idx;
-    while insert_at > start_idx + 1 && lines[insert_at - 1].trim().is_empty() {
-        insert_at -= 1;
-    }
-    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + 2);
-    out.extend_from_slice(&lines[..insert_at]);
-    out.push(entry);
-    if insert_at < end_idx {
-        out.extend_from_slice(&lines[insert_at..end_idx]);
-    } else if end_idx < lines.len() {
-        out.push("");
-    }
-    out.extend_from_slice(&lines[end_idx..]);
-    let mut rendered = out.join("\n");
-    if !rendered.ends_with('\n') {
-        rendered.push('\n');
-    }
-    rendered
 }

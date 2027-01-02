@@ -776,7 +776,6 @@ pub(crate) fn append_abandoned_branches_tail_with_cap(
     lineage: &crate::checkpoint_tree_op::CheckpointLineageProjection<'_>,
     abandoned_cap: usize,
 ) {
-    use std::fmt::Write;
     let mut items: Vec<(Option<&str>, &CheckpointData)> = Vec::new();
     for (anchor, nodes) in &lineage.abandoned_by_anchor {
         for n in nodes {

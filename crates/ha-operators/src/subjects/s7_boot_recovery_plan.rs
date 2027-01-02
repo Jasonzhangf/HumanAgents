@@ -5,7 +5,6 @@
 
 use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::fsm::boot_fsm_op::{resolve_boot_recovery_plan_with_paused_tasks, BootRecoveryPlan};
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{TaskSnapshot, TicketRecord};
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;

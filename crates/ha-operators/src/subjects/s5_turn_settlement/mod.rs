@@ -27,7 +27,6 @@ use crate::review_op::{
     evaluate_ownership_return_disposition, resolve_review_verdict, ReviewReportFileFact,
     MIN_REVIEW_REPORT_BYTES,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CloseTurnHybridHandoffAction, ConsoleAgentRole, DeliveryOutcome, JournalEntry, ReviewReceipt,
     SubagentRole, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,

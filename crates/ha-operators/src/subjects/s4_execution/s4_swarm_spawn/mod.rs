@@ -35,7 +35,6 @@ use crate::review_op::{
     ReviewCircuitBreakerAction, ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface,
 };
 use crate::task_ops::TaskCreateInput;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     canonical_project_id, is_global_project, BugRecord, ConsoleAgentRole, DependencyRequirement,
     JsonOpArgs, SubagentRole, TaskCategory, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,

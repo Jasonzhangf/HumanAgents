@@ -181,26 +181,6 @@ pub fn adjudicate_engineering_delivery_acceptance(
             verified_receipt: verified_receipt.clone(),
         };
     });
-    when(matches!(matched, AcceptancePlan::DenyDelegatedChildren), || {
-        let DelegatedChildrenAcceptanceFact::Failed { kind, reason } =
-            &facts.delegated_children
-        else {
-            return;
-        };
-        verdict = EngineeringDeliveryAcceptanceVerdict::Deny {
-            kind: *kind,
-            reason: reason.clone(),
-        };
-    });
-    when(matches!(matched, AcceptancePlan::Deny(_)), || {
-        let AcceptancePlan::Deny(kind) = matched else {
-            return;
-        };
-        verdict = EngineeringDeliveryAcceptanceVerdict::Deny {
-            kind,
-            reason: format_acceptance_denial_message(kind, facts),
-        };
-    });
     Ok(verdict)
     })();
     verdict.unwrap_or_else(|(kind, reason)| EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason })

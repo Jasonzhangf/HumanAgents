@@ -86,14 +86,6 @@ pub fn is_loopback_or_empty_host(host: &str) -> bool {
         || h == "::1"
 }
 
-pub fn render_endpoint_account_chip(
-    conn: &ClientConnectionState,
-    hosts: &[DiscoveredHostNode],
-    active_auth_issue: Option<RemoteAuthIssueKind>,
-) -> String {
-    render_endpoint_account_chip_with_bootstrap(conn, hosts, active_auth_issue, None)
-}
-
 pub fn render_endpoint_account_chip_with_bootstrap(
     conn: &ClientConnectionState,
     hosts: &[DiscoveredHostNode],
@@ -466,10 +458,11 @@ mod tests {
             },
         ];
 
-        let html = render_endpoint_account_chip(
+        let html = render_endpoint_account_chip_with_bootstrap(
             &conn,
             &hosts,
             Some(RemoteAuthIssueKind::Http401Unauthorized),
+            None,
         );
         assert!(html.contains("远端访问令牌未授权 (401)"));
         assert!(html.contains("已登录：fanzhang"));

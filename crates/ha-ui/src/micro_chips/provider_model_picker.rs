@@ -101,7 +101,6 @@ pub const V2_EFFORT_DISPLAY_TABLE: &[V2EffortDisplayRule] = &[
 
 #[derive(Debug, Clone, Copy)]
 pub struct V2ModelEffortProfileRule {
-    pub id: &'static str,
     pub label: &'static str,
     pub model_contains_any: &'static [&'static str],
     pub protocol_eq: Option<&'static str>,
@@ -156,42 +155,36 @@ const EFFORT_OPTS_GENERAL: &[(&str, &str)] = &[
 // @table:decisions object=UiV2ModelEffortProfile kind=model_effort_profile module=provider_model_picker
 pub const V2_MODEL_EFFORT_PROFILE_TABLE: &[V2ModelEffortProfileRule] = &[
     V2ModelEffortProfileRule {
-        id: "responses_xhigh",
         label: "Responses 扩展档",
         model_contains_any: &["codex", "gpt-6", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6"],
         protocol_eq: None,
         options: EFFORT_OPTS_RESPONSES_XHIGH,
     },
     V2ModelEffortProfileRule {
-        id: "responses_gpt5_std",
         label: "Responses 标准档",
         model_contains_any: &["gpt-5.1", "gpt-5.0", "gpt-5-", "gpt-5"],
         protocol_eq: None,
         options: EFFORT_OPTS_RESPONSES_GPT5_STD,
     },
     V2ModelEffortProfileRule {
-        id: "responses_o_series",
         label: "o 系列推理档",
         model_contains_any: &["o1", "o3", "o4"],
         protocol_eq: None,
         options: EFFORT_OPTS_STANDARD_FOUR,
     },
     V2ModelEffortProfileRule {
-        id: "deepseek",
         label: "DeepSeek 思考档",
         model_contains_any: &["deepseek"],
         protocol_eq: None,
         options: EFFORT_OPTS_STANDARD_FOUR,
     },
     V2ModelEffortProfileRule {
-        id: "anthropic_claude",
         label: "Claude 思考档",
         model_contains_any: &["claude"],
         protocol_eq: Some("anthropic"),
         options: EFFORT_OPTS_ANTHROPIC,
     },
     V2ModelEffortProfileRule {
-        id: "default_general",
         label: "通用思考档",
         model_contains_any: &[],
         protocol_eq: None,
@@ -677,33 +670,33 @@ mod tests {
             "omlx.DeepSeek-V4.1-Flash-1214-abliterated-oQ4e-ngram-mtp",
             "responses",
         );
-        assert_eq!(ds.id, "deepseek");
+        assert_eq!(ds.label, "DeepSeek 思考档");
         let ds_keys: Vec<&str> = ds.options.iter().map(|(k, _)| *k).collect();
         assert_eq!(ds_keys, vec!["", "off", "low", "medium", "high"]);
 
         let gpt54 = resolve_v2_model_effort_profile("gpt-5.4", "responses");
-        assert_eq!(gpt54.id, "responses_xhigh");
+        assert_eq!(gpt54.label, "Responses 扩展档");
         assert_eq!(
             gpt54.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             vec!["", "off", "minimal", "low", "medium", "high", "xhigh"]
         );
 
         let gpt51 = resolve_v2_model_effort_profile("gpt-5.1", "responses");
-        assert_eq!(gpt51.id, "responses_gpt5_std");
+        assert_eq!(gpt51.label, "Responses 标准档");
         assert_eq!(
             gpt51.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             vec!["", "off", "minimal", "low", "medium", "high"]
         );
 
         let o3 = resolve_v2_model_effort_profile("o3", "responses");
-        assert_eq!(o3.id, "responses_o_series");
+        assert_eq!(o3.label, "o 系列推理档");
         assert_eq!(
             o3.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             vec!["", "off", "low", "medium", "high"]
         );
 
         let claude = resolve_v2_model_effort_profile("claude-sonnet-4", "anthropic");
-        assert_eq!(claude.id, "anthropic_claude");
+        assert_eq!(claude.label, "Claude 思考档");
         assert_eq!(
             claude.options.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             vec!["", "off", "low", "medium", "high", "max"]

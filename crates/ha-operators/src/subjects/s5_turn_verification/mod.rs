@@ -33,14 +33,13 @@ use crate::review_op::{
     EngineeringDeliveryAcceptanceFacts, EngineeringDeliveryAcceptanceVerdict,
     ReceiptVerificationFact, ReviewTier,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     __mint_seal, AdmittedReviewAcceptance, AdmittedReviewAcceptanceInput, AdmittedStreamStepRoute,
     AdmittedToolBatch, AdmittedToolBatchInput, ConsoleAgentRole,
     DeliveryOutcome, ProjectScopeId, ReviewAcceptanceDecision,
     SandboxConfig, StreamStepRoute, ToolCall, ToolResult, TurnStepRef,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 
 pub use super::s5_tool_sandbox::{
     evaluate_shell_refusal_precedence, s5_tool_sandbox_plan, AdmittedToolAction,

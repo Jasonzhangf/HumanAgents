@@ -2,8 +2,34 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TABLE_TOOL="${HOME}/.agents/skills/table-driven-architecture/scripts/table_tool.py"
-CHIP_NETLIST="${HOME}/.local/bin/chip-netlist"
+SKILL_TABLE_TOOL="${HOME}/.agents/skills/table-driven-architecture/scripts/table_tool.py"
+REPO_TABLE_TOOL="${ROOT}/../scripts/tools/table_tool.py"
+if [[ -n "${TABLE_TOOL_PATH:-}" ]]; then
+  TABLE_TOOL="${TABLE_TOOL_PATH}"
+  TABLE_TOOL_MODE="repo"
+elif [[ -f "${SKILL_TABLE_TOOL}" ]]; then
+  TABLE_TOOL="${SKILL_TABLE_TOOL}"
+  TABLE_TOOL_MODE="skill"
+else
+  TABLE_TOOL="${REPO_TABLE_TOOL}"
+  TABLE_TOOL_MODE="repo"
+fi
+if [[ -x "${HOME}/.local/bin/chip-netlist" ]]; then
+  CHIP_NETLIST_CMD=("${HOME}/.local/bin/chip-netlist" "build")
+elif command -v chip-netlist >/dev/null 2>&1; then
+  CHIP_NETLIST_CMD=("chip-netlist" "build")
+elif command -v appsdk >/dev/null 2>&1; then
+  CHIP_NETLIST_CMD=("appsdk" "netlist" "build")
+else
+  CHIP_NETLIST_CMD=("python3" "${ROOT}/../scripts/tools/chip-netlist.py" "build")
+fi
+if command -v appsdk >/dev/null 2>&1; then
+  APPSD_BIN="appsdk"
+elif [[ -x "${HOME}/.cargo/bin/appsdk" ]]; then
+  APPSD_BIN="${HOME}/.cargo/bin/appsdk"
+else
+  APPSD_BIN="appsdk"
+fi
 NN_CODE="${HOME}/.local/bin/nn-code"
 
 echo "[governance] root=${ROOT}"
@@ -98,24 +124,32 @@ if [[ ${#graphs[@]} -eq 0 ]]; then
   exit 1
 fi
 for g in "${graphs[@]}"; do
-  dagpipe graph validate "$g"
+  if command -v dagpipe >/dev/null 2>&1; then
+    dagpipe graph validate "$g"
+  else
+    "${APPSD_BIN}" dagpipe validate "$g"
+  fi
 done
 echo "[OK] ${#graphs[@]} DAGPipe graphs validated"
 
 # 4. Table Standard v1 & strict extraction
-echo "[governance] running table_tool.py check-standard & extract..."
-python3 "${TABLE_TOOL}" check-standard --root "${ROOT}" --strict
+echo "[governance] running table_tool.py (${TABLE_TOOL_MODE})..."
+if [[ "${TABLE_TOOL_MODE}" == "skill" ]]; then
+  python3 "${TABLE_TOOL}" check-standard --root "${ROOT}" --strict
+else
+  python3 "${TABLE_TOOL}" audit --root "${ROOT}" --strict
+fi
 python3 "${TABLE_TOOL}" extract --root "${ROOT}" --strict
 echo "[OK] table_tool.py passed"
 
 # 5. Chip netlist strict verification
 echo "[governance] running chip-netlist build..."
-"${CHIP_NETLIST}" build --root "${ROOT}" --strict --require-registry --enforce-reuse --enforce-zero-branch > /dev/null
+"${CHIP_NETLIST_CMD[@]}" --root "${ROOT}" --strict --require-registry --enforce-reuse --enforce-zero-branch > /dev/null
 echo "[OK] chip-netlist passed"
 
 # 6. AppSDK verify
 echo "[governance] running appsdk verify..."
-appsdk verify "${ROOT}"
+"${APPSD_BIN}" verify "${ROOT}"
 echo "[OK] appsdk verify passed"
 
 # 7. nn-code incremental/repo check (if installed)

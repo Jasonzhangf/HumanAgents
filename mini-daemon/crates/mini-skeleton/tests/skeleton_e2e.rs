@@ -474,6 +474,16 @@ async fn wasm_both_abis_and_auto_rollback_on_faulty_v2() {
         .await
         .expect("boot");
     let dist = workspace_root().join("plugins/wasm-chips/dist");
+    if !dist.join("wasm_chip_v1.wasm").is_file()
+        || !dist.join("wasm_chip_v2_faulty.wasm").is_file()
+        || !dist.join("wasm_chip_legacy.wasm").is_file()
+    {
+        let status = std::process::Command::new("bash")
+            .arg(workspace_root().join("plugins/wasm-chips/build.sh"))
+            .status()
+            .expect("run wasm-chips/build.sh");
+        assert!(status.success(), "wasm-chips/build.sh failed: {status}");
+    }
     let v1_bytes = fs::read(dist.join("wasm_chip_v1.wasm")).expect("read v1 wasm");
     let v2_bytes = fs::read(dist.join("wasm_chip_v2_faulty.wasm")).expect("read v2 wasm");
     let legacy_bytes = fs::read(dist.join("wasm_chip_legacy.wasm")).expect("read legacy wasm");

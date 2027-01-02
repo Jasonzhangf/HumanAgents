@@ -36,8 +36,6 @@ impl EngineeringDeliveryAcceptanceVerdict {
 pub(crate) enum AcceptancePlan {
     AllowOwnOrExempt,
     AllowDelegatedChildren,
-    DenyDelegatedChildren,
-    Deny(EngineeringAcceptanceFailureKind),
 }
 
 table_rule! {

@@ -16,7 +16,6 @@ use crate::fsm::{evaluate_design_round_transition, DesignOp, DesignRoundOp, Enab
 use crate::subjects::s8_knowledge_design::{
     s8_design_admission, DesignAdmissionRequest, DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     default_explicit_agent_for_project, AdmittedDesignTransition, BugArchiveRef, BugKind,
     DesignParticipant, DesignReviewEntry, DesignRoundStatus, DesignSession, DesignSessionRef,

@@ -17,7 +17,6 @@ use crate::fsm::{
     evaluate_plan_step_transition, reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
 use crate::task_ops::can_actor_close_task;
-use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ha_types::{
     DeliveryOutcome, PlanStep, PlanStepStatus, TaskSnapshot, TaskStage, DEFAULT_GLOBAL_PROJECT_ID,

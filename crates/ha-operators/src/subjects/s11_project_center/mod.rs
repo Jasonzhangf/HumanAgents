@@ -42,14 +42,13 @@ use crate::project_center_op::{
     TaskNeedsAttentionKind, UrgentHandlerKind, UrgentItemKind,
 };
 pub use crate::project_center_op::ProjectCenterBoardColumn;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     is_global_project, AgentRuntimeStatus, ApprovalKind, ConsoleAgentRole,
     DeadUpstreamAuditProjectionContext, DeadUpstreamAuditProjectionRequest, DeliveryOutcome,
     DesignSession, DesignSessionStatus, PlanStepStatus, SubagentRole, TaskSnapshot, TaskStage,
     TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;

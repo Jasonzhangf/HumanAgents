@@ -2121,7 +2121,6 @@ mod tests {
         let ak = "proj-arch-t:explicit";
         let sid = "sess-arch-1";
         seed_session(&rt, ak, sid, "To Archive", Some("msg"), "2026-12-28T01:00:00Z", false);
-        let now = chrono::Utc::now().to_rfc3339();
         let mut root_fields = std::collections::BTreeMap::new();
         root_fields.insert("taskId".into(), json!("task-root-arch"));
         root_fields.insert("title".into(), json!("根任务"));

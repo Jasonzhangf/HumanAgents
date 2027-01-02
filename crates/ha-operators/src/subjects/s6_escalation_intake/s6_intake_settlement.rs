@@ -21,7 +21,6 @@ use crate::intake_op::{
     RouteTaskActionMode,
 };
 use crate::task_ops::TaskCreateInput;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, default_implicit_agent_for_project, display_name_for_agent_key,
     lookup_chat_session_role_policy_by_key, project_id_from_agent_key, CanonicalAgentKey,

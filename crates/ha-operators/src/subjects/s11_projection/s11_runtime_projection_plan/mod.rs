@@ -26,18 +26,17 @@ use crate::status_projection_op::{
     resolve_effective_task_status, resolve_task_semantic_stage, resolve_waiting_semantic_stage,
     WaitingSemanticFacts,
 };
-use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, TimeZone, Utc};
 use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig};
 use ha_types::{
     agent_key_for_project, default_explicit_agent_for_project, is_global_project,
     project_id_from_agent_key, AdmittedBoardProjection, AgentRuntimeStatus, ApprovalKind,
-    CallChainStallDiagnosis, ConsoleAgentRole, DeliveryOutcome, FoldedChatSnapshot,
+    CallChainStallDiagnosis, ConsoleAgentRole, FoldedChatSnapshot,
     ImageAttachment, JournalEntry, PlanStepStatus, ProjectedBoardLaneKind, ProjectedTaskBoardFacts,
     ProviderProtocol, TaskConclusionMeta, TaskLiveStats, TaskSnapshot, TaskStage, TaskStatus,
     WorkspaceNode, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 

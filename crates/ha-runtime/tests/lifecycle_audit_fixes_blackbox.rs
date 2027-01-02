@@ -6,11 +6,9 @@ use ha_operators::subjects::s5_turn_context_plan::{
     StepContextBudgetContext, StepContextBudgetRequest, TurnLayout,
     DEFAULT_TURN_CONTEXT_POLICY_TABLE,
 };
-use ha_operators::subjects::s6_intake_settlement::IntakeSettlementAction;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{
     CreateTrustLevel, KernelRuntime, LiveTurnContext, PrepareChatIntakeRequest,
-    PreparedIntakeAction,
 };
 use ha_types::{InteractiveMode, MessageRole, ModelMessage, TaskSnapshot, ToolCall};
 use pipeline_runtime::ontology::CompositeChip;

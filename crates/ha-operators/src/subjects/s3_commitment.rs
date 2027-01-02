@@ -29,7 +29,6 @@ use crate::fsm::{
     TicketParentInheritAction, TicketParentInheritFacts, TicketResolveGuardContext,
 };
 use crate::review_op::EngineeringDeliveryAcceptanceVerdict;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     __mint_seal, canonical_project_id, default_explicit_agent_for_project,
     project_id_from_agent_key, AdmittedTicketDispatch, AdmittedTicketSettlement, BugArchiveRef,

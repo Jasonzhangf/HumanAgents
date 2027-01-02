@@ -3,7 +3,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DIST="${ROOT}/dist"
-BUILD_TMP="/Volumes/extension/tmp/humanagent/wasm-chips-build-$$"
+if [[ -d "/Volumes/extension/tmp/humanagent" && -w "/Volumes/extension/tmp/humanagent" ]]; then
+  BUILD_TMP="/Volumes/extension/tmp/humanagent/wasm-chips-build-$$"
+else
+  BUILD_TMP="${TMPDIR:-/tmp}/wasm-chips-build-$$"
+fi
 mkdir -p "${DIST}" "${BUILD_TMP}"
 trap 'rm -rf "${BUILD_TMP}"' EXIT
 

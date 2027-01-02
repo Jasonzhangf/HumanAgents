@@ -29,7 +29,6 @@ mod native_json;
 
 use checkpoint_rpc::{PiCheckpointRpcHostExt, PiCheckpointRpcTurnInput};
 pub use cli_args::*;
-use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};
 use native_json::PiNativeJsonHostExt;
 use native_json::PiNativeJsonTurnInput;
 

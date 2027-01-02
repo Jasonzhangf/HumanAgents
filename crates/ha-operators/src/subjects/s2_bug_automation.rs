@@ -15,7 +15,6 @@ use crate::fsm::bug_fsm_op::{
 use crate::fsm::{format_agent_error, is_ticket_terminal, AgentErrorCode};
 use crate::provider_health_op::ProviderPoolHealthTier;
 use crate::task_ops::TaskCreateInput;
-use appsdk_chip_compiler::compile_chips;
 use ha_config::render_audit_prompt;
 use ha_types::{
     agent_key_for_project, canonical_project_id, reviewer_agent_for_project, BugKind, BugRecord,

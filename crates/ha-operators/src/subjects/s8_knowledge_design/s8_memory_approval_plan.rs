@@ -24,7 +24,6 @@ use crate::memory_lifecycle_op::{
     evaluate_memory_review_verdict, is_meta_reflection_proposal,
     lookup_memory_persona_role_policy, lookup_memory_scope_spec,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, is_global_project, reviewer_agent_for_project, ConsoleAgentRole,
     DeliveryOutcome, DispatchPurpose, DispatchPurposeKind, MemoryApprovalStatus,

@@ -1,4 +1,5 @@
     use super::*;
+    use crate::store::WorkspaceProjectEntry;
     use serde_json::json;
 
     #[test]

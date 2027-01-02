@@ -1135,7 +1135,6 @@ impl KernelRuntime {
 
 pub use escalation::EscalateBlockedOptionsInput;
 pub(crate) use escalation::ResolveApprovalInput;
-pub(crate) use projection::ChatDeliveryAppendInput;
 pub use projection::ChatPresentationsAppendInput;
 pub use review_gate::ReviewReturnReportInput;
 pub(crate) use task_lifecycle::RecordTaskInput;

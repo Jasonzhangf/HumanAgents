@@ -62,7 +62,6 @@ use crate::review_op::{
 };
 use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
 use crate::task_ops::{can_actor_close_task, TaskCreateInput};
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, canonical_project_id, default_explicit_agent_for_project,
     is_design_agent_key, is_global_project, parse_canonical_agent_key, project_id_from_agent_key,
@@ -80,7 +79,7 @@ use ha_types::{
     TaskSnapshot, TaskStage, TaskStatus, TaskWakeupRoute, TicketStatus, ValidatedCloseTurnOwnership,
     DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use std::collections::{HashMap, HashSet};
 
 pub mod close_turn;

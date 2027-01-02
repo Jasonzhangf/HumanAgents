@@ -22,16 +22,6 @@ const MCP_DISABLED_MASKED_TOOLS: &[&str] = &[
     "mcp.op",
 ];
 
-const WORKSPACE_MUTATING_FILE_TOOLS: &[&str] = &[
-    "write_file",
-    "file.write",
-    "edit_file",
-    "file.edit",
-    "fs.multi_edit",
-    "fs.regex_replace",
-    "apply_patch",
-];
-
 #[derive(Clone, Copy)]
 struct InteractionWriteGateRule {
     is_interaction_role: bool,
@@ -414,17 +404,11 @@ pub fn authorize_turn_tool_calls(
         .map(|(idx, call)| {
             use super::error_catalog::{format_agent_error, AgentErrorCode};
             struct Facts {
-                design: bool,
-                writer: bool,
-                in_scope: bool,
                 known_tool: bool,
                 listed: bool,
                 excluded: bool,
                 requires_ceo: bool,
                 allow_ask_user: bool,
-                forbid_high_risk_writes: bool,
-                file_writer: bool,
-                touches_high_risk: bool,
             }
             #[derive(Clone, Copy, PartialEq, Eq)]
             enum Action {
@@ -446,11 +430,6 @@ pub fn authorize_turn_tool_calls(
             let contract = lookup_op_contract(&call.name);
             let write_paths = crate::tool_ops::vdag_op::collect_mutating_file_paths(call);
             let target = write_paths.first().copied().unwrap_or("");
-            let file_writer = WORKSPACE_MUTATING_FILE_TOOLS.contains(&call.name.as_str());
-            let in_scope = !write_paths.is_empty()
-                && write_paths
-                    .iter()
-                    .all(|tp| write_scope.iter().any(|p| p == tp));
             let high_risk_target = write_paths
                 .iter()
                 .copied()
@@ -458,21 +437,11 @@ pub fn authorize_turn_tool_calls(
             let target = high_risk_target.unwrap_or(target);
             let listed = policy.allowed_names.contains(&call.name.as_str());
             let facts = Facts {
-                design: policy.is_design_agent,
-                writer: contract.is_some_and(|row| {
-                    row.backend == ha_config::OpBackend::WorkspaceToolOp
-                        && row.exec_class == ha_config::OpExecClass::Mutating
-                        && row.roles.contains(RoleSurfaceMask::DESIGN_AUTHOR)
-                }),
-                in_scope,
                 known_tool: contract.is_some() || listed,
                 listed,
                 excluded: policy.denied_names.contains(&call.name.as_str()),
                 requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
                 allow_ask_user: policy.allow_ask_user,
-                forbid_high_risk_writes: policy.forbid_high_risk_writes,
-                file_writer,
-                touches_high_risk: file_writer && high_risk_target.is_some(),
             };
             let action = appsdk_table_engine::decide(
                 &(AUTH).iter().collect::<Vec<_>>(),

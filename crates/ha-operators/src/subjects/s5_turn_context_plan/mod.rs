@@ -19,7 +19,7 @@ pub mod context_op;
 
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::context_op::budget::{
-    estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetMessagesEvalInput,
+    estimate, eval_messages_with_cursor, excerpt_work, Action, Budget,
     BudgetStepPlan, PlanAction, RotationReason, Stage, TokenCursor,
 };
 use crate::context_op::layers::{
@@ -27,7 +27,6 @@ use crate::context_op::layers::{
     Layer, Layers, Resume, FOLD_EVENT, HISTORY, RECENT_INPUTS, TURN_LAYERS,
 };
 use crate::context_op::{
-    build_compaction_resume_instruction, build_live_turn_compaction_instruction,
     build_live_turn_compaction_instruction_with_root_goal,
     build_memory_reference_message, extract_clean_human_input_text, sanitize_tool_call_pairing,
 };
@@ -47,14 +46,13 @@ use crate::subjects::s5_turn_verification::{
     classify_board_delivery, evaluate_board_delivery_resolution, BoardBatchOutcome,
     BoardDeliveryResolutionRequest,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     committed_input_seq, committed_notice_seq, CachedLiveTurnContext, CheckpointData,
     CompressedCheckpoint, ConsoleAgentRole, FileChangeRecord, InboxNotices, JournalEntry,
     KernelError, MessageRole, ModelMessage, ReusableAgySessionSnapshot, SubagentRole, TaskSnapshot,
     TurnCheckpointTail,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 

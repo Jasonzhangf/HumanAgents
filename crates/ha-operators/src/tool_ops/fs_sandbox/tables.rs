@@ -389,7 +389,6 @@ pub(crate) enum WorkspaceBoundaryVerdict {
     Allow,
     DenySensitiveOrOutside,
     DenyProtectedReadonly,
-    DenyOutsideRestrictedScope,
     DenyReadonlyMode,
 }
 

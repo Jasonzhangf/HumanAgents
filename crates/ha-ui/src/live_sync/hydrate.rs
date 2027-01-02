@@ -20,14 +20,6 @@ pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<ha_types::PlanStep> {
     wire_dto::parse_plan_steps_value(v)
 }
 
-pub(crate) fn parse_pending_ask_value(v: &Value) -> Option<ha_types::PendingAsk> {
-    wire_dto::parse_pending_ask_value(v)
-}
-
-pub(crate) fn parse_pending_approval_value(v: &Value) -> Option<ha_types::PendingApproval> {
-    wire_dto::parse_pending_approval_value(v)
-}
-
 pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot> {
     wire_dto::project_task_snapshot_value(outer)
 }
@@ -292,13 +284,6 @@ pub(crate) fn hydrate_meta(store: &mut UiV2AppStore, val: &Value) {
 
 pub(crate) fn hydrate_startup_gate(store: &mut UiV2AppStore, val: &Value) {
     store.startup_gate_reason = wire_dto::parse_startup_gate(val);
-}
-
-pub(crate) fn parse_agent_entries(
-    proj_id: &str,
-    agents_val: Option<&Value>,
-) -> Vec<AgentSessionEntry> {
-    wire_dto::parse_agent_entries(proj_id, agents_val)
 }
 
 pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {

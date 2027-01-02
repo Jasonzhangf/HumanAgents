@@ -282,7 +282,6 @@ pub struct PatrolRunFinalizationPlan {
 
 #[derive(Clone, Copy)]
 struct PatrolRunFinalizationRule {
-    id: &'static str,
     outcome: PatrolRunOutcomeClass,
     has_change: Option<bool>,
     is_degraded: Option<bool>,
@@ -294,7 +293,6 @@ struct PatrolRunFinalizationRule {
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
     PatrolRunFinalizationRule {
-        id: "non_terminal_still_running",
         outcome: PatrolRunOutcomeClass::NonTerminal,
         has_change: None,
         is_degraded: None,
@@ -307,7 +305,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "succeeded_no_change_healthy",
         outcome: PatrolRunOutcomeClass::Succeeded,
         has_change: Some(false),
         is_degraded: Some(false),
@@ -320,7 +317,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "succeeded_degraded_auto_memory",
         outcome: PatrolRunOutcomeClass::Succeeded,
         has_change: None,
         is_degraded: Some(true),
@@ -333,7 +329,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "succeeded_degraded_memory_done",
         outcome: PatrolRunOutcomeClass::Succeeded,
         has_change: None,
         is_degraded: Some(true),
@@ -346,7 +341,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "succeeded_changed_auto_memory",
         outcome: PatrolRunOutcomeClass::Succeeded,
         has_change: Some(true),
         is_degraded: Some(false),
@@ -359,7 +353,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "succeeded_changed_memory_done",
         outcome: PatrolRunOutcomeClass::Succeeded,
         has_change: Some(true),
         is_degraded: Some(false),
@@ -372,7 +365,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "failed_auto_memory",
         outcome: PatrolRunOutcomeClass::Failed,
         has_change: None,
         is_degraded: None,
@@ -385,7 +377,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "failed_memory_done",
         outcome: PatrolRunOutcomeClass::Failed,
         has_change: None,
         is_degraded: None,
@@ -398,7 +389,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "stopped_with_change",
         outcome: PatrolRunOutcomeClass::Stopped,
         has_change: Some(true),
         is_degraded: None,
@@ -411,7 +401,6 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
         },
     },
     PatrolRunFinalizationRule {
-        id: "stopped_no_change",
         outcome: PatrolRunOutcomeClass::Stopped,
         has_change: Some(false),
         is_degraded: None,
@@ -456,7 +445,6 @@ pub struct PatrolOverviewCardProjection {
 
 #[derive(Clone, Copy)]
 struct PatrolOverviewCardRule {
-    id: &'static str,
     is_live_running: Option<bool>,
     has_alert: Option<bool>,
     has_change_or_action: Option<bool>,
@@ -468,7 +456,6 @@ struct PatrolOverviewCardRule {
 // Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
 const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
     PatrolOverviewCardRule {
-        id: "live_running",
         is_live_running: Some(true),
         has_alert: None,
         has_change_or_action: None,
@@ -482,7 +469,6 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
         },
     },
     PatrolOverviewCardRule {
-        id: "alert_attention",
         is_live_running: Some(false),
         has_alert: Some(true),
         has_change_or_action: None,
@@ -496,7 +482,6 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
         },
     },
     PatrolOverviewCardRule {
-        id: "recent_change_or_action",
         is_live_running: Some(false),
         has_alert: Some(false),
         has_change_or_action: Some(true),
@@ -510,7 +495,6 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
         },
     },
     PatrolOverviewCardRule {
-        id: "enabled_idle",
         is_live_running: Some(false),
         has_alert: Some(false),
         has_change_or_action: Some(false),
@@ -524,7 +508,6 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
         },
     },
     PatrolOverviewCardRule {
-        id: "disabled_with_change",
         is_live_running: Some(false),
         has_alert: Some(false),
         has_change_or_action: Some(true),
@@ -538,7 +521,6 @@ const PATROL_OVERVIEW_CARD_TABLE: &[PatrolOverviewCardRule] = &[
         },
     },
     PatrolOverviewCardRule {
-        id: "disabled_quiet",
         is_live_running: Some(false),
         has_alert: Some(false),
         has_change_or_action: Some(false),

@@ -29,7 +29,6 @@ use crate::intake_op::{
     authorize_intake, can_steer, chat_agent, chat_route, parse_session_slash_command, ChatRoute,
     ExplicitIntakeDecision, IntakeFailure, SessionSlashCommandKind,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     is_design_agent_key, AdmittedChatIntakeRoute, AdmittedEscalationTriage, AdmittedInboxIntake,
     ApprovalKind, BlockedCapability, ChatIntakeContext, ChatIntakeDispatchKind,
@@ -38,7 +37,7 @@ use ha_types::{
     KernelError, PendingApproval, ProjectScopeId, TaskSnapshot, TaskStage, TaskStatus,
     ValidatedChatIntake, DEFAULT_CEO_AGENT_KEY,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 
 pub mod approval_resolution;
 pub mod chat_intake_route;
