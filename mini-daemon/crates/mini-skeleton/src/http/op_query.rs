@@ -714,6 +714,18 @@ pub async fn handle_query(
             let id = params.get("id").or_else(|| params.get("taskId")).map(String::as_str).unwrap_or("");
             json!(snap.tasks.get(id))
         }
+        "tech_master_evolution.history" => {
+            let inbox = rt.plugins.upgrade.load_inbox().unwrap_or_default();
+            json!({ "requests": inbox.requests, "updatedAtMs": inbox.updated_at_ms })
+        }
+        "tech_master_evolution.status" => {
+            let inbox = rt.plugins.upgrade.load_inbox().unwrap_or_default();
+            json!({
+                "requestCount": inbox.requests.len(),
+                "updatedAtMs": inbox.updated_at_ms,
+                "declarative": rt.declarative.status(),
+            })
+        }
         "upgrade.inbox_list" => json!(rt.plugins.upgrade.load_inbox().unwrap_or_default()),
         "vault.list" => {
             let redacted: Vec<Value> = rt.store.load_vault().unwrap_or_default().iter().map(crate::host_ops::redact_vault_entry).collect();
@@ -741,7 +753,16 @@ pub async fn handle_query(
                 Err(e) => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": e.to_string() }))),
             }
         }
-        _ => json!({ "items": [] }),
+        _ => {
+            return (
+                StatusCode::NOT_IMPLEMENTED,
+                Json(json!({
+                    "ok": false,
+                    "error": format!("QUERY_NOT_IMPLEMENTED:{route_key}"),
+                    "route": route_key,
+                })),
+            );
+        }
     };
 
     (

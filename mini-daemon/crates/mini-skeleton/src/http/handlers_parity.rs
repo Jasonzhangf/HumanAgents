@@ -9,56 +9,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub async fn ok_stub(Json(body): Json<Value>) -> Json<Value> {
-    Json(json!({ "ok": true, "accepted": true, "echo": body }))
-}
-
-// ---- Nodes, Cluster & Release Artifacts ----
-
-pub async fn nodes_metrics(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "localNodeId": rt.node_id, "nodes": [] }))
-}
-
-pub async fn node_proxy(AxumPath((node_id, rest)): AxumPath<(String, String)>) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::BAD_GATEWAY,
-        Json(json!({ "ok": false, "error": "NODE_NOT_CONNECTED", "nodeId": node_id, "path": rest })),
-    )
-}
-
-pub async fn node_upgrade(AxumPath(node_id): AxumPath<String>) -> Json<Value> {
-    Json(json!({ "ok": true, "nodeId": node_id, "status": "standalone_noop" }))
-}
-
-pub async fn nodes_upgrade_all() -> Json<Value> {
-    Json(json!({ "ok": true, "upgraded": [] }))
-}
-
-pub async fn daemon_releases_artifacts(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "ota": rt.plugins.upgrade.ota_status(), "artifacts": [] }))
-}
-
-pub async fn daemon_releases_put(AxumPath((os, arch)): AxumPath<(String, String)>) -> Json<Value> {
-    Json(json!({ "ok": true, "os": os, "arch": arch, "stored": true }))
-}
-
-pub async fn daemon_releases_download(AxumPath((os, arch)): AxumPath<(String, String)>) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "ok": false, "error": "ARTIFACT_NOT_FOUND", "os": os, "arch": arch })),
-    )
-}
+// ---- Release UI Bundle ----
 
 pub async fn daemon_releases_ui_bundle(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     Json(json!({ "ok": true, "uiRoot": rt.resolved_ui_root().map(|p| p.display().to_string()) }))
-}
-
-pub async fn cluster_envelope(Json(body): Json<Value>) -> Json<Value> {
-    Json(json!({ "ok": true, "accepted": true, "kind": body.get("kind") }))
-}
-
-pub async fn cluster_provider_error(Json(body): Json<Value>) -> Json<Value> {
-    Json(json!({ "ok": true, "recorded": true, "provider": body.get("provider") }))
 }
 
 // ---- Patrol ----
@@ -156,13 +110,6 @@ pub async fn mcp_subscriptions(State(rt): State<Arc<MiniRuntime>>) -> (StatusCod
     (StatusCode::OK, Json(json!({ "ok": true, "subscriptions": subs })))
 }
 
-pub async fn mcp_subscription_action(
-    State(rt): State<Arc<MiniRuntime>>,
-    AxumPath(id): AxumPath<String>,
-) -> (StatusCode, Json<Value>) {
-    forward_plugin(&rt, "plugin-mcp", "mcp.events", json!({ "subscriptionId": id })).await
-}
-
 pub async fn mcp_webhook(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(sub_id): AxumPath<String>,
@@ -177,41 +124,6 @@ pub async fn mcp_external_candidates(State(rt): State<Arc<MiniRuntime>>) -> (Sta
 
 pub async fn mcp_import(State(rt): State<Arc<MiniRuntime>>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
     forward_plugin(&rt, "plugin-mcp", "mcp.import", body).await
-}
-
-// ---- VScreen & Android (`plugin-cua`) ----
-
-pub async fn vscreen_action(
-    State(rt): State<Arc<MiniRuntime>>,
-    Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    let method = body
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or("cua.observe")
-        .to_string();
-    forward_plugin(&rt, "plugin-cua", &method, body).await
-}
-
-pub async fn android_forward(
-    State(rt): State<Arc<MiniRuntime>>,
-    body: Option<Json<Value>>,
-) -> (StatusCode, Json<Value>) {
-    let payload = body.map(|b| b.0).unwrap_or_else(|| json!({ "platform": "android" }));
-    forward_plugin(&rt, "plugin-cua", "cua.status", payload).await
-}
-
-// ---- Checkpoints & Updates ----
-
-pub async fn checkpoint_backfill() -> Json<Value> {
-    Json(json!({ "ok": true, "backfilled": 0 }))
-}
-
-pub async fn update_artifact(AxumPath(file): AxumPath<String>) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "ok": false, "error": "UPDATE_ARTIFACT_NOT_FOUND", "file": file })),
-    )
 }
 
 // ---- Interactive UI Chat Submit & Agents ----
@@ -483,6 +395,23 @@ pub async fn agent_state(
     let completed_limit = q
         .get("completedLimit")
         .and_then(|s| s.parse::<usize>().ok());
+    let tickets_offset = q
+        .get("ticketsOffset")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let tickets_limit = q
+        .get("ticketsLimit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let is_completed = |t: &mini_config::TaskSnapshot| {
+        matches!(
+            t.status,
+            mini_config::TaskStatus::Succeeded
+                | mini_config::TaskStatus::Stopped
+                | mini_config::TaskStatus::Failed
+        )
+    };
     let snap = rt.store.snapshot();
     let mut own: Vec<_> = snap
         .tasks
@@ -499,34 +428,82 @@ pub async fn agent_state(
         })
         .cloned()
         .collect();
-    let completed_total = own
-        .iter()
-        .filter(|t| {
-            matches!(
-                t.status,
-                mini_config::TaskStatus::Succeeded
-                    | mini_config::TaskStatus::Stopped
-                    | mini_config::TaskStatus::Failed
-            )
-        })
-        .count();
-    if completed_limit == Some(0) {
-        own.retain(|t| {
-            !matches!(
-                t.status,
-                mini_config::TaskStatus::Succeeded
-                    | mini_config::TaskStatus::Stopped
-                    | mini_config::TaskStatus::Failed
-            )
-        });
-    }
     own.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let approvals: Vec<Value> = own
+        .iter()
+        .filter(|t| t.pending_ask.is_some() || t.pending_approval.is_some())
+        .map(|t| {
+            json!({
+                "taskId": t.task_id,
+                "title": t.title,
+                "status": t.status,
+                "pendingAsk": t.pending_ask,
+                "pendingApproval": t.pending_approval,
+                "updatedAt": t.updated_at,
+            })
+        })
+        .collect();
+    let completed_total = own.iter().filter(|t| is_completed(t)).count();
+    let has_more_completed = if let Some(limit) = completed_limit {
+        let mut shown_completed = 0usize;
+        own.retain(|t| {
+            if !is_completed(t) {
+                return true;
+            }
+            if shown_completed < limit {
+                shown_completed += 1;
+                true
+            } else {
+                false
+            }
+        });
+        completed_total > limit
+    } else {
+        false
+    };
     let projected: Vec<Value> = own
         .iter()
         .map(crate::projection::project_task_for_ui)
         .collect();
     let (context_budget, allowed_paths, tickets_total, closed_tickets_total) =
         super::legacy_compat::agent_state_extra_fields(&rt, &key);
+    let settings = super::op_kernel_handlers::load_settings_obj(&rt);
+    let sandbox_mode = settings
+        .get("sandboxMode")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("normal");
+    let inbox: Vec<_> = rt
+        .store
+        .load_agent_inbox()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.to_agent_key == key)
+        .collect();
+    let mut matching_tickets: Vec<_> = rt
+        .store
+        .list_tickets()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|tk| tk.assignee_agent_key == key || tk.from_agent_key == key)
+        .collect();
+    matching_tickets.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let total_matching_tickets = matching_tickets.len();
+    let tickets_page: Vec<_> = matching_tickets
+        .into_iter()
+        .skip(tickets_offset)
+        .take(tickets_limit)
+        .collect();
+    let tickets_has_more = tickets_offset.saturating_add(tickets_page.len()) < total_matching_tickets;
+    let board_scope = key
+        .split(':')
+        .next()
+        .filter(|p| !p.is_empty() && *p != "global")
+        .map(|p| format!("project:{p}"))
+        .unwrap_or_else(|| "global".to_string());
+    let mut board_entries = rt.store.read_scoped_board(&board_scope).unwrap_or_default();
+    let board_start = board_entries.len().saturating_sub(20);
+    let board_tail = board_entries.split_off(board_start);
     Json(json!({
         "ok": true,
         "unchanged": false,
@@ -534,20 +511,20 @@ pub async fn agent_state(
         "tasksVersion": tasks_version,
         "activeTasks": projected.len(),
         "tasks": projected,
-        "approvals": [],
+        "approvals": approvals,
         "completedTotal": completed_total,
-        "hasMoreCompleted": false,
+        "hasMoreCompleted": has_more_completed,
         "contextBudget": context_budget,
         "allowedPaths": allowed_paths,
         "effectiveAllowedPaths": allowed_paths,
-        "sandboxMode": "normal",
+        "sandboxMode": sandbox_mode,
         "ticketsTotal": tickets_total,
         "closedTicketsTotal": closed_tickets_total,
-        "ticketsHasMore": false,
-        "ticketsOffset": 0,
-        "inbox": [],
-        "tickets": [],
-        "board": [],
+        "ticketsHasMore": tickets_has_more,
+        "ticketsOffset": tickets_offset,
+        "inbox": inbox,
+        "tickets": tickets_page,
+        "board": board_tail,
         "chatQueue": rt.scheduler.list_chat_queue(Some(&key)),
     }))
 }

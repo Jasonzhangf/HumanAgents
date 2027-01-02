@@ -559,18 +559,6 @@ pub async fn list_providers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     }))
 }
 
-pub async fn providers_health(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "providerMode": rt.config.provider_mode, "healthy": true }))
-}
-
-pub async fn stats_usage(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "taskCount": rt.store.snapshot().tasks.len(), "latestSeq": rt.sse.latest_seq() }))
-}
-
-pub async fn system_metrics(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "uptimeMs": now_ms().saturating_sub(rt.started_at_ms), "latestSeq": rt.sse.latest_seq(), "bootRecovery": rt.boot_report_snapshot() }))
-}
-
 pub async fn ui_schema() -> Json<Value> {
     let mut schema = mini_config::build_ha_ui_schema_value();
     if let Some(obj) = schema.as_object_mut() {
@@ -629,10 +617,6 @@ pub async fn meta_info(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 
 pub async fn nodes_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     Json(super::legacy_compat::build_nodes_json(&rt))
-}
-
-pub async fn cluster_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "mode": "standalone", "cluster": rt.store.load_cluster_state().unwrap_or_default() }))
 }
 
 pub async fn acp_handler(
