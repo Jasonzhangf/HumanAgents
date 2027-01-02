@@ -218,6 +218,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
                 "body": { "type": "string", "description": "Message body for board.post (include `@<target>` to mention/wake members)." },
                 "kind": { "type": "string", "description": "Board message kind for board.post (`progress`, `handoff`, `question`, `blocker`, `review_ok`, `done`, `note`)." },
                 "author": { "type": "string", "description": "Optional board author agent key (defaults to current caller agent)." },
+                "includeRoster": { "type": "boolean", "description": "Defaults to true for board.list: returns active non-archived tasks (`roster`) and caller's owned/supervised tasks (`myTasks`)." },
                 "rootTaskId": { "type": "string", "description": "Optional root task ID for board.post (defaults to current task)." },
                 "status": { "type": "string", "description": "Optional target status." },
                 "resolution": { "type": "string", "description": "Optional resolution note for ticket updates." },

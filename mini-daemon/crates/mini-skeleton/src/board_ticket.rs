@@ -402,11 +402,21 @@ pub fn read_scoped_board_filtered(
     project_id: &str,
     query: &SwarmBoardQuery,
 ) -> Result<Value, String> {
-    let scope = normalize_swarm_board_scope(query.scope.as_deref().unwrap_or("project"))
+    let requested_scope = normalize_swarm_board_scope(query.scope.as_deref().unwrap_or("project"))
         .map_err(str::to_string)?;
     let filter = normalize_swarm_board_filter(query.filter.as_deref().unwrap_or("all"))
         .map_err(str::to_string)?;
-    let scope_key = scope_storage_key(scope, project_id);
+    let (vis_policy, caller_proj) =
+        crate::board_visibility::resolve_viewer_policy(query.agent_key.as_deref());
+    let (scope, effective_project_id) = if vis_policy.lock_to_own_project {
+        (
+            SwarmBoardScope::Project,
+            caller_proj.as_deref().unwrap_or(project_id),
+        )
+    } else {
+        (requested_scope, project_id)
+    };
+    let scope_key = scope_storage_key(scope, effective_project_id);
 
     let all = rt
         .store
@@ -424,6 +434,10 @@ pub fn read_scoped_board_filtered(
 
     let mut filtered: Vec<BoardEntry> = all
         .into_iter()
+        .filter(|m| {
+            !vis_policy.manager_speakers_only
+                || crate::board_visibility::is_top_manager_speaker(&m.author_agent_key)
+        })
         .filter(|m| query.since.is_none_or(|s| m.seq > s))
         .filter(|m| seq_filter.as_ref().is_none_or(|set| set.contains(&m.seq)))
         .filter(|m| {
@@ -481,28 +495,92 @@ pub fn read_scoped_board_filtered(
         })
         .collect();
 
-    let roster = if query.include_roster.unwrap_or(false) {
-        let tasks: Vec<Value> = rt
-            .store
-            .snapshot()
+    let (roster, my_tasks) = if query.include_roster.unwrap_or(false) {
+        let snap = rt.store.snapshot();
+        let in_scope: Vec<&TaskSnapshot> = snap
             .tasks
             .values()
             .filter(|t| {
-                scope == SwarmBoardScope::Global
-                    || t.project_id.as_deref() == Some(project_id)
-            })
-            .map(|t| {
-                json!({
-                    "taskId": t.task_id,
-                    "owner": t.current_owner,
-                    "status": t.status,
-                    "stage": t.stage,
-                })
+                !crate::projection::is_task_archived(t)
+                    && (scope == SwarmBoardScope::Global
+                        || t.project_id.as_deref() == Some(effective_project_id))
+                    && (!vis_policy.top_layer_only
+                        || crate::board_visibility::is_tier1_manager_task(t))
             })
             .collect();
-        json!(tasks)
+        let mut active: Vec<&TaskSnapshot> = Vec::new();
+        let mut recent_done: Vec<&TaskSnapshot> = Vec::new();
+        for t in in_scope {
+            if matches!(
+                t.status,
+                mini_config::TaskStatus::Succeeded
+                    | mini_config::TaskStatus::Stopped
+                    | mini_config::TaskStatus::Failed
+            ) {
+                recent_done.push(t);
+            } else {
+                active.push(t);
+            }
+        }
+        active.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        recent_done.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        recent_done.truncate(16);
+
+        let caller_key = query
+            .agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let matches_owner = |t: &TaskSnapshot, ak: &str| -> bool {
+            t.current_owner.eq_ignore_ascii_case(ak)
+                || t.extra
+                    .get("agentKey")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k.eq_ignore_ascii_case(ak))
+        };
+        let owned_ids: BTreeSet<&str> = match caller_key {
+            Some(ak) => active
+                .iter()
+                .chain(recent_done.iter())
+                .filter(|t| matches_owner(t, ak))
+                .map(|t| t.task_id.as_str())
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let project_entry = |t: &TaskSnapshot| -> Value {
+            json!({
+                "taskId": t.task_id,
+                "title": t.title,
+                "projectId": t.project_id,
+                "owner": t.current_owner,
+                "status": t.status,
+                "stage": t.stage,
+                "parentTaskId": t.parent_task_id,
+                "updatedAt": t.updated_at,
+            })
+        };
+        let roster_items: Vec<Value> = active
+            .iter()
+            .chain(recent_done.iter())
+            .map(|t| project_entry(t))
+            .collect();
+        let my_items: Vec<Value> = match caller_key {
+            Some(ak) => active
+                .iter()
+                .chain(recent_done.iter())
+                .filter(|t| {
+                    matches_owner(t, ak)
+                        || t.parent_task_id
+                            .as_deref()
+                            .is_some_and(|pid| owned_ids.contains(pid))
+                })
+                .map(|t| project_entry(t))
+                .collect(),
+            None => Vec::new(),
+        };
+        (json!(roster_items), json!(my_items))
     } else {
-        json!([])
+        (json!([]), json!([]))
     };
 
     let projected_messages: Vec<Value> = filtered.iter().map(project_board_entry_for_ui).collect();
@@ -516,12 +594,14 @@ pub fn read_scoped_board_filtered(
     Ok(json!({
         "ok": true,
         "scope": scope_key,
+        "visibilityTier": vis_policy.viewer_tier.as_str(),
         "filter": query.filter.as_deref().unwrap_or("all"),
-        "projectId": project_id,
+        "projectId": effective_project_id,
         "head": head,
         "messages": projected_messages,
         "latestNotesByTask": Value::Object(latest_notes_by_task),
         "roster": roster,
+        "myTasks": my_tasks,
         "screenshots": screenshots,
     }))
 }
