@@ -307,18 +307,25 @@ const BOARD_LIFECYCLE_KIND_TABLE: &[BoardLifecycleKindRule] = &[
     BoardLifecycleKindRule { event: "complete", kind: "done" },
 ];
 
+#[derive(Clone, Copy)]
+enum CompletionTargetSlot {
+    Verifier,
+    Worker,
+    Lead,
+}
+
 // @table:decisions object=CompletionRouteBoardRule module=board_ticket
 struct CompletionRouteBoardRule {
     action: SwarmCompletionRouteAction,
     kind: &'static str,
-    target_slot: &'static str,
+    target_slot: CompletionTargetSlot,
 }
 
 const COMPLETION_ROUTE_BOARD_TABLE: &[CompletionRouteBoardRule] = &[
-    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyVerifierAndParkWorker, kind: "assign", target_slot: "verifier" },
-    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyLeadDirect, kind: "done", target_slot: "lead" },
-    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyLeadVerified, kind: "done", target_slot: "lead" },
-    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyWorkerRework, kind: "assign", target_slot: "worker" },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyVerifierAndParkWorker, kind: "assign", target_slot: CompletionTargetSlot::Verifier },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyLeadDirect, kind: "done", target_slot: CompletionTargetSlot::Lead },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyLeadVerified, kind: "done", target_slot: CompletionTargetSlot::Lead },
+    CompletionRouteBoardRule { action: SwarmCompletionRouteAction::NotifyWorkerRework, kind: "assign", target_slot: CompletionTargetSlot::Worker },
 ];
 
 fn short_agent_role(agent_key: &str) -> &str {
@@ -770,9 +777,9 @@ pub fn route_swarm_completion(
     })?
     .ok_or_else(|| format!("missing completion route board rule for {action:?}"))?;
     let target_agent = match rule.target_slot {
-        "verifier" => live_verifier.unwrap_or(&lead).to_string(),
-        "worker" => worker_target.unwrap_or(&lead).to_string(),
-        _ => lead.clone(),
+        CompletionTargetSlot::Verifier => live_verifier.unwrap_or(&lead).to_string(),
+        CompletionTargetSlot::Worker => worker_target.unwrap_or(&lead).to_string(),
+        CompletionTargetSlot::Lead => lead.clone(),
     };
     let kind = rule.kind;
     let entry = BoardEntry {

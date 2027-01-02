@@ -15,42 +15,98 @@ use std::path::Path;
 
 const MAX_MEMORY_ENTRY_SUMMARY_CHARS: usize = 240;
 
-type LedgerOpHandler = fn(&MiniRuntime, &str, &Value) -> Result<Value, String>;
+#[derive(Clone, Copy)]
+enum LedgerRouteMeta {
+    None,
+    MemoryRead,
+    MemoryDelete,
+    Ticket {
+        normalized: &'static str,
+        auto_id: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum MemoryScopeKind {
+    Global,
+    Project,
+}
+
+type LedgerOpHandler = fn(&MiniRuntime, &LedgerOpRoute, &Value) -> Result<Value, String>;
 
 // @table:decisions object=LedgerOpRoute module=memory_ops
 struct LedgerOpRoute {
     op: &'static str,
+    meta: LedgerRouteMeta,
     handler: LedgerOpHandler,
 }
 
+const fn route(op: &'static str, handler: LedgerOpHandler) -> LedgerOpRoute {
+    LedgerOpRoute { op, meta: LedgerRouteMeta::None, handler }
+}
+
+const fn ticket_route(
+    op: &'static str,
+    normalized: &'static str,
+    auto_id: bool,
+) -> LedgerOpRoute {
+    LedgerOpRoute {
+        op,
+        meta: LedgerRouteMeta::Ticket { normalized, auto_id },
+        handler: handle_ticket_action,
+    }
+}
+
 const LEDGER_OP_TABLE: &[LedgerOpRoute] = &[
-    LedgerOpRoute { op: "bug.list", handler: handle_bug_list },
-    LedgerOpRoute { op: "bug.create", handler: handle_bug_create },
-    LedgerOpRoute { op: "bug.update", handler: handle_bug_update },
-    LedgerOpRoute { op: "bug.dispatch_ticket", handler: handle_bug_dispatch_ticket },
-    LedgerOpRoute { op: "memory.list", handler: handle_memory_list },
-    LedgerOpRoute { op: "memory.upsert", handler: handle_memory_upsert },
-    LedgerOpRoute { op: "memory.read", handler: handle_memory_by_id },
-    LedgerOpRoute { op: "memory.delete", handler: handle_memory_by_id },
-    LedgerOpRoute { op: "memory.consolidate", handler: handle_memory_consolidate },
-    LedgerOpRoute { op: "workspace.list", handler: handle_workspace_list },
-    LedgerOpRoute { op: "design.list", handler: handle_design_list },
-    LedgerOpRoute { op: "board.list", handler: handle_board_list },
-    LedgerOpRoute { op: "board.post", handler: handle_board_post },
-    LedgerOpRoute { op: "ticket.list", handler: handle_ticket_list },
-    LedgerOpRoute { op: "ticket.get", handler: handle_ticket_get },
-    LedgerOpRoute { op: "ticket.op", handler: handle_ticket_op_nested },
-    LedgerOpRoute { op: "ticket.create", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket_create", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.update", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket_update", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.resolve", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.reject", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.close", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.reopen", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.triage", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.start", handler: handle_ticket_action },
-    LedgerOpRoute { op: "ticket.audit", handler: handle_ticket_action },
+    route("bug.list", handle_bug_list),
+    route("bug.create", handle_bug_create),
+    route("bug.update", handle_bug_update),
+    route("bug.dispatch_ticket", handle_bug_dispatch_ticket),
+    route("memory.list", handle_memory_list),
+    route("memory.upsert", handle_memory_upsert),
+    LedgerOpRoute { op: "memory.read", meta: LedgerRouteMeta::MemoryRead, handler: handle_memory_by_id },
+    LedgerOpRoute { op: "memory.delete", meta: LedgerRouteMeta::MemoryDelete, handler: handle_memory_by_id },
+    route("memory.consolidate", handle_memory_consolidate),
+    route("workspace.list", handle_workspace_list),
+    route("design.list", handle_design_list),
+    route("board.list", handle_board_list),
+    route("board.post", handle_board_post),
+    route("ticket.list", handle_ticket_list),
+    route("ticket.get", handle_ticket_get),
+    route("ticket.op", handle_ticket_op_nested),
+    ticket_route("ticket.create", "ticket.update", true),
+    ticket_route("ticket_create", "ticket.update", true),
+    ticket_route("ticket.update", "ticket.update", false),
+    ticket_route("ticket_update", "ticket.update", false),
+    ticket_route("ticket.resolve", "ticket.resolve", false),
+    ticket_route("ticket.reject", "ticket.reject", false),
+    ticket_route("ticket.close", "ticket.close", false),
+    ticket_route("ticket.reopen", "ticket.reopen", false),
+    ticket_route("ticket.triage", "ticket.triage", false),
+    ticket_route("ticket.start", "ticket.start", false),
+    ticket_route("ticket.audit", "ticket.audit", false),
+];
+
+// @table:decisions object=BugStatusRule module=memory_ops
+struct BugStatusRule {
+    label: &'static str,
+    status: BugStatus,
+}
+
+const BUG_STATUS_TABLE: &[BugStatusRule] = &[
+    BugStatusRule { label: "resolved", status: BugStatus::Resolved },
+    BugStatusRule { label: "closed", status: BugStatus::Closed },
+];
+
+// @table:decisions object=MemoryScopeRule module=memory_ops
+struct MemoryScopeRule {
+    label: &'static str,
+    kind: MemoryScopeKind,
+}
+
+const MEMORY_SCOPE_TABLE: &[MemoryScopeRule] = &[
+    MemoryScopeRule { label: "global", kind: MemoryScopeKind::Global },
+    MemoryScopeRule { label: "project", kind: MemoryScopeKind::Project },
 ];
 
 /// Build `<project-memory-reference>` containing ONLY L1 summaries/tags — NEVER L2 detail bodies.
@@ -120,13 +176,22 @@ fn opt_trimmed<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn parse_memory_scope(args: &Value) -> Result<MemoryScope, String> {
-    let raw = opt_trimmed(args, "scope").map(str::to_ascii_lowercase);
     let pid = opt_trimmed(args, "projectId");
-    match (raw.as_deref(), pid) {
-        (Some("global"), _) | (None, None) => Ok(MemoryScope::Global),
-        (Some("project"), Some(p)) | (None, Some(p)) => Ok(MemoryScope::Project(p.to_string())),
-        (Some("project"), None) => Err("missing `projectId` for project scope".to_string()),
-        (Some(other), _) => Err(format!("unsupported memory scope `{other}`")),
+    let kind = match opt_trimmed(args, "scope") {
+        Some(raw) => {
+            let lower = raw.to_ascii_lowercase();
+            appsdk_table_engine::find_rule(MEMORY_SCOPE_TABLE, |r| r.label == lower)?
+                .ok_or_else(|| format!("unsupported memory scope `{raw}`"))?
+                .kind
+        }
+        None if pid.is_some() => MemoryScopeKind::Project,
+        None => MemoryScopeKind::Global,
+    };
+    match kind {
+        MemoryScopeKind::Global => Ok(MemoryScope::Global),
+        MemoryScopeKind::Project => pid
+            .map(|p| MemoryScope::Project(p.to_string()))
+            .ok_or_else(|| "missing `projectId` for project scope".to_string()),
     }
 }
 
@@ -134,21 +199,21 @@ fn parse_memory_scope(args: &Value) -> Result<MemoryScope, String> {
 pub(crate) fn exec_ledger_op(rt: &MiniRuntime, op: &str, args: &Value) -> Result<Value, String> {
     let rule = appsdk_table_engine::find_rule(LEDGER_OP_TABLE, |r| r.op == op)?
         .ok_or_else(|| format!("unsupported ledger.op `{op}`"))?;
-    (rule.handler)(rt, op, args)
+    (rule.handler)(rt, rule, args)
 }
 
-fn handle_bug_list(rt: &MiniRuntime, _: &str, _: &Value) -> Result<Value, String> {
+fn handle_bug_list(rt: &MiniRuntime, _: &LedgerOpRoute, _: &Value) -> Result<Value, String> {
     Ok(json!({ "bugs": rt.store.snapshot().bugs.values().cloned().collect::<Vec<_>>() }))
 }
 
-fn handle_bug_create(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_bug_create(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let id = opt_trimmed(args, "bugId")
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("BUG-{}", uuid::Uuid::new_v4().simple()));
     Ok(json!({ "bug": rt.append_bug(crate::tools::build_bug_record(id, args))? }))
 }
 
-fn handle_bug_update(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_bug_update(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let id = opt_trimmed(args, "bugId").ok_or("missing `bugId`")?;
     let mut bug = rt
         .store
@@ -158,22 +223,24 @@ fn handle_bug_update(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, S
         .cloned()
         .unwrap_or_else(|| crate::tools::build_bug_record(id.to_string(), args));
     if let Some(st) = opt_trimmed(args, "status") {
-        bug.status = match st {
-            "resolved" => BugStatus::Resolved,
-            "closed" => BugStatus::Closed,
-            _ => bug.status,
-        };
+        if let Some(rule) = appsdk_table_engine::find_rule(BUG_STATUS_TABLE, |r| r.label == st)? {
+            bug.status = rule.status;
+        }
     }
     bug.updated_at = crate::util::now_rfc3339();
     Ok(json!({ "bug": rt.append_bug(bug)? }))
 }
 
-fn handle_bug_dispatch_ticket(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_bug_dispatch_ticket(
+    rt: &MiniRuntime,
+    _: &LedgerOpRoute,
+    args: &Value,
+) -> Result<Value, String> {
     let id = opt_trimmed(args, "bugId").ok_or("missing `bugId`")?;
     crate::board_ticket::dispatch_bug_to_ticket(rt, id, args)
 }
 
-fn handle_memory_list(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_memory_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let l1_index = list_tagged_memory_index(
         rt.data_root(),
         opt_trimmed(args, "projectId"),
@@ -184,7 +251,7 @@ fn handle_memory_list(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, 
     Ok(json!({ "memories": memories, "l1Index": l1_index }))
 }
 
-fn handle_memory_upsert(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_memory_upsert(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let scope = parse_memory_scope(args)?;
     let id = opt_trimmed(args, "id")
         .ok_or_else(|| "missing `id` for memory.upsert".to_string())?
@@ -210,20 +277,33 @@ fn handle_memory_upsert(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value
     Ok(json!({ "ok": true, "entry": row }))
 }
 
-fn handle_memory_by_id(rt: &MiniRuntime, op: &str, args: &Value) -> Result<Value, String> {
-    let id = opt_trimmed(args, "id").ok_or_else(|| format!("missing `id` for {op}"))?;
+fn handle_memory_by_id(
+    rt: &MiniRuntime,
+    route: &LedgerOpRoute,
+    args: &Value,
+) -> Result<Value, String> {
+    let id = opt_trimmed(args, "id").ok_or_else(|| format!("missing `id` for {}", route.op))?;
     let project_id = opt_trimmed(args, "projectId");
-    if op == "memory.delete" {
-        let deleted =
-            delete_tagged_memory(rt.data_root(), id, project_id).map_err(|e| e.to_string())?;
-        return Ok(json!({ "ok": true, "id": id, "deleted": deleted }));
+    match route.meta {
+        LedgerRouteMeta::MemoryDelete => {
+            let deleted =
+                delete_tagged_memory(rt.data_root(), id, project_id).map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": true, "id": id, "deleted": deleted }))
+        }
+        LedgerRouteMeta::MemoryRead => {
+            let detail = read_tagged_memory_detail(rt.data_root(), id, project_id)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "ok": detail.is_some(), "id": id, "detail": detail }))
+        }
+        _ => Err(format!("invalid memory route meta for {}", route.op)),
     }
-    let detail =
-        read_tagged_memory_detail(rt.data_root(), id, project_id).map_err(|e| e.to_string())?;
-    Ok(json!({ "ok": detail.is_some(), "id": id, "detail": detail }))
 }
 
-fn handle_memory_consolidate(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_memory_consolidate(
+    rt: &MiniRuntime,
+    _: &LedgerOpRoute,
+    args: &Value,
+) -> Result<Value, String> {
     let notes = args
         .get("notes")
         .and_then(Value::as_str)
@@ -232,21 +312,21 @@ fn handle_memory_consolidate(rt: &MiniRuntime, _: &str, args: &Value) -> Result<
     Ok(json!({ "ok": true, "watermark": wm }))
 }
 
-fn handle_workspace_list(rt: &MiniRuntime, _: &str, _: &Value) -> Result<Value, String> {
+fn handle_workspace_list(rt: &MiniRuntime, _: &LedgerOpRoute, _: &Value) -> Result<Value, String> {
     Ok(json!({ "workspaces": rt.store.snapshot().workspaces.values().cloned().collect::<Vec<_>>() }))
 }
 
-fn handle_design_list(rt: &MiniRuntime, _: &str, _: &Value) -> Result<Value, String> {
+fn handle_design_list(rt: &MiniRuntime, _: &LedgerOpRoute, _: &Value) -> Result<Value, String> {
     Ok(json!({ "designs": rt.store.snapshot().designs.values().cloned().collect::<Vec<_>>() }))
 }
 
-fn handle_board_list(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let scope = opt_trimmed(args, "projectId").unwrap_or("global");
     let msgs = rt.store.read_scoped_board(scope).map_err(|e| e.to_string())?;
     Ok(json!({ "scope": scope, "messages": msgs }))
 }
 
-fn handle_board_post(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_board_post(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let project_id = opt_trimmed(args, "projectId").unwrap_or("global");
     let raw_scope = opt_trimmed(args, "scope").unwrap_or("project");
     let entry = BoardEntry {
@@ -260,31 +340,39 @@ fn handle_board_post(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, S
     Ok(json!({ "entry": saved, "woken": woken }))
 }
 
-fn handle_ticket_list(rt: &MiniRuntime, _: &str, _: &Value) -> Result<Value, String> {
+fn handle_ticket_list(rt: &MiniRuntime, _: &LedgerOpRoute, _: &Value) -> Result<Value, String> {
     Ok(json!({ "tickets": rt.store.list_tickets().map_err(|e| e.to_string())? }))
 }
 
-fn handle_ticket_get(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_ticket_get(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let id = opt_trimmed(args, "ticketId").ok_or("missing `ticketId`")?;
     Ok(json!({ "ticket": rt.store.get_ticket(id).map_err(|e| e.to_string())? }))
 }
 
-fn handle_ticket_op_nested(rt: &MiniRuntime, _: &str, args: &Value) -> Result<Value, String> {
+fn handle_ticket_op_nested(
+    rt: &MiniRuntime,
+    _: &LedgerOpRoute,
+    args: &Value,
+) -> Result<Value, String> {
     let id = opt_trimmed(args, "ticketId").ok_or("missing `ticketId`")?;
     let sub = opt_trimmed(args, "ticketOp").unwrap_or("ticket.update");
     crate::board_ticket::apply_ticket_op(rt, id, sub, args)
 }
 
-fn handle_ticket_action(rt: &MiniRuntime, op: &str, args: &Value) -> Result<Value, String> {
-    let is_create = matches!(op, "ticket.create" | "ticket_create");
+fn handle_ticket_action(
+    rt: &MiniRuntime,
+    route: &LedgerOpRoute,
+    args: &Value,
+) -> Result<Value, String> {
+    let LedgerRouteMeta::Ticket { normalized, auto_id } = route.meta else {
+        return Err(format!("invalid ticket route meta for {}", route.op));
+    };
     let id = opt_trimmed(args, "ticketId")
         .or_else(|| opt_trimmed(args, "id"))
         .map(str::to_string)
-        .or_else(|| is_create.then(|| format!("tkt-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])))
+        .or_else(|| {
+            auto_id.then(|| format!("tkt-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]))
+        })
         .ok_or("missing `ticketId`")?;
-    let normalized = match op {
-        "ticket.create" | "ticket_create" | "ticket_update" => "ticket.update",
-        other => other,
-    };
     crate::board_ticket::apply_ticket_op(rt, &id, normalized, args)
 }

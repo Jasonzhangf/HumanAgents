@@ -43,7 +43,10 @@ impl Drop for TempDir {
     }
 }
 
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn boot_rt(data_root: PathBuf, cold_dir: Option<PathBuf>) -> Arc<MiniRuntime> {
+    let _guard = ENV_LOCK.lock().await;
     if let Some(ref c) = cold_dir {
         std::env::set_var("HA_COLD_TASKS_DIR", c);
     } else {

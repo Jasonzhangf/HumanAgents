@@ -25,6 +25,9 @@ pub struct CliArgs {
     pub plugins_dir: Option<PathBuf>,
     pub watch_declarative: bool,
     pub auto_load_plugins: bool,
+    pub cold_tasks_dir: Option<PathBuf>,
+    pub dry_run: bool,
+    pub advance_watermark: bool,
     pub rest: Vec<String>,
 }
 
@@ -54,6 +57,9 @@ impl CliArgs {
         let mut plugins_dir: Option<PathBuf> = None;
         let mut watch_declarative = false;
         let mut auto_load_plugins: Option<bool> = None;
+        let mut cold_tasks_dir: Option<PathBuf> = None;
+        let mut dry_run = false;
+        let mut advance_watermark = false;
         let mut rest = Vec::new();
 
         while let Some(arg) = iter.next() {
@@ -100,10 +106,10 @@ impl CliArgs {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --cold-tasks-dir".to_string())?;
-                    rest.push(format!("--cold-tasks-dir={v}"));
+                    cold_tasks_dir = Some(PathBuf::from(v));
                 }
-                "--dry-run" => rest.push("--dry-run".to_string()),
-                "--advance-watermark" => rest.push("--advance-watermark".to_string()),
+                "--dry-run" => dry_run = true,
+                "--advance-watermark" => advance_watermark = true,
                 other => rest.push(other.to_string()),
             }
         }
@@ -127,6 +133,9 @@ impl CliArgs {
             plugins_dir: effective_plugins_dir,
             watch_declarative,
             auto_load_plugins: effective_auto_load,
+            cold_tasks_dir,
+            dry_run,
+            advance_watermark,
             rest,
         })
     }
@@ -501,18 +510,12 @@ async fn run_maintenance(args: &CliArgs) -> Result<(), String> {
     if sub != "cleanup" {
         return Err(format!("unknown maintenance subcommand `{sub}`"));
     }
-    let dry_run = args.rest.iter().any(|a| a == "--dry-run");
-    let advance_watermark = args.rest.iter().any(|a| a == "--advance-watermark");
-    let cold_override = args
-        .rest
-        .iter()
-        .find_map(|a| a.strip_prefix("--cold-tasks-dir=").map(PathBuf::from));
     let rt = MiniRuntime::boot(MiniRuntimeConfig::for_data_root(args.data_root.clone())).await?;
-    let res = crate::retention_scheduler::run_maintenance_cleanup_with_cold(
+    let res = crate::retention_scheduler::run_maintenance_cleanup(
         &rt,
-        cold_override.as_deref(),
-        dry_run,
-        advance_watermark,
+        args.cold_tasks_dir.as_deref(),
+        args.dry_run,
+        args.advance_watermark,
     )?;
     print_json(&res)
 }

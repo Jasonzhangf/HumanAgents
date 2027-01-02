@@ -72,7 +72,7 @@ pub(crate) fn collect_active_task_ids(rt: &MiniRuntime) -> HashSet<String> {
 }
 
 /// Run retention cleanup using the runtime's configured live/cold directories (with optional override).
-pub(crate) fn run_maintenance_cleanup_with_cold(
+pub(crate) fn run_maintenance_cleanup(
     rt: &MiniRuntime,
     cold_override: Option<&Path>,
     dry_run: bool,
@@ -103,14 +103,6 @@ pub(crate) fn run_maintenance_cleanup_with_cold(
         "watermark": watermark,
         "report": report,
     }))
-}
-
-pub(crate) fn run_maintenance_cleanup(
-    rt: &MiniRuntime,
-    dry_run: bool,
-    advance_watermark: bool,
-) -> Result<Value, String> {
-    run_maintenance_cleanup_with_cold(rt, None, dry_run, advance_watermark)
 }
 
 fn spawn_memory_consolidation_task(rt: &MiniRuntime) -> Result<String, String> {
@@ -146,7 +138,7 @@ pub(crate) fn spawn_daily_retention_loop(rt: Arc<MiniRuntime>) -> Option<JoinHan
             if let Err(err) = spawn_memory_consolidation_task(&rt) {
                 log_warn("daily memory consolidation spawn failed", err);
             }
-            if let Err(err) = run_maintenance_cleanup(&rt, false, false) {
+            if let Err(err) = run_maintenance_cleanup(&rt, None, false, false) {
                 log_warn("daily retention cleanup failed", err);
             }
         }
@@ -194,7 +186,7 @@ pub async fn retention_run(
         None
     };
 
-    match run_maintenance_cleanup(&rt, dry_run, advance_wm) {
+    match run_maintenance_cleanup(&rt, None, dry_run, advance_wm) {
         Ok(mut res) => {
             if let Some(obj) = res.as_object_mut() {
                 obj.insert(
