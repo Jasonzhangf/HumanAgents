@@ -13,6 +13,7 @@ pub mod prompt_table;
 pub mod prompt_triggers;
 pub mod provider_config;
 pub mod sidecar_proto;
+pub mod storage_memory_policy;
 pub mod tables;
 pub mod tables_board_ticket;
 pub mod tables_dispatch;
@@ -53,5 +54,11 @@ pub use sidecar_proto::{
     JSONRPC_ERR_INVALID_REQUEST, JSONRPC_ERR_METHOD_NOT_FOUND, JSONRPC_ERR_PARSE,
     PLUGIN_PROTOCOL_VERSION, SIDECAR_RPC_ERR_DRAINING, SIDECAR_RPC_ERR_INCOMPATIBLE_VERSION,
     SIDECAR_RPC_ERR_REHEARSAL_ISOLATION, SIDECAR_RPC_ERR_TIMEOUT,
+};
+pub use storage_memory_policy::{
+    is_core_memory_tag, is_interactive_chat_filename, lookup_storage_retention_rule,
+    normalize_and_validate_memory_tags, StorageRetentionRule, CORE_MEMORY_TAGS,
+    DEFAULT_BACKSTOP_DAYS, DEFAULT_RETENTION_DAYS, INTERACTIVE_MEMORY_ROLES,
+    MAX_DOMAIN_MEMORY_TAGS, STORAGE_RETENTION_POLICY_TABLE,
 };
 pub use tables::*;
