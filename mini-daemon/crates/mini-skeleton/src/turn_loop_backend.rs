@@ -147,6 +147,7 @@ pub(crate) async fn invoke_backend_step(
                     obj.insert("apiKey".to_string(), json!(hp.api_key));
                     obj.insert("model".to_string(), json!(hp.model));
                     obj.insert("timeoutMs".to_string(), json!(hp.timeout_ms));
+                    obj.insert("firstTokenTimeoutMs".to_string(), json!(hp.timeout_ms));
                     obj.insert("tools".to_string(), json!(tools_json));
                     if !hp.headers.is_empty() {
                         obj.insert("headers".to_string(), json!(hp.headers));
