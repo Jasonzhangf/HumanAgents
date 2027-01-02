@@ -49,19 +49,6 @@ pub struct TaggedMemoryIndexRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaggedMemoryDetail {
-    pub id: String,
-    pub scope: MemoryScope,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub summary: String,
-    pub body: String,
-    pub updated_at: String,
-    pub rel_path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ConsolidationWatermark {
     pub last_consolidated_at: String,
     pub last_consolidated_epoch_ms: i64,
@@ -231,12 +218,12 @@ pub fn list_tagged_memory_index(
     project_id: Option<&str>,
     tag_filter: Option<&str>,
 ) -> StoreResult<Vec<TaggedMemoryIndexRow>> {
-    let mut rows = read_index_rows(&root_dir.join("memory").join("index.md"), &MemoryScope::Global)?;
+    let (global_dir, _) = memory_base_dir(root_dir, &MemoryScope::Global)?;
+    let mut rows = read_index_rows(&global_dir.join("index.md"), &MemoryScope::Global)?;
     if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        validate_safe_segment("project_id", pid)?;
         let scope = MemoryScope::Project(pid.to_string());
-        let proj_index = root_dir.join("memory").join("projects").join(pid).join("index.md");
-        rows.extend(read_index_rows(&proj_index, &scope)?);
+        let (proj_dir, _) = memory_base_dir(root_dir, &scope)?;
+        rows.extend(read_index_rows(&proj_dir.join("index.md"), &scope)?);
     }
     if let Some(raw_tag) = tag_filter.map(str::trim).filter(|s| !s.is_empty()) {
         let needle = raw_tag.trim_start_matches('#').to_ascii_lowercase();
@@ -253,20 +240,17 @@ pub fn read_tagged_memory_detail(
 ) -> StoreResult<Option<String>> {
     validate_safe_segment("memory_id", id)?;
     if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        validate_safe_segment("project_id", pid)?;
-        let p_path = root_dir
-            .join("memory")
-            .join("projects")
-            .join(pid)
-            .join("entries")
-            .join(format!("{id}.md"));
+        let scope = MemoryScope::Project(pid.to_string());
+        let (proj_dir, _) = memory_base_dir(root_dir, &scope)?;
+        let p_path = proj_dir.join("entries").join(format!("{id}.md"));
         match fs::read_to_string(&p_path) {
             Ok(text) => return Ok(Some(text)),
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError::io(&p_path, e)),
         }
     }
-    let g_path = root_dir.join("memory").join("entries").join(format!("{id}.md"));
+    let (global_dir, _) = memory_base_dir(root_dir, &MemoryScope::Global)?;
+    let g_path = global_dir.join("entries").join(format!("{id}.md"));
     match fs::read_to_string(&g_path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -282,10 +266,7 @@ pub fn delete_tagged_memory(
 ) -> StoreResult<bool> {
     validate_safe_segment("memory_id", id)?;
     let scope = match project_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(pid) => {
-            validate_safe_segment("project_id", pid)?;
-            MemoryScope::Project(pid.to_string())
-        }
+        Some(pid) => MemoryScope::Project(pid.to_string()),
         None => MemoryScope::Global,
     };
     let (base_dir, _) = memory_base_dir(root_dir, &scope)?;

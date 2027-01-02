@@ -9,7 +9,10 @@ use crate::atomic::validate_safe_segment;
 use crate::error::{StoreError, StoreResult};
 use crate::memory_store::load_consolidation_watermark;
 use crate::wal::JsonlStore;
-use crate::wal_tail::extract_json_str_field;
+use crate::wal_tail::{
+    extract_json_str_field, read_tail_until_lifecycle, JOURNAL_TAIL_FOLD_BYTES,
+    JOURNAL_TAIL_MAX_BYTES,
+};
 use mini_config::entities::{TaskSnapshot, TaskStatus};
 pub use mini_config::storage_memory_policy::{
     is_interactive_chat_filename, DEFAULT_BACKSTOP_DAYS, DEFAULT_RETENTION_DAYS,
@@ -18,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -174,19 +177,11 @@ fn task_dir_is_terminal(task_dir: &Path) -> bool {
         }
     }
     let jpath = task_dir.join("journal.jsonl");
-    let Ok(mut file) = fs::File::open(&jpath) else {
+    let Ok((text, _, _)) =
+        read_tail_until_lifecycle(&jpath, JOURNAL_TAIL_FOLD_BYTES, JOURNAL_TAIL_MAX_BYTES)
+    else {
         return false;
     };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let read_len = len.min(256 * 1024);
-    if len > read_len && file.seek(SeekFrom::End(-(read_len as i64))).is_err() {
-        return false;
-    }
-    let mut buf = Vec::with_capacity(read_len as usize);
-    if file.read_to_end(&mut buf).is_err() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&buf);
     for line in text.lines().rev() {
         let trimmed = line.trim();
         if trimmed.is_empty() {

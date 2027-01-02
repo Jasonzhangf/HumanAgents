@@ -26,8 +26,8 @@ pub use ledger::{EntityRecord, LeaseState, RuntimeSnapshot};
 pub use memory_store::{
     advance_consolidation_watermark, delete_tagged_memory, list_tagged_memory_index,
     load_consolidation_watermark, read_tagged_memory_detail, render_l1_memory_context,
-    upsert_tagged_memory, ConsolidationWatermark, MemoryScope, TaggedMemoryDetail,
-    TaggedMemoryIndexRow, TaggedMemoryUpsert,
+    upsert_tagged_memory, ConsolidationWatermark, MemoryScope, TaggedMemoryIndexRow,
+    TaggedMemoryUpsert,
 };
 pub use mini_config::storage_memory_policy::{
     is_interactive_chat_filename, normalize_and_validate_memory_tags, CORE_MEMORY_TAGS,
