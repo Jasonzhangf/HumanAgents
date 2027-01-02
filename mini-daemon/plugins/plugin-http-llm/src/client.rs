@@ -4,9 +4,9 @@
 pub use crate::client_helpers::{resolve_provider, ResolvedProvider};
 use crate::client_helpers::{
     build_http_client, convert_messages_to_responses_input, extract_non_stream_usage,
-    format_error_chain, format_tools_for_protocol, is_stale_keepalive_error,
-    join_v1_endpoint, shared_stream_client, HEADER_HEARTBEAT_INTERVAL,
-    SSE_CHUNK_HEARTBEAT_INTERVAL,
+    format_error_chain, format_tools_for_protocol, is_local_or_private_url,
+    is_stale_keepalive_error, join_v1_endpoint, shared_stream_client,
+    HEADER_HEARTBEAT_INTERVAL, SSE_CHUNK_HEARTBEAT_INTERVAL,
 };
 use crate::anthropic_cache::{apply_anthropic_bp1_bp4, build_anthropic_system_blocks};
 use crate::codex_oauth::{
@@ -24,14 +24,14 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-async fn send_with_heartbeat(
-    fut: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
-    idle_timeout: Duration,
+async fn await_with_heartbeat<T>(
+    fut: impl std::future::Future<Output = Result<T, reqwest::Error>>,
+    wait_timeout: Duration,
     heartbeat_every: Duration,
-    endpoint: &str,
-) -> Result<Result<reqwest::Response, reqwest::Error>, RpcServiceError> {
+    timeout_label: &str,
+) -> Result<Result<T, reqwest::Error>, RpcServiceError> {
     tokio::pin!(fut);
-    let deadline = tokio::time::sleep(idle_timeout);
+    let deadline = tokio::time::sleep(wait_timeout);
     tokio::pin!(deadline);
     let mut hb = tokio::time::interval(heartbeat_every.max(Duration::from_millis(10)));
     hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -45,12 +45,27 @@ async fn send_with_heartbeat(
             }
             _ = &mut deadline => {
                 return Err(RpcServiceError::internal(format!(
-                    "HTTP request to {endpoint} timed out waiting for response headers after {}ms",
-                    idle_timeout.as_millis()
+                    "{timeout_label} after {}ms",
+                    wait_timeout.as_millis()
                 )));
             }
         }
     }
+}
+
+async fn send_with_heartbeat(
+    fut: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    wait_timeout: Duration,
+    heartbeat_every: Duration,
+    endpoint: &str,
+) -> Result<Result<reqwest::Response, reqwest::Error>, RpcServiceError> {
+    await_with_heartbeat(
+        fut,
+        wait_timeout,
+        heartbeat_every,
+        &format!("HTTP request to {endpoint} timed out waiting for response headers"),
+    )
+    .await
 }
 
 pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> Result<Value, RpcServiceError> {
@@ -108,8 +123,20 @@ pub(crate) async fn invoke_remote_llm_inner(
     let wire_to_internal = build_wire_tool_name_map(raw_tools, &messages);
     let tools = format_tools_for_protocol(raw_tools, &resolved.protocol);
     let max_tokens = params.get("maxTokens").and_then(Value::as_u64).unwrap_or(1024);
-    let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(90_000);
-    let idle_timeout = Duration::from_millis(timeout_ms.max(100));
+    let explicit_timeout_ms = params.get("timeoutMs").and_then(Value::as_u64);
+    let default_ms = if is_local_or_private_url(&resolved.base_url) {
+        300_000
+    } else {
+        90_000
+    };
+    let idle_timeout = Duration::from_millis(explicit_timeout_ms.unwrap_or(default_ms).max(100));
+    let first_token_timeout = Duration::from_millis(
+        params
+            .get("firstTokenTimeoutMs")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| explicit_timeout_ms.unwrap_or(default_ms))
+            .max(100),
+    );
     let cache_key = opt_str(params, "promptCacheKey");
 
     let (endpoint, body) = if resolved.protocol.contains("anthropic") {
@@ -223,7 +250,7 @@ pub(crate) async fn invoke_remote_llm_inner(
 
     let mut resp = match send_with_heartbeat(
         build_req().send(),
-        idle_timeout,
+        first_token_timeout,
         header_heartbeat_every,
         &endpoint,
     )
@@ -235,7 +262,7 @@ pub(crate) async fn invoke_remote_llm_inner(
             if is_stale_keepalive_error(&chain) {
                 send_with_heartbeat(
                     build_req().send(),
-                    idle_timeout,
+                    first_token_timeout,
                     header_heartbeat_every,
                     &endpoint,
                 )
@@ -269,24 +296,36 @@ pub(crate) async fn invoke_remote_llm_inner(
     if stream {
         let mut state = SseStreamState::new(&resolved.protocol);
         let mut ttft_ms: Option<u64> = None;
+        let first_delta_seen = std::sync::atomic::AtomicBool::new(false);
         let last_uds_notify_ms = std::sync::atomic::AtomicU64::new(0);
         let mut on_delta = |ev: Value| {
             let elapsed_ms = started.elapsed().as_millis() as u64;
             if ttft_ms.is_none() {
                 ttft_ms = Some(elapsed_ms);
+                first_delta_seen.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             last_uds_notify_ms.store(elapsed_ms, std::sync::atomic::Ordering::Relaxed);
             emit_stream_delta(ev);
         };
         loop {
-            let chunk_res = tokio::time::timeout(idle_timeout, resp.chunk())
-                .await
-                .map_err(|_| {
-                    RpcServiceError::internal(format!(
-                        "SSE stream idle timeout from {endpoint} after {}ms",
-                        idle_timeout.as_millis()
-                    ))
-                })?;
+            let waiting_first = !first_delta_seen.load(std::sync::atomic::Ordering::Relaxed);
+            let wait_timeout = if waiting_first {
+                first_token_timeout
+            } else {
+                idle_timeout
+            };
+            let timeout_label = if waiting_first {
+                format!("SSE first-token timeout from {endpoint}")
+            } else {
+                format!("SSE stream idle timeout from {endpoint}")
+            };
+            let chunk_res = await_with_heartbeat(
+                resp.chunk(),
+                wait_timeout,
+                header_heartbeat_every,
+                &timeout_label,
+            )
+            .await?;
             let next_chunk = match chunk_res {
                 Ok(c) => c,
                 Err(e) => {
@@ -358,12 +397,13 @@ pub(crate) async fn invoke_remote_llm_inner(
         return Ok(parsed);
     }
 
-    let body: Value = tokio::time::timeout(idle_timeout, resp.json())
+    let json_timeout = first_token_timeout.max(idle_timeout);
+    let body: Value = tokio::time::timeout(json_timeout, resp.json())
         .await
         .map_err(|_| {
             RpcServiceError::internal(format!(
                 "JSON response from {endpoint} timed out after {}ms",
-                idle_timeout.as_millis()
+                json_timeout.as_millis()
             ))
         })?
         .map_err(|e| {

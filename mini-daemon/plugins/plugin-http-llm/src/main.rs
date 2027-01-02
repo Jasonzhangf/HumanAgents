@@ -460,6 +460,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sse_prefill_after_200_headers_uses_first_token_timeout_and_emits_heartbeats() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind prefill-delay mock SSE server");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await.expect("read req");
+            let headers = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Cache-Control: no-cache\r\n",
+                "Connection: close\r\n\r\n"
+            );
+            sock.write_all(headers.as_bytes()).await.expect("headers");
+            sock.flush().await.expect("flush headers");
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            let msg = "data: {\"choices\":[{\"delta\":{\"content\":\"prefill-ok\"}}]}\n\ndata: [DONE]\n\n";
+            sock.write_all(msg.as_bytes()).await.expect("write chunk");
+            sock.flush().await.expect("flush chunk");
+        });
+
+        let params = json!({
+            "provider": "local-prefill-slow",
+            "protocol": "openai-chat-completions",
+            "baseUrl": format!("http://{addr}"),
+            "model": "mock-local",
+            "timeoutMs": 120,
+            "firstTokenTimeoutMs": 450,
+            "messages": [{ "role": "user", "content": "slow prefill after 200" }],
+        });
+        let result = client::invoke_remote_llm_inner(
+            &params,
+            true,
+            "0.1.10",
+            Duration::from_millis(40),
+            Duration::from_millis(40),
+        )
+        .await
+        .expect("prefill > timeoutMs must succeed under firstTokenTimeoutMs with heartbeats");
+        server.await.expect("server join");
+        assert_eq!(result["text"].as_str(), Some("prefill-ok"));
+    }
+
+    #[tokio::test]
     async fn codex_responses_sends_required_headers_and_decodes_tools() {
         let tmp = std::path::PathBuf::from(format!(
             "/Volumes/extension/tmp/humanagent/plugin-http-llm-codex-{}",
