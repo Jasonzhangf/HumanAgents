@@ -344,7 +344,7 @@ impl MiniRuntime {
             "[Child Task Handoff] taskId={} title=\"{}\" outcome={}\n{}",
             child.task_id, child.title, outcome, short_summary
         );
-        if let Err(err) = self.send_task_message(parent_id, &handoff_msg, true) {
+        if let Err(err) = self.send_task_message(parent_id, &handoff_msg, true, Some(&child.current_owner)) {
             log_warn(
                 &format!("handoff child {} -> parent {parent_id}", child.task_id),
                 err,
@@ -506,6 +506,7 @@ impl ToolRuntimeHooks for MiniRuntime {
         target_task_id: &str,
         message: &str,
         steer: bool,
+        sender_agent_key: Option<&str>,
     ) -> Result<Value, String> {
         let existing = self
             .ensure_task_loaded(target_task_id)?
@@ -571,13 +572,17 @@ impl ToolRuntimeHooks for MiniRuntime {
             woke = true;
         }
         let msg_excerpt: String = message.chars().take(160).collect();
+        let author_key = sender_agent_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("system");
         crate::board_ticket::auto_post_board_event_best_effort(
             self,
             crate::board_ticket::BoardLifecycleEvent {
                 project_id: existing.project_id.as_deref().unwrap_or("global"),
                 root_task_id: existing.parent_task_id.as_deref().unwrap_or(target_task_id),
                 from_task_id: Some(target_task_id),
-                author_key: "system",
+                author_key,
                 target_key: &existing.current_owner,
                 lifecycle_event: if steer { "send_steer" } else { "send_note" },
                 summary: &msg_excerpt,
@@ -843,7 +848,7 @@ mod tests {
             })
             .expect("set waiting");
         let out = rt
-            .send_task_message(&task.task_id, "resume now", true)
+            .send_task_message(&task.task_id, "resume now", true, Some("p1:explicit"))
             .expect("send message");
         assert_eq!(out["woke"], true);
         let refreshed = rt.store.snapshot().tasks.get(&task.task_id).cloned().expect("task");

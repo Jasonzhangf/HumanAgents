@@ -479,50 +479,53 @@ impl JsonlStore {
     {
         use mini_config::entities::TaskStatus;
         let protected_ids = self.collect_protected_pause_and_gate_task_ids();
+        let mut seen_ids = already_loaded.clone();
         let all_ids: Vec<String> = self
             .list_task_ids_by_mtime_desc()?
             .into_iter()
-            .filter(|id| !already_loaded.contains(id))
+            .filter(|id| seen_ids.insert(id.clone()))
             .collect();
-        if all_ids.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
-        }
 
         let mut non_terminal: Vec<TaskSnapshot> = Vec::new();
         let mut by_project_terminal: std::collections::BTreeMap<String, Vec<TaskSnapshot>> =
             std::collections::BTreeMap::new();
-        for task in self.fold_task_ids_parallel(&all_ids, 8, &folder)? {
-            let archived = task
-                .extra
-                .get("archived")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if archived {
-                continue;
-            }
-            let is_terminal = matches!(
-                task.status,
-                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-            );
-            if is_terminal && !protected_ids.contains(&task.task_id) {
-                let pkey = task
-                    .project_id
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "global".to_string());
-                by_project_terminal.entry(pkey).or_default().push(task);
-            } else {
-                non_terminal.push(task);
+        if !all_ids.is_empty() {
+            for task in self.fold_task_ids_parallel(&all_ids, 8, &folder)? {
+                let archived = task
+                    .extra
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if archived {
+                    continue;
+                }
+                let is_terminal = matches!(
+                    task.status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                );
+                if is_terminal && !protected_ids.contains(&task.task_id) {
+                    let pkey = task
+                        .project_id
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "global".to_string());
+                    by_project_terminal.entry(pkey).or_default().push(task);
+                } else {
+                    non_terminal.push(task);
+                }
             }
         }
-
-        let mut project_recent_terminal: Vec<TaskSnapshot> = Vec::new();
-        for (_, mut list) in by_project_terminal {
-            list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-            project_recent_terminal.extend(list.into_iter().take(per_project_terminal_limit));
-        }
-        project_recent_terminal.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        project_recent_terminal.truncate(max_total_terminal);
+        crate::retention::append_cold_project_history_tasks(
+            self,
+            &seen_ids,
+            &folder,
+            &mut by_project_terminal,
+        );
+        let project_recent_terminal = crate::retention::select_project_tail_tasks(
+            by_project_terminal,
+            per_project_terminal_limit,
+            max_total_terminal,
+        );
         Ok((non_terminal, project_recent_terminal))
     }
 

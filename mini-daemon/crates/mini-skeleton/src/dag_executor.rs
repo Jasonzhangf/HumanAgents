@@ -443,7 +443,7 @@ pub async fn execute_tool_primitive(
         fn spawn_child_task(&self, _: &str, _: String, _: String, _: Option<String>, _: Option<String>) -> Result<Value, String> {
             Err("requires MiniRuntime context".to_string())
         }
-        fn send_task_message(&self, _: &str, _: &str, _: bool) -> Result<Value, String> {
+        fn send_task_message(&self, _: &str, _: &str, _: bool, _: Option<&str>) -> Result<Value, String> {
             Err("requires MiniRuntime context".to_string())
         }
         fn stop_task(&self, _: &str, _: &str) -> Result<Value, String> {

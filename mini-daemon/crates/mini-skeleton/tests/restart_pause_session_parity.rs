@@ -502,15 +502,15 @@ async fn send_task_message_wakes_blocked_and_reopens_succeeded_but_not_stopped()
     let t_ok = mk("ok", TaskStatus::Succeeded, TaskStage::Closed);
     let t_stop = mk("stop", TaskStatus::Stopped, TaskStage::Closed);
 
-    let r1 = rt.send_task_message(&t_blk.task_id, "retry now", true).expect("wake blk");
+    let r1 = rt.send_task_message(&t_blk.task_id, "retry now", true, Some("p:explicit")).expect("wake blk");
     assert_eq!(r1["woke"], true);
     assert_eq!(rt.store.snapshot().tasks[&t_blk.task_id].status, TaskStatus::Queued);
 
-    let r2 = rt.send_task_message(&t_ok.task_id, "continue work", true).expect("reopen ok");
+    let r2 = rt.send_task_message(&t_ok.task_id, "continue work", true, Some("p:explicit")).expect("reopen ok");
     assert_eq!(r2["woke"], true);
     assert_eq!(rt.store.snapshot().tasks[&t_ok.task_id].status, TaskStatus::Queued);
 
-    let r3 = rt.send_task_message(&t_stop.task_id, "note only", true).expect("msg stop");
+    let r3 = rt.send_task_message(&t_stop.task_id, "note only", true, Some("p:explicit")).expect("msg stop");
     assert_eq!(r3["woke"], false);
     assert_eq!(rt.store.snapshot().tasks[&t_stop.task_id].status, TaskStatus::Stopped);
 

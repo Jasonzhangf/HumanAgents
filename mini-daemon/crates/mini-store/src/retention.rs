@@ -458,16 +458,7 @@ pub fn run_retention_cleanup(
     Ok(report)
 }
 
-/// Best-effort read of up to `limit` newest closed tasks from `cold_tasks_dir` during hot boot.
-/// Logs warnings and returns an empty list if `cold_tasks_dir` is unmounted or unreadable.
-pub(crate) fn load_cold_recent_closed_tasks<F>(
-    store: &JsonlStore,
-    limit: usize,
-    folder: &F,
-) -> Vec<TaskSnapshot>
-where
-    F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
-{
+fn list_cold_task_ids_by_mtime_desc(store: &JsonlStore) -> Vec<String> {
     let Some(cold_dir) = store.cold_tasks_dir() else {
         return Vec::new();
     };
@@ -501,7 +492,23 @@ where
         })
         .collect();
     ids.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let take_ids: Vec<String> = ids.into_iter().take(limit).map(|(_, id)| id).collect();
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Best-effort read of up to `limit` newest closed tasks from `cold_tasks_dir` during hot boot.
+/// Logs warnings and returns an empty list if `cold_tasks_dir` is unmounted or unreadable.
+pub(crate) fn load_cold_recent_closed_tasks<F>(
+    store: &JsonlStore,
+    limit: usize,
+    folder: &F,
+) -> Vec<TaskSnapshot>
+where
+    F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
+{
+    let take_ids: Vec<String> = list_cold_task_ids_by_mtime_desc(store)
+        .into_iter()
+        .take(limit)
+        .collect();
     let mut out = Vec::new();
     for id in take_ids {
         match store.rebuild_task_snapshot_from_journal(&id, folder) {
@@ -518,4 +525,84 @@ where
         }
     }
     out
+}
+
+/// Best-effort cold scan appending non-archived terminal tasks from `cold_tasks_dir` into
+/// `by_project_terminal` so projects with no active live tasks retain recent history.
+pub(crate) fn append_cold_project_history_tasks<F>(
+    store: &JsonlStore,
+    exclude_ids: &std::collections::BTreeSet<String>,
+    folder: &F,
+    by_project_terminal: &mut std::collections::BTreeMap<String, Vec<TaskSnapshot>>,
+) where
+    F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
+{
+    let cold_ids: Vec<String> = list_cold_task_ids_by_mtime_desc(store)
+        .into_iter()
+        .filter(|id| !exclude_ids.contains(id))
+        .collect();
+    if cold_ids.is_empty() {
+        return;
+    }
+    let folded = match store.fold_task_ids_parallel(&cold_ids, 8, folder) {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!("[mini-store][warn] cold project history hydration skipped: {err}");
+            return;
+        }
+    };
+    for task in folded {
+        let archived = task
+            .extra
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if archived
+            || !matches!(
+                task.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            )
+        {
+            continue;
+        }
+        let pkey = task
+            .project_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "global".to_string());
+        by_project_terminal.entry(pkey).or_default().push(task);
+    }
+}
+
+/// Select up to `per_project_limit` newest terminal tasks per project capped at `max_total`,
+/// guaranteeing every project receives its newest task first before filling remaining slots.
+pub(crate) fn select_project_tail_tasks(
+    by_project_terminal: std::collections::BTreeMap<String, Vec<TaskSnapshot>>,
+    per_project_limit: usize,
+    max_total: usize,
+) -> Vec<TaskSnapshot> {
+    if per_project_limit == 0 || max_total == 0 {
+        return Vec::new();
+    }
+    let mut guaranteed: Vec<TaskSnapshot> = Vec::new();
+    let mut rest: Vec<TaskSnapshot> = Vec::new();
+    for (_, mut list) in by_project_terminal {
+        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        list.truncate(per_project_limit);
+        let mut iter = list.into_iter();
+        if let Some(first) = iter.next() {
+            guaranteed.push(first);
+        }
+        rest.extend(iter);
+    }
+    guaranteed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    if guaranteed.len() >= max_total {
+        guaranteed.truncate(max_total);
+        return guaranteed;
+    }
+    rest.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let remaining = max_total - guaranteed.len();
+    guaranteed.extend(rest.into_iter().take(remaining));
+    guaranteed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    guaranteed
 }
