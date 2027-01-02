@@ -1595,11 +1595,13 @@ fn render_live_inline_turn_html(
         |_| {
     let tid = escape_html(&task.task_id);
     let is_running = session_task_is_working(vm, task);
+    let is_strictly_running = task.status == ha_types::TaskStatus::Running;
+    let is_actively_executing = is_running && is_strictly_running;
     let is_waiting = session_task_is_waiting(vm, task);
     let head_visual = crate::ops::resolve_live_stream_head_visual(
         transient_err.is_some() || is_disconnected || anomaly_msg.is_some(),
         is_abnormal,
-        is_running && !is_disconnected,
+        is_actively_executing && !is_disconnected,
     );
     let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
     let pending_ask: Option<AskUserCard> = mux::mux2_lazy(
@@ -1665,7 +1667,7 @@ fn render_live_inline_turn_html(
         .collect();
     let running_step = visible_steps.iter().rev().find(|s| s.status == "running").copied();
     let latest_visible_step = visible_steps.last().copied();
-    let thinking_active = is_running
+    let thinking_active = is_actively_executing
         && !is_disconnected
         && (streaming_reasoning
             || (running_step.is_none()
@@ -1764,8 +1766,11 @@ fn render_live_inline_turn_html(
     let dot_cls = mux::priority_mux(
         [
             (is_abnormal || is_disconnected, "v2-live-breathe-dot is-alert"),
-            (is_running, "v2-live-breathe-dot"),
-            (is_waiting, "v2-live-breathe-dot is-wait"),
+            (is_actively_executing, "v2-live-breathe-dot"),
+            (
+                is_waiting || task.status == ha_types::TaskStatus::Waiting,
+                "v2-live-breathe-dot is-wait",
+            ),
         ],
         "v2-live-breathe-dot is-idle",
     );
@@ -1807,17 +1812,33 @@ fn render_live_inline_turn_html(
         ],
         "进行中",
     );
+    let live_status_attr = mux::mux2(is_strictly_running, "running", "disconnected");
+    let passive_liveness_label = mux::priority_mux(
+        [
+            (pending_ask.is_some(), "待确认"),
+            (task.status == ha_types::TaskStatus::Waiting, "等待唤醒"),
+            (task.status == ha_types::TaskStatus::ReadyForReview, "待审核"),
+            (
+                matches!(
+                    task.status,
+                    ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created
+                ),
+                "排队中",
+            ),
+        ],
+        initial_liveness_text,
+    );
     let liveness_html = mux::mux2_lazy(
-        task.status.is_live() || is_disconnected,
+        is_strictly_running || is_disconnected,
         (),
         |_| {
             format!(
-                r#"<span class="v2-live-liveness{liveness_alert_cls} tabular" data-live-liveness="1" data-live-started-at="{}" data-live-last-activity-at="{}" data-live-stall-secs="120" data-live-disconnected="{disc_attr}">{initial_liveness_text}</span>"#,
+                r#"<span class="v2-live-liveness{liveness_alert_cls} tabular" data-live-liveness="1" data-live-status="{live_status_attr}" data-live-started-at="{}" data-live-last-activity-at="{}" data-live-stall-secs="120" data-live-disconnected="{disc_attr}">{initial_liveness_text}</span>"#,
                 escape_html(live_started_at),
                 escape_html(live_last_activity_at),
             )
         },
-        |_| String::new(),
+        |_| format!(r#"<span class="v2-live-liveness tabular">{passive_liveness_label}</span>"#),
     );
     let formatted_wait_text = tele
         .map(|t| format_wait_countdown_and_detail(&t.wait_detail, &t.wait_fire_at, vm.now_ms))
@@ -1967,8 +1988,11 @@ fn render_live_inline_turn_html(
         .task_live_telemetry
         .get(&task.task_id)
         .map(|t| t.semantic_stage.trim())
-        .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running")
-        .unwrap_or_else(|| session_task_status(vm, task));
+        .filter(|s| !s.is_empty() && *s != "执行中" && *s != "运行中" && *s != "running")
+        .unwrap_or_else(|| {
+            let lbl = session_task_status(vm, task);
+            mux::mux2(lbl == "运行中" || lbl == "执行中", "等待唤醒", lbl)
+        });
     let status_pill = mux::priority_mux_lazy(
         (is_disconnected, vm, task, waiting_stage_label),
         [
@@ -1983,11 +2007,11 @@ fn render_live_inline_turn_html(
                 },
             ),
             (
-                is_running,
+                is_actively_executing,
                 |_| String::from(r#"<span class="v2-live-inline-status is-live">运行中</span>"#),
             ),
             (
-                is_waiting,
+                is_waiting || task.status == ha_types::TaskStatus::Waiting,
                 |(_, _, _, stage): (bool, &StreamCanvasViewModel<'_>, &TaskSnapshot, &str)| {
                     format!(
                         r#"<span class="v2-live-inline-status is-wait">{}</span>"#,
@@ -2001,7 +2025,7 @@ fn render_live_inline_turn_html(
     let child_cls = mux::mux2(tree_depth > 0, " is-tree-child", "");
     let last_attr = mux::mux2(is_last_child, "true", "false");
     let has_kids_attr = mux::mux2(has_children, "true", "false");
-    let tree_state = mux::mux2(is_abnormal, "alert", mux::mux2(is_running, "live", "wait"));
+    let tree_state = mux::mux2(is_abnormal, "alert", mux::mux2(is_actively_executing, "live", "wait"));
     let join_node_html = mux::mux2_lazy(
         policy.show_inline_tree_chrome && tree_depth > 0,
         tree_state,

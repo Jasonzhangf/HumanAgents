@@ -238,3 +238,176 @@ fn normal_vs_debug_presentation_gates_shell_stream_history_and_board() {
     let board_debug = render_surface("c6");
     assert!(board_debug.contains("ha-sb-dag-link"), "per-card topology link restored in debug mode");
 }
+
+fn extract_live_turn_article<'a>(html: &'a str, task_id: &str) -> &'a str {
+    let marker = format!(r#"data-live-turn-task="{task_id}""#);
+    let idx = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing live turn article for {task_id} in:\n{html}"));
+    let start = html[..idx]
+        .rfind("<article")
+        .expect("article start before marker");
+    let end = html[idx..]
+        .find("</article>")
+        .map(|off| idx + off + "</article>".len())
+        .expect("article end after marker");
+    &html[start..end]
+}
+
+#[test]
+fn liveness_and_stall_tracking_strictly_require_running_status() {
+    let boot = dispatch(json!({"cmd": "boot", "viewport_width_px": 1440, "live_sync": true}));
+    assert_eq!(boot["ok"], true);
+    let ws = json!({
+        "globalProjects": [{"id": "global", "name": "全局总控", "agents": [{"key": "global:ceo", "role": "ceo", "name": "CEO"}]}],
+        "workspaces": [{
+            "id": "ws-lv",
+            "name": "HumanAgent",
+            "cwd": "/srv/humanagent",
+            "projects": [{
+                "id": "proj-lv",
+                "name": "HumanAgent",
+                "cwd": "/srv/humanagent",
+                "agents": [
+                    {"key": "proj-lv:explicit", "role": "explicit", "name": "交互"},
+                    {"key": "proj-lv:implicit", "role": "implicit", "name": "后台编排"}
+                ]
+            }]
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": ws.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-lv" }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
+
+    // 1. Running task -> emits data-live-liveness="1", data-live-status="running", 运行中
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasks": [
+                    {
+                        "taskId": "task-strict-running",
+                        "projectId": "proj-lv",
+                        "agentKey": "proj-lv:explicit",
+                        "title": "Strictly running leader",
+                        "status": "running",
+                        "createdAt": "2026-12-31T19:00:00Z",
+                        "updatedAt": "2026-12-31T19:01:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    let html_running = render_surface("c3");
+    let running_art = extract_live_turn_article(&html_running, "task-strict-running");
+    assert!(running_art.contains(r#"data-live-liveness="1""#), "{running_art}");
+    assert!(running_art.contains(r#"data-live-status="running""#), "{running_art}");
+    assert!(running_art.contains(r#"v2-live-inline-status is-live">运行中</span>"#), "{running_art}");
+    assert!(!running_art.contains("v2-live-breathe-dot is-wait"), "{running_art}");
+
+    // 2. Waiting supervising leader (inside authoritative projection.reasoningTasks / working_task_ids)
+    //    must NOT emit data-live-liveness="1", must NOT say 运行中, and must show calm is-wait status.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasks": [
+                    {
+                        "taskId": "task-waiting-leader",
+                        "projectId": "proj-lv",
+                        "agentKey": "proj-lv:explicit",
+                        "title": "Supervising waiting leader",
+                        "status": "waiting",
+                        "createdAt": "2026-12-31T19:00:00Z",
+                        "updatedAt": "2026-12-31T19:01:00Z",
+                        "liveStats": {
+                            "semanticStage": "运行中",
+                            "lastActivityAt": "2026-12-31T19:01:00Z"
+                        }
+                    },
+                    {
+                        "taskId": "task-queued",
+                        "projectId": "proj-lv",
+                        "agentKey": "proj-lv:explicit",
+                        "title": "Queued task",
+                        "status": "queued",
+                        "createdAt": "2026-12-31T19:00:00Z",
+                        "updatedAt": "2026-12-31T19:01:00Z"
+                    },
+                    {
+                        "taskId": "task-ready-review",
+                        "projectId": "proj-lv",
+                        "agentKey": "proj-lv:explicit",
+                        "title": "Ready for review task",
+                        "status": "ready_for_review",
+                        "createdAt": "2026-12-31T19:00:00Z",
+                        "updatedAt": "2026-12-31T19:01:00Z"
+                    }
+                ],
+                "projection": {
+                    "tasksVersion": 42,
+                    "global": { "liveCount": 3, "waitingCount": 1, "activeProjectCount": 1 },
+                    "projects": {
+                        "proj-lv": {
+                            "liveCount": 3,
+                            "waitingCount": 1,
+                            "isBusy": true,
+                            "reasoningTasks": [
+                                { "agentKey": "proj-lv:explicit", "taskId": "task-waiting-leader", "title": "Supervising waiting leader" },
+                                { "agentKey": "proj-lv:explicit", "taskId": "task-queued", "title": "Queued task" },
+                                { "agentKey": "proj-lv:explicit", "taskId": "task-ready-review", "title": "Ready for review task" }
+                            ]
+                        }
+                    },
+                    "agents": {
+                        "proj-lv:explicit": { "liveCount": 3, "reasoningCount": 3, "waitingCount": 1, "runtimeStatus": "busy", "activeTaskIds": ["task-waiting-leader", "task-queued", "task-ready-review"] }
+                    }
+                }
+            }).to_string()
+        }
+    }));
+    let html_non_running = render_surface("c3");
+
+    let waiting_art = extract_live_turn_article(&html_non_running, "task-waiting-leader");
+    assert!(!waiting_art.contains(r#"data-live-liveness="1""#), "waiting leader must not track stall: {waiting_art}");
+    assert!(!waiting_art.contains("is-stalled"), "waiting leader must not be stalled: {waiting_art}");
+    assert!(!waiting_art.contains("运行中"), "waiting leader must not show 运行中: {waiting_art}");
+    assert!(waiting_art.contains(r#"v2-live-liveness tabular">等待唤醒</span>"#), "{waiting_art}");
+    assert!(waiting_art.contains(r#"v2-live-inline-status is-wait">"#), "{waiting_art}");
+    assert!(waiting_art.contains("v2-live-breathe-dot is-wait"), "{waiting_art}");
+
+    let queued_art = extract_live_turn_article(&html_non_running, "task-queued");
+    assert!(!queued_art.contains(r#"data-live-liveness="1""#), "queued task must not track stall: {queued_art}");
+    assert!(!queued_art.contains("is-stalled"), "{queued_art}");
+    assert!(!queued_art.contains("运行中"), "{queued_art}");
+    assert!(queued_art.contains(r#"v2-live-liveness tabular">排队中</span>"#), "{queued_art}");
+
+    let review_art = extract_live_turn_article(&html_non_running, "task-ready-review");
+    assert!(!review_art.contains(r#"data-live-liveness="1""#), "ready_for_review task must not track stall: {review_art}");
+    assert!(!review_art.contains("is-stalled"), "{review_art}");
+    assert!(!review_art.contains("运行中"), "{review_art}");
+    assert!(review_art.contains(r#"v2-live-liveness tabular">待审核</span>"#), "{review_art}");
+}

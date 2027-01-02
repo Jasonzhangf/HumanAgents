@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="d965b9f1cb4df4ba" />
+  <meta name="ha-ui-build-id" content="a691a9f861a8caf3" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -3140,6 +3140,11 @@
         if (disc) {
           if (el.textContent !== '连接中断') el.textContent = '连接中断';
           el.classList.add('is-stalled');
+          continue;
+        }
+        const liveStatus = el.getAttribute('data-live-status') || '';
+        if (liveStatus && liveStatus !== 'running') {
+          el.classList.remove('is-stalled');
           continue;
         }
         const startedRaw = el.getAttribute('data-live-started-at') || '';
