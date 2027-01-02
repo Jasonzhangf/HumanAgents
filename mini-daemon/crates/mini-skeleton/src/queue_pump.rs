@@ -24,6 +24,91 @@ const ZOMBIE_RUNNING_STALE_SECS: i64 = 10;
 const IDLE_WAITING_STALE_SECS: i64 = 60;
 const RECOVERABLE_BLOCKED_STALE_SECS: i64 = 30;
 const MAX_AUTO_RECOVERY_WAVES: u64 = 3;
+const LEADER_ALL_CHILDREN_INACTIVE_SECS: i64 = 60;
+const LEADER_CHILD_STALE_CHECK_SECS: i64 = 180;
+const LEADER_PERIODIC_CHECK_SECS: i64 = 300;
+const LEADER_SUPERVISION_COOLDOWN_SECS: i64 = 180;
+
+#[derive(Debug, Clone, Copy)]
+struct LeaderSupervisionInput {
+    all_children_inactive: bool,
+    waiting_age_secs: i64,
+    max_child_idle_secs: i64,
+    since_last_check_secs: i64,
+}
+
+struct LeaderSupervisionRule {
+    when: fn(LeaderSupervisionInput) -> bool,
+    reason: &'static str,
+}
+
+// @table:decisions object=LeaderSupervision module=queue_pump
+const LEADER_SUPERVISION_TABLE: &[LeaderSupervisionRule] = &[
+    LeaderSupervisionRule {
+        when: |i| {
+            i.all_children_inactive
+                && i.waiting_age_secs >= LEADER_ALL_CHILDREN_INACTIVE_SECS
+                && i.since_last_check_secs >= LEADER_ALL_CHILDREN_INACTIVE_SECS
+        },
+        reason: "leader_children_all_inactive",
+    },
+    LeaderSupervisionRule {
+        when: |i| {
+            !i.all_children_inactive
+                && i.max_child_idle_secs >= LEADER_CHILD_STALE_CHECK_SECS
+                && i.since_last_check_secs >= LEADER_SUPERVISION_COOLDOWN_SECS
+        },
+        reason: "leader_child_stalled_check",
+    },
+    LeaderSupervisionRule {
+        when: |i| {
+            !i.all_children_inactive
+                && i.waiting_age_secs >= LEADER_PERIODIC_CHECK_SECS
+                && i.since_last_check_secs >= LEADER_PERIODIC_CHECK_SECS
+        },
+        reason: "leader_periodic_child_check",
+    },
+];
+
+fn evaluate_leader_supervision(input: LeaderSupervisionInput) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(LEADER_SUPERVISION_TABLE, |r| (r.when)(input))
+        .ok()
+        .flatten()
+        .map(|r| r.reason)
+}
+
+fn format_downstream_watchdog_snapshot(
+    rt: &MiniRuntime,
+    reason: &str,
+    children: &[&TaskSnapshot],
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let mut lines = vec![format!(
+        "[Downstream Watchdog Snapshot] reason={reason} liveChildren={}",
+        children.len()
+    )];
+    for c in children {
+        let active = rt.scheduler.is_active(&c.task_id);
+        let idle_secs = chrono::DateTime::parse_from_rfc3339(&c.updated_at)
+            .map(|dt| now_utc.signed_duration_since(dt.with_timezone(&chrono::Utc)).num_seconds().max(0))
+            .unwrap_or(0);
+        let err_part = c
+            .last_error
+            .as_ref()
+            .map(|e| format!(" err={}", crate::turn_telemetry::truncate_chars(&e.message, 80)))
+            .unwrap_or_default();
+        let title = crate::turn_telemetry::truncate_chars(c.title.trim(), 60);
+        lines.push(format!(
+            "- {} owner={} status={:?} active={} idleSecs={}{} | {title}",
+            c.task_id, c.current_owner, c.status, active, idle_secs, err_part
+        ));
+    }
+    lines.push(
+        "Review each child delta: keep waiting if actively building/testing; close/review ready_for_review children immediately; steer stalled or drifting workers once, or stop & respawn with a cleaner plan."
+            .to_string(),
+    );
+    lines.join("\n")
+}
 
 /// Shared predicate identifying `Blocked` tasks eligible for automatic transient recovery.
 pub(crate) fn is_recoverable_blocked_task(task: &TaskSnapshot) -> bool {
@@ -241,7 +326,7 @@ async fn run_one_dispatched_task(
 /// Periodically heal zombie-`Running` tasks (inactive >10s) and wake idle `Waiting`
 /// tasks (no `pending_ask`/`pending_approval`, no live children, no pending timers or
 /// running managed exec jobs, stale >60s).
-pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
+pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     let pause = InferencePauseState::load_from_store(&rt.store);
     let gate = StartupInferenceGateState::load_from_store(&rt.store);
     if pause.global_paused || gate.paused {
@@ -263,7 +348,8 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
         })
         .unwrap_or_default();
 
-    let mut reconciled: Vec<(TaskSnapshot, &'static str)> = Vec::new();
+    let mut reconciled: Vec<(TaskSnapshot, &'static str, Option<String>)> = Vec::new();
+    let now_epoch_ms = now_ms();
     for task in snap.tasks.values() {
         if task.quarantined || is_task_archived(task) {
             continue;
@@ -283,11 +369,65 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             .get("autoRecoveryWaves")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        let mut watchdog_note: Option<String> = None;
+        let live_children: Vec<&TaskSnapshot> = if task.status == TaskStatus::Waiting
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+        {
+            snap.tasks
+                .values()
+                .filter(|c| {
+                    c.parent_task_id.as_deref() == Some(task.task_id.as_str())
+                        && !is_task_archived(c)
+                        && !matches!(
+                            c.status,
+                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let reason = if task.status == TaskStatus::Running
             && !rt.scheduler.is_active(&task.task_id)
             && age_secs > ZOMBIE_RUNNING_STALE_SECS
         {
             Some("reconcile_zombie_running")
+        } else if task.status == TaskStatus::Waiting
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+            && !live_children.is_empty()
+        {
+            let all_children_inactive = live_children.iter().all(|c| {
+                !rt.scheduler.is_active(&c.task_id) && c.status != TaskStatus::Queued
+            });
+            let max_child_idle_secs = live_children
+                .iter()
+                .filter_map(|c| chrono::DateTime::parse_from_rfc3339(&c.updated_at).ok())
+                .map(|dt| now_utc.signed_duration_since(dt.with_timezone(&chrono::Utc)).num_seconds().max(0))
+                .max()
+                .unwrap_or(0);
+            let since_last_check_secs = task
+                .extra
+                .get("lastSupervisionWakeMs")
+                .and_then(Value::as_u64)
+                .map(|last_ms| now_epoch_ms.saturating_sub(last_ms) as i64 / 1000)
+                .unwrap_or(age_secs);
+            let triggered = evaluate_leader_supervision(LeaderSupervisionInput {
+                all_children_inactive,
+                waiting_age_secs: age_secs,
+                max_child_idle_secs,
+                since_last_check_secs,
+            });
+            if let Some(r) = triggered {
+                watchdog_note = Some(format_downstream_watchdog_snapshot(
+                    rt,
+                    r,
+                    &live_children,
+                    now_utc,
+                ));
+            }
+            triggered
         } else if task.status == TaskStatus::Waiting
             && task.pending_ask.is_none()
             && task.pending_approval.is_none()
@@ -326,7 +466,7 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             None
         };
         if let Some(reason) = reason {
-            reconciled.push((task.clone(), reason));
+            reconciled.push((task.clone(), reason, watchdog_note));
         }
     }
 
@@ -334,7 +474,7 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
         return;
     }
     let stamp = now_rfc3339();
-    for (mut task, reason) in reconciled {
+    for (mut task, reason, watchdog_note) in reconciled {
         if reason == "reconcile_recoverable_blocked" {
             let next_wave = task
                 .extra
@@ -345,6 +485,16 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             task.extra
                 .insert("autoRecoveryWaves".to_string(), json!(next_wave));
             task.retry_count = 0;
+        }
+        if let Some(note) = watchdog_note {
+            task.extra
+                .insert("lastSupervisionWakeMs".to_string(), json!(now_epoch_ms));
+            append_lifecycle_event(
+                rt,
+                &task.task_id,
+                "task.steered",
+                BTreeMap::from([("message".to_string(), json!(note))]),
+            );
         }
         task.status = TaskStatus::Queued;
         task.stage = TaskStage::Dispatching;

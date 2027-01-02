@@ -555,15 +555,13 @@ pub async fn agent_state(
 pub async fn agent_debug_context(
     State(rt): State<Arc<MiniRuntime>>,
     AxumPath(key): AxumPath<String>,
+    Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
-    let decl = rt.declarative.snapshot();
-    Json(json!({
-        "ok": true,
-        "agentKey": key,
-        "bundleVersion": decl.version,
-        "bundleRevision": decl.revision,
-        "rolePrompts": decl.bundle.role_prompts.keys().collect::<Vec<_>>(),
-    }))
+    Json(crate::interactive_context::build_agent_debug_context_json(
+        &rt,
+        &key,
+        q.get("taskId").map(String::as_str),
+    ))
 }
 
 pub async fn agent_paths(
