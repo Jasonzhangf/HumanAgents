@@ -6,25 +6,11 @@
 
 use mini_config::{PluginKind, PluginRiskTier};
 use plugin_common::{
-    build_meta, is_dangerous_command, is_hermetic_mode, locate_cli_binary, opt_str, opt_u64,
+    build_meta, is_dangerous_command, is_hermetic_mode, locate_zterm_binary, opt_str, opt_u64,
     run_cli_capture, run_sidecar_server, FnSidecarService, RpcServiceError, SidecarCallContext,
     SidecarTransportConfig,
 };
 use serde_json::{json, Value};
-use std::path::PathBuf;
-
-fn locate_zterm_binary() -> Option<PathBuf> {
-    if let Some(p) = locate_cli_binary("HA_ZTERM_BIN", "zterm") {
-        return Some(p);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let local_bin = PathBuf::from(home).join(".local").join("bin").join("zterm");
-        if local_bin.is_file() {
-            return Some(local_bin);
-        }
-    }
-    None
-}
 
 async fn run_zterm(args: &[String], timeout_ms: u64) -> Result<Value, RpcServiceError> {
     let bin = locate_zterm_binary().ok_or_else(|| {
@@ -303,6 +289,7 @@ mod tests {
     use super::*;
     use plugin_common::DrainController;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     #[tokio::test]

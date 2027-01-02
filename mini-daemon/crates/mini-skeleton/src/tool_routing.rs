@@ -41,22 +41,14 @@ pub(crate) async fn forward_tool_plugin(
     }
 }
 
-fn lookup_method_alias(table: &[(&str, &'static str)], raw_op: &str) -> Option<&'static str> {
-    let key = raw_op.trim();
-    appsdk_table_engine::find_rule(table, |(k, _)| *k == key)
-        .ok()
-        .flatten()
-        .map(|(_, m)| *m)
-}
-
 /// Map `schedule.op` `op` names (canonical + short aliases) to `plugin-patrol` RPC methods.
 pub(crate) fn resolve_schedule_method(raw_op: &str) -> Option<&'static str> {
-    lookup_method_alias(SCHEDULE_OP_METHOD_TABLE, raw_op)
+    mini_config::lookup_kv_rule(SCHEDULE_OP_METHOD_TABLE, raw_op, false)
 }
 
 /// Map remote `exec.op` `op` names (canonical + short aliases) to `plugin-zterm` RPC methods.
 pub(crate) fn resolve_zterm_exec_method(raw_op: &str) -> Option<&'static str> {
-    lookup_method_alias(ZTERM_EXEC_METHOD_TABLE, raw_op)
+    mini_config::lookup_kv_rule(ZTERM_EXEC_METHOD_TABLE, raw_op, false)
 }
 
 /// Route `schedule.op` to the matching `plugin-patrol` method, auto-injecting `taskId`/`projectId`.

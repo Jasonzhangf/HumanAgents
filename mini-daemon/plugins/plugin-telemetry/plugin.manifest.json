@@ -1,0 +1,46 @@
+{
+  "pluginId": "plugin-telemetry",
+  "version": "0.1.0",
+  "kind": "patrol",
+  "riskTier": "low",
+  "transport": "sidecar_uds",
+  "entrypoint": "plugin-telemetry",
+  "protocolMajor": 1,
+  "protocolMinor": 0,
+  "minKernelCompat": "0.1.0",
+  "maxKernelCompat": "0.9.9",
+  "capabilities": [
+    "telemetry.status",
+    "telemetry.modules",
+    "telemetry.collect",
+    "telemetry.history",
+    "telemetry.storage_status",
+    "telemetry.module_register",
+    "telemetry.module_toggle",
+    "telemetry.module_remove",
+    "telemetry.configure_storage",
+    "telemetry.push_hub",
+    "telemetry.pull_hub",
+    "telemetry.relay_pull"
+  ],
+  "compat": {
+    "protocolMajor": 1,
+    "protocolMinor": 0,
+    "minKernelCompat": "0.1.0",
+    "maxKernelCompat": "0.9.9",
+    "capabilitySet": [
+      "telemetry.status",
+      "telemetry.modules",
+      "telemetry.collect",
+      "telemetry.history",
+      "telemetry.storage_status",
+      "telemetry.module_register",
+      "telemetry.module_toggle",
+      "telemetry.module_remove",
+      "telemetry.configure_storage",
+      "telemetry.push_hub",
+      "telemetry.pull_hub",
+      "telemetry.relay_pull"
+    ]
+  }
+}

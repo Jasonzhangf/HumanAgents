@@ -30,6 +30,7 @@ ACTIVE_PLUGINS=(
   "plugin-zterm"
   "plugin-browser"
   "plugin-mcp"
+  "plugin-telemetry"
 )
 
 SEAL_BEDROCK=0

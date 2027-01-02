@@ -15,6 +15,7 @@ members = [
   "plugins/plugin-mcp",
   "plugins/plugin-patrol",
   "plugins/plugin-cua",
+  "plugins/plugin-telemetry",
 ]
 exclude = [
   "plugins/wasm-chips",
