@@ -560,15 +560,15 @@ pub async fn list_providers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 }
 
 pub async fn providers_health(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "providerMode": rt.config.provider_mode, "healthy": true }))
+    super::cluster_ota_handlers::providers_health(State(rt)).await
 }
 
 pub async fn stats_usage(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "taskCount": rt.store.snapshot().tasks.len(), "latestSeq": rt.sse.latest_seq() }))
+    super::cluster_ota_handlers::stats_usage(State(rt)).await
 }
 
 pub async fn system_metrics(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "uptimeMs": now_ms().saturating_sub(rt.started_at_ms), "latestSeq": rt.sse.latest_seq(), "bootRecovery": rt.boot_report_snapshot() }))
+    super::cluster_ota_handlers::system_metrics(State(rt)).await
 }
 
 pub async fn ui_schema() -> Json<Value> {
@@ -632,7 +632,7 @@ pub async fn nodes_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 }
 
 pub async fn cluster_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "mode": "standalone", "cluster": rt.store.load_cluster_state().unwrap_or_default() }))
+    crate::cluster::get_cluster_status(State(rt)).await
 }
 
 pub async fn acp_handler(

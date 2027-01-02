@@ -18,16 +18,57 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::time::Duration;
 
-fn plugin_unavailable(plugin_id: &str, detail: &str) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({
-            "ok": false,
-            "error": "PLUGIN_UNAVAILABLE",
-            "pluginId": plugin_id,
-            "message": detail,
-        })),
-    )
+// @table:decisions object=PluginRpcErrorRule module=handlers_plugins
+struct PluginRpcErrorRule {
+    needle: &'static str,
+    status: StatusCode,
+    error_code: Option<&'static str>,
+}
+
+const PLUGIN_RPC_ERROR_STATUS_TABLE: &[PluginRpcErrorRule] = &[
+    PluginRpcErrorRule {
+        needle: "PLUGIN_UNAVAILABLE:",
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error_code: Some("PLUGIN_UNAVAILABLE"),
+    },
+    PluginRpcErrorRule {
+        needle: "NOT_SUPPORTED_ON_HOST",
+        status: StatusCode::NOT_IMPLEMENTED,
+        error_code: Some("NOT_SUPPORTED_ON_HOST"),
+    },
+    PluginRpcErrorRule {
+        needle: "sidecar error -32030",
+        status: StatusCode::NOT_IMPLEMENTED,
+        error_code: Some("NOT_SUPPORTED_ON_HOST"),
+    },
+    PluginRpcErrorRule {
+        needle: "ANDROID_DEVICE_NOT_CONNECTED",
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error_code: Some("ANDROID_DEVICE_NOT_CONNECTED"),
+    },
+    PluginRpcErrorRule {
+        needle: "sidecar error -32031",
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error_code: Some("ANDROID_DEVICE_NOT_CONNECTED"),
+    },
+];
+
+fn map_plugin_rpc_error(plugin_id: &str, err: &str) -> (StatusCode, Json<Value>) {
+    match appsdk_table_engine::find_rule(PLUGIN_RPC_ERROR_STATUS_TABLE, |r| err.contains(r.needle)) {
+        Ok(Some(rule)) => (
+            rule.status,
+            Json(json!({
+                "ok": false,
+                "error": rule.error_code.unwrap_or(err),
+                "pluginId": plugin_id,
+                "message": err,
+            })),
+        ),
+        _ => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "pluginId": plugin_id, "error": err })),
+        ),
+    }
 }
 
 pub(crate) async fn forward_plugin(
@@ -42,11 +83,7 @@ pub(crate) async fn forward_plugin(
         .await
     {
         Ok(val) => (StatusCode::OK, Json(json!({ "ok": true, "pluginId": plugin_id, "result": val }))),
-        Err(err) if err.starts_with("PLUGIN_UNAVAILABLE:") => plugin_unavailable(plugin_id, &err),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "ok": false, "pluginId": plugin_id, "error": err })),
-        ),
+        Err(err) => map_plugin_rpc_error(plugin_id, &err),
     }
 }
 
@@ -508,11 +545,11 @@ pub async fn mcp_list(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<V
 }
 
 pub async fn vscreen_status(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
-    forward_plugin(&rt, "plugin-cua", "cua.status", json!({})).await
+    forward_plugin(&rt, "plugin-cua", "vscreen.status", json!({})).await
 }
 
 pub async fn android_status(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
-    forward_plugin(&rt, "plugin-cua", "cua.status", json!({ "platform": "android" })).await
+    forward_plugin(&rt, "plugin-cua", "android.status", json!({ "platform": "android" })).await
 }
 
 pub async fn skills_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
@@ -528,8 +565,89 @@ pub async fn skills_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     Json(json!({ "ok": true, "skills": skills, "count": skills.len(), "rolePrompts": roles }))
 }
 
-pub async fn safety_guard_status() -> Json<Value> {
-    Json(json!({ "ok": true, "enabled": true, "mode": "host_redline_only" }))
+const DISALLOWED_SAFETY_MODES: &[&str] = &["off", "disabled", "none", "unrestricted"];
+
+fn default_safety_guard_config() -> Value {
+    json!({
+        "enabled": true,
+        "mode": "host_redline_only",
+        "hostRedlineEnforced": true,
+    })
+}
+
+pub async fn safety_guard_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
+    let settings = super::op_kernel_handlers::load_settings_obj(&rt);
+    let mut cfg = settings
+        .get("safetyGuard")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(default_safety_guard_config);
+    if let Some(obj) = cfg.as_object_mut() {
+        obj.insert("ok".to_string(), json!(true));
+        obj.insert("hostRedlineEnforced".to_string(), json!(true));
+        obj.entry("enabled".to_string()).or_insert_with(|| json!(true));
+        obj.entry("mode".to_string())
+            .or_insert_with(|| json!("host_redline_only"));
+    }
+    Json(cfg)
+}
+
+pub async fn safety_guard_update(
+    State(rt): State<Arc<MiniRuntime>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let Some(patch) = body.as_object() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "SAFETY_GUARD_BODY_MUST_BE_OBJECT" })),
+        );
+    };
+    let disables_redline = patch
+        .get("hostRedlineEnforced")
+        .and_then(Value::as_bool)
+        == Some(false)
+        || patch
+            .get("mode")
+            .and_then(Value::as_str)
+            .is_some_and(|m| DISALLOWED_SAFETY_MODES.contains(&m.trim()));
+    if disables_redline {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": "HOST_REDLINE_IMMUTABLE",
+                "message": "host redline protection cannot be disabled",
+            })),
+        );
+    }
+    let mut settings = super::op_kernel_handlers::load_settings_obj(&rt);
+    let mut next = settings
+        .get("safetyGuard")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(default_safety_guard_config);
+    if let Some(obj) = next.as_object_mut() {
+        for (k, v) in patch {
+            if k != "ok" {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        obj.insert("hostRedlineEnforced".to_string(), json!(true));
+        obj.entry("enabled".to_string()).or_insert_with(|| json!(true));
+        obj.entry("mode".to_string())
+            .or_insert_with(|| json!("host_redline_only"));
+    }
+    settings.insert("safetyGuard".to_string(), next.clone());
+    if let Err(e) = rt.store.save_runtime_settings(&Value::Object(settings)) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        );
+    }
+    if let Some(obj) = next.as_object_mut() {
+        obj.insert("ok".to_string(), json!(true));
+    }
+    (StatusCode::OK, Json(next))
 }
 
 // ---------------------------------------------------------------------------
@@ -589,5 +707,36 @@ pub fn resolve_ui_index(root: &Path) -> PathBuf {
     } else {
         let v2 = root.join("v2").join("index.html");
         if v2.is_file() { v2 } else { flat }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_plugin_rpc_error_maps_cua_and_unavailable_codes_honestly() {
+        let (st, Json(b)) = map_plugin_rpc_error("plugin-cua", "PLUGIN_UNAVAILABLE: missing");
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(b["error"], "PLUGIN_UNAVAILABLE");
+
+        let (st, Json(b)) = map_plugin_rpc_error("plugin-cua", "NOT_SUPPORTED_ON_HOST: macos only");
+        assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(b["error"], "NOT_SUPPORTED_ON_HOST");
+
+        let (st, Json(b)) = map_plugin_rpc_error("plugin-cua", "sidecar error -32030");
+        assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(b["error"], "NOT_SUPPORTED_ON_HOST");
+
+        let (st, Json(b)) = map_plugin_rpc_error("plugin-cua", "ANDROID_DEVICE_NOT_CONNECTED: no adb");
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(b["error"], "ANDROID_DEVICE_NOT_CONNECTED");
+
+        let (st, Json(b)) = map_plugin_rpc_error("plugin-cua", "sidecar error -32031");
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(b["error"], "ANDROID_DEVICE_NOT_CONNECTED");
+
+        let (st, _) = map_plugin_rpc_error("plugin-cua", "unexpected transport failure");
+        assert_eq!(st, StatusCode::BAD_GATEWAY);
     }
 }
