@@ -307,8 +307,19 @@ pub async fn settle_dispatched_turn_ok(
     // - Top-level leaders never turn `turn.end` into agent-judged `Blocked` or `Failed`; semantic
     //   success/failure of final execution is judged by the human.
     let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
-    let is_blocked_candidate_report = end_st.starts_with("blocked")
-        || matches!(end_st, "needs_human" | "paused" | "failed" | "error");
+    let is_blocked_candidate_report = appsdk_table_engine::find_rule(
+        crate::g15_tables::BLOCKED_CANDIDATE_STATUS_TABLE,
+        |r| {
+            if r.is_prefix {
+                end_st.starts_with(r.pattern)
+            } else {
+                end_st == r.pattern
+            }
+        },
+    )
+    .ok()
+    .flatten()
+    .is_some_and(|r| r.escalates_to_leader);
     if is_blocked_candidate_report {
         let has_parent = latest
             .parent_task_id

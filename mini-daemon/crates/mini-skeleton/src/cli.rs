@@ -63,54 +63,62 @@ impl CliArgs {
         let mut rest = Vec::new();
 
         while let Some(arg) = iter.next() {
-            match arg.as_str() {
-                "--data-root" | "--data-dir" => {
+            let flag = appsdk_table_engine::find_rule(crate::g15_tables::CLI_FLAG_TABLE, |r| {
+                r.flag == arg.as_str()
+            })
+            .ok()
+            .flatten()
+            .map(|r| r.kind);
+            match flag {
+                Some(crate::g15_tables::CliFlag::DataRoot) => {
                     let v = iter
                         .next()
                         .ok_or_else(|| format!("missing value for {arg}"))?;
                     data_root = PathBuf::from(v);
                 }
-                "--port" => {
+                Some(crate::g15_tables::CliFlag::Port) => {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --port".to_string())?;
                     bind = format!("0.0.0.0:{v}");
                 }
-                "--bind" => {
+                Some(crate::g15_tables::CliFlag::Bind) => {
                     bind = iter
                         .next()
                         .ok_or_else(|| "missing value for --bind".to_string())?;
                 }
-                "--ui-root" => {
+                Some(crate::g15_tables::CliFlag::UiRoot) => {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --ui-root".to_string())?;
                     ui_root = Some(PathBuf::from(v));
                 }
-                "--provider-mode" => {
+                Some(crate::g15_tables::CliFlag::ProviderMode) => {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --provider-mode".to_string())?;
                     provider_mode = ProviderMode::parse(&v);
                 }
-                "--plugins-dir" => {
+                Some(crate::g15_tables::CliFlag::PluginsDir) => {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --plugins-dir".to_string())?;
                     plugins_dir = Some(PathBuf::from(v));
                 }
-                "--watch-declarative" => watch_declarative = true,
-                "--auto-load-plugins" => auto_load_plugins = Some(true),
-                "--no-auto-load-plugins" => auto_load_plugins = Some(false),
-                "--cold-tasks-dir" => {
+                Some(crate::g15_tables::CliFlag::WatchDeclarative) => watch_declarative = true,
+                Some(crate::g15_tables::CliFlag::AutoLoadPlugins) => auto_load_plugins = Some(true),
+                Some(crate::g15_tables::CliFlag::NoAutoLoadPlugins) => {
+                    auto_load_plugins = Some(false)
+                }
+                Some(crate::g15_tables::CliFlag::ColdTasksDir) => {
                     let v = iter
                         .next()
                         .ok_or_else(|| "missing value for --cold-tasks-dir".to_string())?;
                     cold_tasks_dir = Some(PathBuf::from(v));
                 }
-                "--dry-run" => dry_run = true,
-                "--advance-watermark" => advance_watermark = true,
-                other => rest.push(other.to_string()),
+                Some(crate::g15_tables::CliFlag::DryRun) => dry_run = true,
+                Some(crate::g15_tables::CliFlag::AdvanceWatermark) => advance_watermark = true,
+                None => rest.push(arg),
             }
         }
 
@@ -143,21 +151,27 @@ impl CliArgs {
 
 /// Dispatch parsed CLI arguments and execute the requested command.
 pub async fn run_cli(args: CliArgs) -> Result<(), String> {
-    match args.command.as_str() {
-        "serve" => run_serve(args).await,
-        "daemon" => run_daemon_subcommand(args).await,
-        "acp" => run_acp(args).await,
-        "doctor" => run_doctor(&args).await,
-        "status" => run_status(&args).await,
-        "compact" => run_compact(&args),
-        "projects" | "workspace" | "workspaces" => run_workspaces(&args).await,
-        "send" => run_send(&args).await,
-        "history" => run_history(&args).await,
-        "bug" | "bugs" => run_bugs(&args).await,
-        "reload" => run_reload(&args).await,
-        "rollback" => run_rollback(&args).await,
-        "maintenance" => run_maintenance(&args).await,
-        other => Err(format!("unknown subcommand `{other}`")),
+    let cmd = appsdk_table_engine::find_rule(crate::g15_tables::CLI_COMMAND_TABLE, |r| {
+        r.name == args.command.as_str()
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.command);
+    match cmd {
+        Some(crate::g15_tables::CliCommand::Serve) => run_serve(args).await,
+        Some(crate::g15_tables::CliCommand::Daemon) => run_daemon_subcommand(args).await,
+        Some(crate::g15_tables::CliCommand::Acp) => run_acp(args).await,
+        Some(crate::g15_tables::CliCommand::Doctor) => run_doctor(&args).await,
+        Some(crate::g15_tables::CliCommand::Status) => run_status(&args).await,
+        Some(crate::g15_tables::CliCommand::Compact) => run_compact(&args),
+        Some(crate::g15_tables::CliCommand::Workspaces) => run_workspaces(&args).await,
+        Some(crate::g15_tables::CliCommand::Send) => run_send(&args).await,
+        Some(crate::g15_tables::CliCommand::History) => run_history(&args).await,
+        Some(crate::g15_tables::CliCommand::Bugs) => run_bugs(&args).await,
+        Some(crate::g15_tables::CliCommand::Reload) => run_reload(&args).await,
+        Some(crate::g15_tables::CliCommand::Rollback) => run_rollback(&args).await,
+        Some(crate::g15_tables::CliCommand::Maintenance) => run_maintenance(&args).await,
+        None => Err(format!("unknown subcommand `{}`", args.command)),
     }
 }
 
@@ -404,38 +418,44 @@ fn print_json(val: &impl serde::Serialize) -> Result<(), String> {
 async fn run_daemon_subcommand(args: CliArgs) -> Result<(), String> {
     let sub = args.rest.first().map(String::as_str).unwrap_or("serve");
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("humanagent-mini"));
-    match sub {
-        "serve" => run_serve(args).await,
-        "install" => {
+    let subcmd = appsdk_table_engine::find_rule(crate::g15_tables::DAEMON_SUBCOMMAND_TABLE, |r| {
+        r.name == sub
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.subcommand);
+    match subcmd {
+        Some(crate::g15_tables::DaemonSubcommand::Serve) => run_serve(args).await,
+        Some(crate::g15_tables::DaemonSubcommand::Install) => {
             let plist = crate::host_ops::render_launchd_plist("com.humanagent.mini", &exe, &args.data_root, &args.bind);
             let unit = crate::host_ops::render_systemd_unit(&exe, &args.data_root, &args.bind);
             print_json(&json!({ "ok": true, "launchdPlist": plist, "systemdUnit": unit }))
         }
-        "uninstall" => print_json(&json!({ "ok": true, "uninstalled": true })),
-        "status" => run_status(&args).await,
-        "restart" => print_json(&json!({ "ok": true, "note": "use stage + graceful drain" })),
-        "releases" => {
+        Some(crate::g15_tables::DaemonSubcommand::Uninstall) => print_json(&json!({ "ok": true, "uninstalled": true })),
+        Some(crate::g15_tables::DaemonSubcommand::Status) => run_status(&args).await,
+        Some(crate::g15_tables::DaemonSubcommand::Restart) => print_json(&json!({ "ok": true, "note": "use stage + graceful drain" })),
+        Some(crate::g15_tables::DaemonSubcommand::Releases) => {
             let releases = args.data_root.join("releases");
             let status = mini_rollback::read_slot_status("kernel", &releases)?;
             print_json(&json!({ "ok": true, "status": status.to_json() }))
         }
-        "stage" => {
+        Some(crate::g15_tables::DaemonSubcommand::Stage) => {
             let ver = args.rest.get(1).map(String::as_str).unwrap_or("0.1.0-staged");
             let releases = args.data_root.join("releases");
             mini_rollback::stage_pending(&releases, ver, now_ms() + 60_000)?;
             print_json(&json!({ "ok": true, "staged": ver }))
         }
-        "upgrade" => print_json(&json!({ "ok": true, "action": "staged_drain_ota" })),
-        "rollback" => {
+        Some(crate::g15_tables::DaemonSubcommand::Upgrade) => print_json(&json!({ "ok": true, "action": "staged_drain_ota" })),
+        Some(crate::g15_tables::DaemonSubcommand::Rollback) => {
             let rolled = mini_rollback::flip_to_lkg(&args.data_root.join("releases"))?;
             print_json(&json!({ "ok": true, "rolledBackTo": rolled }))
         }
-        "lkg-promote" => {
+        Some(crate::g15_tables::DaemonSubcommand::LkgPromote) => {
             let promoted = mini_rollback::confirm_pending(&args.data_root.join("releases"))?;
             print_json(&json!({ "ok": true, "promoted": promoted }))
         }
-        "enable-ui" | "disable-ui" => print_json(&json!({ "ok": true, "ui": sub })),
-        other => Err(format!("unknown daemon subcommand `{other}`")),
+        Some(crate::g15_tables::DaemonSubcommand::ToggleUi) => print_json(&json!({ "ok": true, "ui": sub })),
+        None => Err(format!("unknown daemon subcommand `{sub}`")),
     }
 }
 

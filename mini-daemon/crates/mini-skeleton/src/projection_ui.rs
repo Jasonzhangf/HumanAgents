@@ -108,13 +108,11 @@ pub(crate) fn semantic_stage_label(status: TaskStatus, stage: TaskStage, archive
 }
 
 pub(crate) fn canonical_subagent_role_wire(raw: Option<&str>) -> Option<&'static str> {
-    match raw.map(str::trim).unwrap_or("") {
-        "worker" | "planner" => Some("worker"),
-        "reviewer" => Some("reviewer"),
-        "auditor" => Some("auditor"),
-        "tech_master" | "techmaster" => Some("tech_master"),
-        _ => None,
-    }
+    let key = raw.map(str::trim).unwrap_or("");
+    appsdk_table_engine::find_rule(crate::g15_tables::SUBAGENT_ROLE_WIRE_TABLE, |r| r.raw == key)
+        .ok()
+        .flatten()
+        .map(|r| r.canonical)
 }
 
 pub(crate) fn is_phantom_uncreated_task(t: &TaskSnapshot) -> bool {

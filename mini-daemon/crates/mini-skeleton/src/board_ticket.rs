@@ -623,15 +623,12 @@ pub async fn get_project_swarm_board(
 }
 
 fn parse_ticket_event(op: &str) -> TicketEvent {
-    match op.trim().to_ascii_lowercase().as_str() {
-        "triage" | "ticket.triage" => TicketEvent::Triage,
-        "start" | "ticket.start" => TicketEvent::Start,
-        "resolve" | "ticket.resolve" => TicketEvent::Resolve,
-        "reject" | "ticket.reject" => TicketEvent::Reject,
-        "audit" | "ticket.audit" => TicketEvent::Audit,
-        "reopen" | "ticket.reopen" => TicketEvent::Reopen,
-        _ => TicketEvent::Update,
-    }
+    let norm = op.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(crate::g15_tables::TICKET_EVENT_TABLE, |r| r.op == norm)
+        .ok()
+        .flatten()
+        .map(|r| r.event)
+        .unwrap_or(TicketEvent::Update)
 }
 
 /// Apply a non-blocking ticket operation via `NonBlockingTicketChip`.

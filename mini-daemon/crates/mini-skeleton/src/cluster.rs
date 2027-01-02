@@ -107,8 +107,14 @@ pub async fn post_cluster_op(
     let op = raw_op.strip_prefix("cluster.").unwrap_or(raw_op);
     let mut rec = load_cluster_enriched(&rt);
 
-    match op {
-        "register" | "register_peer" | "upsert" | "upsert_peer" => {
+    let op_kind = appsdk_table_engine::find_rule(crate::g15_tables::CLUSTER_OP_TABLE, |r| {
+        r.op == op
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind);
+    match op_kind {
+        Some(crate::g15_tables::ClusterOpKind::Register) => {
             let mut peer = body
                 .get("peer")
                 .cloned()
@@ -148,7 +154,7 @@ pub async fn post_cluster_op(
             }
             bump_sync_version(&mut rec);
         }
-        "remove" | "remove_peer" | "delete" => {
+        Some(crate::g15_tables::ClusterOpKind::Remove) => {
             let target = body
                 .get("nodeId")
                 .and_then(Value::as_str)
@@ -163,7 +169,7 @@ pub async fn post_cluster_op(
             }
             bump_sync_version(&mut rec);
         }
-        "set_role" => {
+        Some(crate::g15_tables::ClusterOpKind::SetRole) => {
             let Some(new_role) = body.get("role").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -174,7 +180,7 @@ pub async fn post_cluster_op(
             rec.lease_epoch = rec.lease_epoch.saturating_add(1);
             bump_sync_version(&mut rec);
         }
-        "set_ceo" | "promote" | "designate_ceo" => {
+        Some(crate::g15_tables::ClusterOpKind::SetCeo) => {
             let ceo = body
                 .get("targetNodeId")
                 .or_else(|| body.get("activeCeoNodeId"))
@@ -187,14 +193,14 @@ pub async fn post_cluster_op(
             rec.lease_epoch = rec.lease_epoch.saturating_add(1);
             bump_sync_version(&mut rec);
         }
-        "poll" | "heartbeat" | "probe" => {
+        Some(crate::g15_tables::ClusterOpKind::Poll) => {
             let summary = probe_all_peers(&rt).await;
             return (StatusCode::OK, Json(summary));
         }
-        other => {
+        None => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": format!("unsupported cluster op `{other}`") })),
+                Json(json!({ "ok": false, "error": format!("unsupported cluster op `{op}`") })),
             );
         }
     }

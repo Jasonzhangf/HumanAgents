@@ -209,8 +209,14 @@ pub async fn execute_reasoning_turn(
             .cloned()
             .unwrap_or_else(|| "mini.reasoning.unknown".to_string());
 
-        let (handle, summary) = match operator.as_str() {
-            "mini.reasoning.admit_turn_budget" => {
+        let dag_op = appsdk_table_engine::find_rule(crate::g15_tables::REASONING_DAG_OP_TABLE, |r| {
+            r.operator == operator.as_str()
+        })
+        .ok()
+        .flatten()
+        .map(|r| r.kind);
+        let (handle, summary) = match dag_op {
+            Some(crate::g15_tables::ReasoningDagOp::AdmitTurnBudget) => {
                 let win = req.context_window_tokens.unwrap_or(128_000).max(1);
                 let est = req
                     .estimated_context_tokens
@@ -234,7 +240,7 @@ pub async fn execute_reasoning_turn(
                     ),
                 )
             }
-            "mini.reasoning.assemble_prefix_tail" => {
+            Some(crate::g15_tables::ReasoningDagOp::AssemblePrefixTail) => {
                 let prefix = pinned
                     .bundle
                     .role_prompts
@@ -254,7 +260,7 @@ pub async fn execute_reasoning_turn(
                     format!("prefix pinned (role={}, rev={})", req.role, pinned.revision),
                 )
             }
-            "mini.reasoning.invoke_backend_plugin" => {
+            Some(crate::g15_tables::ReasoningDagOp::InvokeBackendPlugin) => {
                 if let Some(delay) = req.delay_ms.filter(|d| *d > 0) {
                     sleep(Duration::from_millis(delay.min(30_000))).await;
                 }
@@ -334,7 +340,7 @@ pub async fn execute_reasoning_turn(
                 let h = arena.insert(json!({ "backend": backend_used, "replyLen": reply.len() }));
                 (h, format!("backend={backend_used} reply_bytes={}", reply.len()))
             }
-            "mini.reasoning.adjudicate_tool_mask" => {
+            Some(crate::g15_tables::ReasoningDagOp::AdjudicateToolMask) => {
                 let role_allowed = pinned
                     .bundle
                     .role_prompts
@@ -363,7 +369,7 @@ pub async fn execute_reasoning_turn(
                 let h = arena.insert(json!({ "approved": approved_tools.len(), "denied": denied }));
                 (h, format!("approved={} denied={denied}", approved_tools.len()))
             }
-            "mini.reasoning.execute_idempotent_tools" => {
+            Some(crate::g15_tables::ReasoningDagOp::ExecuteIdempotentTools) => {
                 let ws_root = req
                     .workspace_root
                     .clone()
@@ -381,7 +387,7 @@ pub async fn execute_reasoning_turn(
                 let h = arena.insert(json!({ "executed": approved_tools.len() }));
                 (h, format!("executed={} tool(s)", approved_tools.len()))
             }
-            "mini.reasoning.settle_turn_checkpoint" => {
+            Some(crate::g15_tables::ReasoningDagOp::SettleTurnCheckpoint) => {
                 let h = arena.insert(json!({
                     "settledAt": now_rfc3339(),
                     "policyVersion": CURRENT_POLICY_VERSION,
@@ -395,9 +401,9 @@ pub async fn execute_reasoning_turn(
                     ),
                 )
             }
-            other => {
-                let h = arena.insert(json!({ "customOperator": other }));
-                (h, format!("custom operator {other}"))
+            None => {
+                let h = arena.insert(json!({ "customOperator": operator }));
+                (h, format!("custom operator {operator}"))
             }
         };
 

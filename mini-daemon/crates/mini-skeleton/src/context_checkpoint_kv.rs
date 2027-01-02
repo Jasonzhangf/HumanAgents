@@ -230,7 +230,14 @@ pub fn resolve_effective_task_directive(
     }
     if let Ok(replay) = rt.store.read_journal(&task.task_id) {
         for e in replay.records {
-            if matches!(e.kind.as_str(), "task.steered" | "task.input" | "user.input") {
+            let is_directive = appsdk_table_engine::find_rule(
+                crate::g15_tables::JOURNAL_DELTA_FORMAT_TABLE,
+                |r| r.kind == e.kind.as_str() && r.directive_source,
+            )
+            .ok()
+            .flatten()
+            .is_some();
+            if is_directive {
                 for key in ["message", "text", "directive"] {
                     if let Some(txt) = e
                         .data

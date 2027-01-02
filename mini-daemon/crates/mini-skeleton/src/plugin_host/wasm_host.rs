@@ -156,29 +156,28 @@ impl WasmHost {
                 imp.name()
             ));
         }
-        let mut has_memory = false;
-        let mut has_chip_abi = false;
-        let mut has_chip_eval = false;
-        let mut has_chip_alloc = false;
-        let mut has_ha_alloc = false;
-        let mut has_ha_eval = false;
+        let mut export_flags: u8 = 0;
         for exp in module.exports() {
-            match exp.name() {
-                "memory" => has_memory = true,
-                "chip_abi_version" => has_chip_abi = true,
-                "chip_eval" => has_chip_eval = true,
-                "chip_alloc" => has_chip_alloc = true,
-                "ha_alloc" => has_ha_alloc = true,
-                "ha_eval" => has_ha_eval = true,
-                _ => {}
+            if let Some(rule) = appsdk_table_engine::find_rule(
+                crate::g15_tables::WASM_EXPORT_FLAG_TABLE,
+                |r| r.export_name == exp.name(),
+            )
+            .ok()
+            .flatten()
+            {
+                export_flags |= rule.bit;
             }
         }
-        if !has_memory {
+        if export_flags & crate::g15_tables::WASM_EXP_MEMORY == 0 {
             return Err("wasm module missing required `memory` export".to_string());
         }
-        if has_chip_abi && has_chip_eval && has_chip_alloc {
+        let chip_v1_mask = crate::g15_tables::WASM_EXP_CHIP_ABI
+            | crate::g15_tables::WASM_EXP_CHIP_EVAL
+            | crate::g15_tables::WASM_EXP_CHIP_ALLOC;
+        let legacy_mask = crate::g15_tables::WASM_EXP_HA_ALLOC | crate::g15_tables::WASM_EXP_HA_EVAL;
+        if export_flags & chip_v1_mask == chip_v1_mask {
             Ok(WasmAbiKind::AppsdkChipV1)
-        } else if has_ha_alloc && has_ha_eval {
+        } else if export_flags & legacy_mask == legacy_mask {
             Ok(WasmAbiKind::LegacyHaV0)
         } else {
             Err("wasm module exports neither appsdk-chip-wasm/v1 nor legacy ha_alloc/ha_eval ABI".to_string())
