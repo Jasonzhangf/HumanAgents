@@ -560,41 +560,27 @@ pub fn project_task_for_ui_merged(t: &TaskSnapshot) -> Value {
 /// Build the exact `ha-ui` `projection` object `{ tasksVersion, global, projects, agents }`
 /// matching `ha_types::AuthoritativeStatusProjection` 1:1.
 pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value {
+    let supervising = crate::task_lifecycle::collect_ancestors_with_inflight_children(tasks);
     let mut projects_map: BTreeMap<String, (usize, usize, Vec<Value>)> = BTreeMap::new();
     let mut agents_map: BTreeMap<String, (usize, usize, usize, Vec<String>)> = BTreeMap::new();
     let mut active_projects = BTreeSet::new();
-    let mut global_live = 0usize;
-    let mut global_waiting = 0usize;
+    let (mut global_live, mut global_waiting) = (0usize, 0usize);
 
     for t in tasks {
-        if task_archived(t) || is_phantom_uncreated_task(t) {
-            continue;
-        }
+        if task_archived(t) || is_phantom_uncreated_task(t) { continue; }
         let lane = task_lane(t);
-        if !matches!(
-            lane,
-            BoardLane::Running | BoardLane::Waiting | BoardLane::ReadyForReview
-        ) {
-            continue;
-        }
+        if !matches!(lane, BoardLane::Running | BoardLane::Waiting | BoardLane::ReadyForReview) { continue; }
         let agent_key = task_agent_key(t);
-        let proj_id = t.project_id.clone().unwrap_or_else(|| {
-            agent_key.split(':').next().unwrap_or("global").to_string()
-        });
-        let subagent_role =
-            canonical_subagent_role_wire(t.extra.get("subagentRole").and_then(Value::as_str));
-        let is_running = lane == BoardLane::Running;
+        let proj_id = t.project_id.clone().unwrap_or_else(|| agent_key.split(':').next().unwrap_or("global").to_string());
+        let subagent_role = canonical_subagent_role_wire(t.extra.get("subagentRole").and_then(Value::as_str));
+        let is_running = lane == BoardLane::Running || supervising.contains(&t.task_id);
         let is_waiting = lane == BoardLane::Waiting;
         global_live += 1;
-        if is_waiting {
-            global_waiting += 1;
-        }
+        if is_waiting { global_waiting += 1; }
         active_projects.insert(proj_id.clone());
         let p = projects_map.entry(proj_id).or_default();
         p.0 += 1;
-        if is_waiting {
-            p.1 += 1;
-        }
+        if is_waiting { p.1 += 1; }
         if is_running {
             p.2.push(json!({
                 "agentKey": agent_key,
@@ -605,55 +591,23 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
         }
         let a = agents_map.entry(agent_key).or_default();
         a.0 += 1;
-        if is_running {
-            a.1 += 1;
-        }
-        if is_waiting {
-            a.2 += 1;
-        }
+        if is_running { a.1 += 1; }
+        if is_waiting { a.2 += 1; }
         a.3.push(t.task_id.clone());
     }
 
     let mut projects_json = Map::new();
     for (id, (live, waiting, reasoning)) in projects_map {
-        projects_json.insert(
-            id,
-            json!({
-                "isBusy": live > 0,
-                "liveCount": live,
-                "reasoningTasks": reasoning,
-                "waitingCount": waiting,
-            }),
-        );
+        projects_json.insert(id, json!({ "isBusy": live > 0, "liveCount": live, "reasoningTasks": reasoning, "waitingCount": waiting }));
     }
     let mut agents_json = Map::new();
     for (key, (live, reasoning, waiting, ids)) in agents_map {
-        let rt_status = if reasoning > 0 {
-            "busy"
-        } else if live > 0 {
-            "idle"
-        } else {
-            "offline"
-        };
-        agents_json.insert(
-            key,
-            json!({
-                "activeTaskIds": ids,
-                "liveCount": live,
-                "reasoningCount": reasoning,
-                "runtimeStatus": rt_status,
-                "waitingCount": waiting,
-            }),
-        );
+        let rt_status = if reasoning > 0 { "busy" } else if live > 0 { "idle" } else { "offline" };
+        agents_json.insert(key, json!({ "activeTaskIds": ids, "liveCount": live, "reasoningCount": reasoning, "runtimeStatus": rt_status, "waitingCount": waiting }));
     }
-
     json!({
         "tasksVersion": tasks_version,
-        "global": {
-            "activeProjectCount": active_projects.len(),
-            "liveCount": global_live,
-            "waitingCount": global_waiting,
-        },
+        "global": { "activeProjectCount": active_projects.len(), "liveCount": global_live, "waitingCount": global_waiting },
         "projects": Value::Object(projects_json),
         "agents": Value::Object(agents_json),
     })
