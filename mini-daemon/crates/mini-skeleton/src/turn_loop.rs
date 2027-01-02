@@ -196,6 +196,7 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut turn_end_status: Option<String> = None;
     let mut compacted_cp_id: Option<String> = None;
     let mut last_compacted_msg_len: Option<usize> = None;
+    let mut ckpt_state = crate::stage_checkpoint::TurnCheckpointState::default();
     let mut usage_stats = StepUsageTelemetry::default();
     let chip = turn_loop_step_chip();
     let step_limit = if req.max_steps == 0 { usize::MAX } else { req.max_steps };
@@ -269,17 +270,11 @@ pub async fn run_multi_turn_agent_with_permits(
         if loop_verdict.action == TurnLoopAction::CompactCheckpoint
             && last_compacted_msg_len != Some(messages.len())
         {
-            if let Some(cp_id) = compact_messages_and_commit_checkpoint(
-                &rt,
-                &req.task_id,
-                &mut messages,
-                step as u64,
-                est_tokens,
-                win_tokens,
-            ) {
+            if let Some(cp_id) = compact_messages_and_commit_checkpoint(&rt, &req.task_id, &mut messages, step as u64, est_tokens, win_tokens) {
                 compacted_cp_id = Some(cp_id);
                 compacted_this_step = true;
                 usage_stats.last_input_tokens = 0;
+                ckpt_state.reset_steps();
             }
             last_compacted_msg_len = Some(messages.len());
         }
@@ -303,16 +298,7 @@ pub async fn run_multi_turn_agent_with_permits(
         }
 
         steps_executed += 1;
-        crate::context_assembly::track_turn_step_local_kv_prefix(
-            &rt,
-            &req.task_id,
-            &assembled.system,
-            &role_allowed,
-            &messages,
-            &prompt_cache_key,
-            assembled.resumed_warm && step == 0,
-            compacted_this_step,
-        );
+        crate::context_assembly::track_turn_step_local_kv_prefix(&rt, &req.task_id, &assembled.system, &role_allowed, &messages, &prompt_cache_key, assembled.resumed_warm && step == 0, compacted_this_step || ckpt_state.take_folded_flag());
         let call_started = std::time::Instant::now();
         let res = invoke_backend_step(&rt, &pinned, &req, &messages, &assembled.system, &prompt_cache_key, step, &scope);
         let step_res = tokio::select! {
@@ -431,8 +417,8 @@ pub async fn run_multi_turn_agent_with_permits(
 
         let mut ended_turn = false;
         let mut last_tool_note: Option<String> = None;
-        // Record assistant tool_calls turn so OpenAI/Anthropic history and plugin-http-llm
-        // `scriptedSteps` assistant-count indexing stay strictly synchronized.
+        let batch_start_idx = messages.len();
+        let batch_tool_count = tool_calls.len();
         messages.push(ModelMessage {
             role: MessageRole::Assistant,
             content: reply_text.clone(),
@@ -592,12 +578,9 @@ pub async fn run_multi_turn_agent_with_permits(
                     }
                 }
             }
-            if tc.name == "ask.user" {
-                awaiting_human = true;
-            }
-            if res.ends_turn {
-                ended_turn = true;
-            }
+            if tc.name == "checkpoint.op" && res.ok { ckpt_state.capture_saved(&tc.arguments, &res.output); }
+            if tc.name == "ask.user" { awaiting_human = true; }
+            if res.ends_turn { ended_turn = true; }
             messages.push(ModelMessage {
                 role: MessageRole::Tool,
                 content: history_output,
@@ -607,15 +590,9 @@ pub async fn run_multi_turn_agent_with_permits(
                 extra: BTreeMap::new(),
             });
         }
-        update_task_live_progress(
-            &rt,
-            &req.task_id,
-            &scope,
-            step,
-            tool_calls_executed,
-            Some(&usage_stats),
-            last_tool_note.as_deref().or(if reply_text.is_empty() { None } else { Some(&reply_text) }),
-        );
+        let win_now = req.context_window_tokens.unwrap_or_else(|| rt.kernel_config.load().context_window_tokens).max(1) as u64;
+        ckpt_state.after_tool_batch(&mut messages, batch_start_idx, batch_tool_count == 1, win_now, crate::stage_checkpoint::StageFoldTargets { compacted_cp_id: &mut compacted_cp_id, last_input_tokens: &mut usage_stats.last_input_tokens, last_compacted_msg_len: &mut last_compacted_msg_len });
+        update_task_live_progress(&rt, &req.task_id, &scope, step, tool_calls_executed, Some(&usage_stats), last_tool_note.as_deref().or((!reply_text.is_empty()).then_some(reply_text.as_str())));
         if frozen_for_restart {
             break;
         }

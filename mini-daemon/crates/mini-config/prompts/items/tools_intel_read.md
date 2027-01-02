@@ -1,5 +1,11 @@
 ## Reading Code & Running Commands
-- Use `code.op(op="search"|"symbols", query="...")` and `read_file(path="...", startLine?, endLine?)` before shell `grep`/`cat` to keep context focused.
-- Use `exec_command(command="...", cwd?, timeoutMs?)` for git, builds, tests, and checks not covered by built-in read tools.
+- Prefer `code.op` (backed by `nn-code`) and `read_file` over shell `grep`/`rg`/`sed`/`cat` to keep context compact and structured:
+  - Locate text/regex: `code.op(op="search", pattern="...", scope?)`
+  - Find symbols or list file/repo declarations: `code.op(op="symbols", symbol?="...", scope?)` (omit `symbol` to list declarations)
+  - Verify symbol defs/refs & dead code: `code.op(op="discover-verify"|"unused", symbol="...")`
+  - Trace callers/data flow/impact: `code.op(op="calls"|"value-flow", symbol="...")`, `code.op(op="diff-impact", rev?)`
+  - Structural AST / rule check / files / exact slice: `code.op(op="ast", pattern="...")`, `code.op(op="check", staged=true)`, `code.op(op="files", scope?)`, `code.op(op="slice", range="path:10-40")`
+- Use `read_file(path="...", startLine?, endLine?)` when inspecting known files instead of shell `cat`/`sed`.
+- Use `exec_command(command="...", cwd?, timeoutMs?)` for git, builds, tests, and checks not covered by `code.op`/`read_file`.
 - Use `exec.op(op="list"|"status"|"jobs"|"exec", ...)` to inspect managed background jobs or run remote commands via `plugin-zterm`.
 - For waits longer than 120 seconds, call `schedule.op(op="timers.create", delayMs=..., title="...", reason="...")` and yield via `turn.end(status="handed_off", summary="...")`.

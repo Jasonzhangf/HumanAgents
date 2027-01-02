@@ -63,13 +63,14 @@ impl MiniRuntime {
         let existing = self
             .ensure_task_loaded(task_id)?
             .ok_or_else(|| format!("task not found: {task_id}"))?;
-        let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-        crate::task_lifecycle::guard_parent_op_against_active_children(
+        let advisory = crate::task_lifecycle::build_parent_op_advisory(
             &self.store.snapshot().tasks,
             task_id,
             sub_op,
-            force,
-        )?;
+        );
+        if let Some(ref adv) = advisory {
+            self.append_task_advisory(task_id, adv);
+        }
         if matches!(sub_op, "approve" | "reject" | "answer" | "resolve_approval") {
             let decision = args
                 .get("decision")
@@ -246,6 +247,11 @@ impl MiniRuntime {
             if let Some(ref owner) = owner_override {
                 t.current_owner = owner.clone();
             }
+            if let Some(ref adv) = advisory {
+                t.extra.insert("lastLifecycleAdvisory".to_string(), adv.clone());
+            } else {
+                t.extra.remove("lastLifecycleAdvisory");
+            }
             t.updated_at = stamp.clone();
         })?;
         let was_terminal = matches!(
@@ -327,47 +333,7 @@ impl MiniRuntime {
         }
     }
 
-    /// Record `task.handoff` on a completed child task and steer/wake its parent task.
-    pub(crate) fn handoff_completed_child_to_parent(
-        &self,
-        child: &TaskSnapshot,
-        outcome: &str,
-        summary: &str,
-    ) {
-        let Some(parent_id) = child
-            .parent_task_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && *p != child.task_id)
-        else {
-            return;
-        };
-        let short_summary = crate::turn_telemetry::truncate_chars(summary.trim(), 2_000);
-        if let Err(err) = self.store.append_journal_entry(
-            &child.task_id,
-            "task.handoff",
-            BTreeMap::from([
-                ("fromTaskId".to_string(), json!(child.task_id)),
-                ("toTaskId".to_string(), json!(parent_id)),
-                ("outcome".to_string(), json!(outcome)),
-                ("title".to_string(), json!(child.title)),
-                ("summary".to_string(), json!(short_summary)),
-            ]),
-        ) {
-            log_warn(&format!("append task.handoff for {}", child.task_id), err);
-        }
-        let handoff_msg = format!(
-            "[Child Task Handoff] taskId={} title=\"{}\" outcome={}\n{}",
-            child.task_id, child.title, outcome, short_summary
-        );
-        if let Err(err) = self.send_task_message_inner(parent_id, &handoff_msg, true, Some(&child.current_owner), false) {
-            log_warn(
-                &format!("handoff child {} -> parent {parent_id}", child.task_id),
-                err,
-            );
-        }
-    }
-
+    /// Steer/wake helper used by `swarm.send` and `task_lifecycle::handoff_completed_child_to_parent`.
     pub(crate) fn send_task_message_inner(
         &self,
         target_task_id: &str,
@@ -678,11 +644,12 @@ impl ToolRuntimeHooks for MiniRuntime {
     }
 
     fn task_op(&self, task_id: &str, op: &str, args: &Value) -> Result<Value, String> {
-        if op == "inspect_stall" {
-            return Ok(self.scheduler.inspect_stall(task_id));
-        }
+        if op == "inspect_stall" { return Ok(self.scheduler.inspect_stall(task_id)); }
         let updated = self.apply_task_op(task_id, op, args)?;
-        Ok(json!({ "task": updated }))
+        match updated.extra.get("lastLifecycleAdvisory").cloned() {
+            Some(adv) => Ok(json!({ "task": updated, "advisory": adv })),
+            None => Ok(json!({ "task": updated })),
+        }
     }
 
     fn persist_pending_ask(&self, task_id: &str, ask: PendingAsk) -> Result<Value, String> {
@@ -778,10 +745,12 @@ impl ToolRuntimeHooks for MiniRuntime {
     }
 
     fn save_checkpoint(&self, task_id: &str, cp: CheckpointData) -> Result<Value, String> {
-        self.store
-            .save_checkpoint(task_id, &cp)
-            .map_err(|e| e.to_string())?;
-        crate::context_assembly::record_saved_checkpoint_journal(self, task_id, &cp);
+        let safe_id = crate::task_lifecycle::validate_safe_task_id_segment(task_id)?;
+        if self.ensure_task_loaded(safe_id)?.is_none() {
+            return Err(format!("CHECKPOINT_UNKNOWN_TASK: `{safe_id}`"));
+        }
+        self.store.save_checkpoint(safe_id, &cp).map_err(|e| e.to_string())?;
+        crate::context_assembly::record_saved_checkpoint_journal(self, safe_id, &cp);
         Ok(json!({ "saved": true, "checkpoint": cp }))
     }
 

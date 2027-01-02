@@ -254,6 +254,9 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
+    // Substantive progress resets transient retry counter so prior hiccups never accumulate.
+    latest.retry_count = 0;
+
     // 6b. In-flight descendant guard: never let a leader or sub-leader move to
     // `ReadyForReview` or close `Succeeded` while any child/grandchild is still in-flight.
     let inflight_children =
@@ -490,6 +493,10 @@ pub async fn settle_dispatched_turn_err(
         .get(&task_id)
         .cloned()
         .unwrap_or(original_task);
+    // Respect explicit transitions (`stop`, `close`, `handoff`) that occurred mid-flight.
+    if latest.status != TaskStatus::Running {
+        return;
+    }
     latest.retry_count = latest.retry_count.saturating_add(1);
     latest.updated_at = now_rfc3339();
     latest.last_error = Some(TaskErrorInfo {
@@ -559,6 +566,20 @@ pub async fn settle_dispatched_turn_err(
                 ("retryable".to_string(), json!(true)),
             ]),
         );
+        if latest
+            .parent_task_id
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        {
+            let leader_key = resolve_leader_agent_key(rt, &latest)
+                .unwrap_or_else(|| top_level_leader_for_project(latest.project_id.as_deref()));
+            post_blocked_candidate_to_leader(rt, &latest, &leader_key, "retry_exhausted", err_message);
+            commit_and_publish(rt, &latest);
+            let msg = format!("@{leader_key} [blocked_exhausted] {err_message}");
+            rt.handoff_completed_child_to_parent(&latest, "blocked_exhausted", &msg);
+            rt.queue_notify.notify_one();
+            return;
+        }
     }
     commit_and_publish(rt, &latest);
     rt.queue_notify.notify_one();

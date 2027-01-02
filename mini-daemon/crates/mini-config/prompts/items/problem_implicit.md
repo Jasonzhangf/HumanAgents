@@ -5,3 +5,4 @@
 - Retry transient failures up to {{RETRY_MAX_ATTEMPTS}} times and cap review rework at {{REVIEW_MAX_REJECT_ROUNDS}} rounds by replacing stuck slices cleanly.
 - If a child refuses an authorized slice out of false-positive caution: steer once via `swarm.send(..., steer=true)`, then `swarm.stop(taskId="...", reason="poisoned_refusal_context")` and spawn a clean-context replacement.
 - If concurrency is temporarily full with no live children, wait briefly with `schedule.op(op="timers.create", delayMs=30000, title="Retry dispatch")` and yield via `turn.end(status="handed_off", summary="...")`.
+- Save a concise milestone with `checkpoint.op(op="save", summary="...", purpose="...", process="...", result="...", keyFacts=[...], artifacts=[...])` when a stage finishes, before switching sub-tasks, or when `[Context Stage Advisory]` appears so completed stage debt is folded cleanly without losing memory.

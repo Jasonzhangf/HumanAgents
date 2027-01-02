@@ -145,6 +145,7 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
         "latestSeq": rt.sse.latest_seq(),
         "providerMode": rt.config.provider_mode,
         "activeExecutions": rt.scheduler.active_tasks(),
+        "driftProbe": crate::runtime_probe::build_runtime_probe_json(rt),
     });
     if include_tasks {
         let filtered: Vec<_> = all_tasks

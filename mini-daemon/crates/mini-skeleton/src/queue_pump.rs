@@ -79,6 +79,8 @@ fn evaluate_leader_supervision(input: LeaderSupervisionInput) -> Option<&'static
 
 fn format_downstream_watchdog_snapshot(
     rt: &MiniRuntime,
+    manager_task_id: &str,
+    project_id: Option<&str>,
     reason: &str,
     children: &[&TaskSnapshot],
     now_utc: chrono::DateTime<chrono::Utc>,
@@ -102,6 +104,9 @@ fn format_downstream_watchdog_snapshot(
             "- {} owner={} status={:?} active={} idleSecs={}{} | {title}",
             c.task_id, c.current_owner, c.status, active, idle_secs, err_part
         ));
+    }
+    if let Some(probe) = crate::runtime_probe::format_manager_drift_probe_section(rt, manager_task_id, project_id) {
+        lines.push(probe);
     }
     lines.push(
         "Review each child delta: keep waiting if actively building/testing; close/review ready_for_review children immediately; steer stalled or drifting workers once, or stop & respawn with a cleaner plan."
@@ -334,8 +339,9 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     }
     let now_utc = chrono::Utc::now();
     let snap = rt.store.snapshot();
-    let parents_with_live_children =
-        crate::boot_recovery::collect_parents_with_live_children(&snap.tasks);
+    let parents_with_live_children = crate::task_lifecycle::collect_ancestors_with_inflight_children(
+        &snap.tasks.values().collect::<Vec<_>>(),
+    );
     let pending_timer_tids = crate::boot_recovery::load_pending_timer_task_ids(&rt.store);
     let running_exec_tids: BTreeSet<String> = rt
         .exec_jobs
@@ -374,17 +380,7 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             && task.pending_ask.is_none()
             && task.pending_approval.is_none()
         {
-            snap.tasks
-                .values()
-                .filter(|c| {
-                    c.parent_task_id.as_deref() == Some(task.task_id.as_str())
-                        && !is_task_archived(c)
-                        && !matches!(
-                            c.status,
-                            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped
-                        )
-                })
-                .collect()
+            crate::task_lifecycle::collect_non_terminal_descendants(&snap.tasks, &task.task_id)
         } else {
             Vec::new()
         };
@@ -421,10 +417,7 @@ pub fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             });
             if let Some(r) = triggered {
                 watchdog_note = Some(format_downstream_watchdog_snapshot(
-                    rt,
-                    r,
-                    &live_children,
-                    now_utc,
+                    rt, &task.task_id, task.project_id.as_deref(), r, &live_children, now_utc,
                 ));
             }
             triggered

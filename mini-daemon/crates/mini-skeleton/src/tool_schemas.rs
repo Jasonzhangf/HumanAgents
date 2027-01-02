@@ -197,6 +197,9 @@ pub fn tool_parameters_schema(name: &str) -> Value {
                 "purpose": { "type": "string", "description": "Optional goal/purpose section." },
                 "process": { "type": "string", "description": "Optional process/steps section." },
                 "result": { "type": "string", "description": "Optional result/verification section." },
+                "keyFacts": { "type": "array", "items": { "type": "string" }, "description": "Verified durable facts, decisions, and constraints to preserve after folding." },
+                "artifacts": { "type": "array", "items": { "type": "string" }, "description": "Key file paths, PRs, commits, or artifact locations to preserve after folding." },
+                "foldContext": { "type": "boolean", "description": "Defaults to true: immediately folds completed stage history out of live context while retaining BP1–BP3 prefix and root goal." },
                 "turnCount": { "type": "integer", "description": "Optional turn count." }
             },
             "required": ["op"]
@@ -234,11 +237,39 @@ pub fn tool_parameters_schema(name: &str) -> Value {
         "code.op" => json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "enum": ["search", "symbols"], "description": "Code intelligence operation." },
-                "query": { "type": "string", "description": "Symbol or text query." },
-                "symbol": { "type": "string", "description": "Alias for query." }
+                "op": {
+                    "type": "string",
+                    "enum": ["search", "symbols", "discover-verify", "calls", "value-flow", "unused", "ast", "check", "files", "slice", "diff-impact"],
+                    "description": "nn-code operation: search (text/regex), symbols (find symbol or list declarations when symbol omitted), discover-verify (verify symbol defs/refs), calls (callers/callees), value-flow (data flow), unused (dead-code check), ast (structural match), check (staged/rev/all rule check), files (repo file tree), slice (exact path:start-end lines), diff-impact (blast radius)."
+                },
+                "repo": { "type": "string", "description": "Optional repository root (defaults to workspace root)." },
+                "pattern": { "type": "string", "description": "Search text/regex or AST pattern (for search/ast)." },
+                "query": { "type": "string", "description": "Alias for pattern or symbol." },
+                "symbol": { "type": "string", "description": "Target symbol name (for symbols/discover-verify/calls/value-flow/unused). Omit on symbols to list top-level declarations." },
+                "scope": { "type": "string", "description": "Optional subdirectory/file scope filter." },
+                "language": { "type": "string", "description": "Optional language filter (rust, ts, js, python, c, cpp, swift)." },
+                "regex": { "type": "boolean", "description": "Enable regex matching for search." },
+                "word": { "type": "boolean", "description": "Enable whole-word matching for search." },
+                "declarationsOnly": { "type": "boolean", "description": "Return only declarations for symbols." },
+                "direction": { "type": "string", "description": "Direction for calls/value-flow." },
+                "maxDepth": { "type": "integer", "description": "Max traversal depth for calls/value-flow/diff-impact." },
+                "anchorFile": { "type": "string", "description": "Optional anchor file for calls." },
+                "anchorLine": { "type": "integer", "description": "Optional anchor line for calls." },
+                "ignoreTests": { "type": "boolean", "description": "Ignore test files for discover-verify/calls/value-flow/unused." },
+                "selector": { "type": "string", "description": "AST selector for ast." },
+                "strictness": { "type": "string", "description": "AST strictness for ast." },
+                "staged": { "type": "boolean", "description": "Check staged changes for check." },
+                "rev": { "type": "string", "description": "Git revision for check/diff-impact." },
+                "rule": { "type": "string", "description": "Specific rule ID for check." },
+                "glob": { "type": "string", "description": "Glob pattern for files." },
+                "ext": { "type": "string", "description": "File extension filter for files." },
+                "depth": { "type": "integer", "description": "Max depth for files." },
+                "tree": { "type": "boolean", "description": "Tree output for files." },
+                "range": { "type": "string", "description": "Line range for slice (e.g. src/lib.rs:10-40)." },
+                "maxTotalLines": { "type": "integer", "description": "Max returned lines for slice." },
+                "maxResults": { "type": "integer", "description": "Max result count." }
             },
-            "required": ["query"]
+            "required": ["op"]
         }),
         _ => json!({
             "type": "object",
@@ -256,9 +287,16 @@ pub fn build_tool_defs_for_role(allowed_tools: &[String]) -> Vec<Value> {
         .iter()
         .filter(|spec| allowed_tools.is_empty() || allowed_tools.iter().any(|a| a == spec.name))
         .map(|spec| {
+            let description = match spec.name {
+                "checkpoint.op" => "Save or inspect durable stage checkpoints. Calling op=\"save\" with summary/purpose/process/result/keyFacts/artifacts persists the milestone AND folds completed stage history out of live context (foldContext defaults to true) so past debt is not carried into the next stage without losing memory.",
+                "code.op" => "PRIMARY code intelligence tool backed by nn-code (prefer over shell grep/rg/sed/cat): search, symbols, discover-verify, calls, value-flow, unused, ast, check, files, slice, diff-impact.",
+                "read_file" => "Read exact file contents or line range (startLine/endLine). Prefer over shell cat/head/tail/sed.",
+                "exec_command" => "Run shell commands (git, builds, tests, scripts) not covered by code.op or read_file. Avoid using cat/sed/grep/rg here when code.op/read_file apply.",
+                _ => spec.summary,
+            };
             json!({
                 "name": spec.name,
-                "description": spec.summary,
+                "description": description,
                 "parameters": tool_parameters_schema(spec.name),
             })
         })

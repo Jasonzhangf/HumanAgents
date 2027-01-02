@@ -18,6 +18,7 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/liveness", get(core::liveness))
         .route("/api/state/snapshot", get(core::state_snapshot))
         .route("/api/runtime/status", get(core::runtime_status))
+        .route("/api/runtime/probe", get(crate::runtime_probe::runtime_probe_handler))
         .route("/api/events", get(core::sse_events))
         // Uniform entity command & query gateways (136 ops + 40 queries)
         .route("/api/op/cluster/{id}", post(cluster::post_cluster_op))

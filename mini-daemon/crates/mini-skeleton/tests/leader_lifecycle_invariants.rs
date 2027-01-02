@@ -3,7 +3,7 @@
 use mini_config::{TaskStage, TaskStatus};
 use mini_skeleton::projection::{build_ui_projection, project_task_for_ui};
 use mini_skeleton::turn_loop::MultiTurnOutcome;
-use mini_skeleton::turn_settlement::settle_dispatched_turn_ok;
+use mini_skeleton::turn_settlement::{settle_dispatched_turn_err, settle_dispatched_turn_ok};
 use mini_skeleton::{MiniRuntime, MiniRuntimeConfig, ProviderMode, ToolRuntimeHooks};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -80,8 +80,8 @@ fn set_task_state(rt: &MiniRuntime, task_id: &str, owner: &str, status: TaskStat
 }
 
 #[tokio::test]
-async fn close_and_archive_reject_active_direct_or_grandchild_tasks() {
-    let root = TempRoot::new("close-guard");
+async fn close_archive_and_stop_emit_soft_advisory_instead_of_hard_blocking() {
+    let root = TempRoot::new("close-advisory");
     let rt = boot_rt(&root).await;
 
     let leader = rt
@@ -106,51 +106,30 @@ async fn close_and_archive_reject_active_direct_or_grandchild_tasks() {
         )
         .expect("create worker");
 
-    set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
-    set_task_state(&rt, &sub.task_id, "proj-a:implicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+    for op in ["close", "archive", "stop"] {
+        set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+        set_task_state(&rt, &sub.task_id, "proj-a:implicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+        set_task_state(&rt, &worker.task_id, "proj-a:worker", TaskStatus::Running, TaskStage::Executing);
 
-    for st in [
-        TaskStatus::Running,
-        TaskStatus::Queued,
-        TaskStatus::Waiting,
-        TaskStatus::Blocked,
-    ] {
-        let stage = if st == TaskStatus::Blocked {
-            TaskStage::BlockedEscalated
-        } else {
-            TaskStage::Executing
-        };
-        set_task_state(&rt, &worker.task_id, "proj-a:worker", st, stage);
-
-        let err_close = rt
-            .task_op(&leader.task_id, "close", &json!({}))
-            .expect_err("leader close must reject active grandchild");
-        assert!(err_close.contains("CANNOT_CLOSE_WITH_ACTIVE_CHILDREN"), "{err_close}");
-
-        let err_arch = rt
-            .task_op(&leader.task_id, "archive", &json!({}))
-            .expect_err("leader archive must reject active grandchild");
-        assert!(err_arch.contains("CANNOT_CLOSE_WITH_ACTIVE_CHILDREN"), "{err_arch}");
-
-        let err_sub = rt
-            .task_op(&sub.task_id, "close", &json!({}))
-            .expect_err("sub-leader close must reject active direct child");
-        assert!(err_sub.contains("CANNOT_CLOSE_WITH_ACTIVE_CHILDREN"), "{err_sub}");
+        let res = rt
+            .task_op(&leader.task_id, op, &json!({}))
+            .unwrap_or_else(|e| panic!("leader `{op}` must NOT hard-block: {e}"));
+        assert_eq!(res["advisory"]["code"], "ACTIVE_CHILDREN_ADVISORY", "op={op}");
+        assert_eq!(res["advisory"]["nonBlocking"], true, "op={op}");
+        let leader_after = rt.store.snapshot().tasks[&leader.task_id].clone();
+        assert_eq!(leader_after.extra["lastLifecycleAdvisory"]["code"], "ACTIVE_CHILDREN_ADVISORY");
+        let journal = rt.store.read_journal(&leader.task_id).expect("read journal");
+        assert!(journal.records.iter().any(|e| e.kind == "task.advisory"));
     }
 
-    // force: true overrides the guard explicitly.
-    set_task_state(&rt, &worker.task_id, "proj-a:worker", TaskStatus::Blocked, TaskStage::BlockedEscalated);
-    rt.task_op(&sub.task_id, "close", &json!({ "force": true }))
-        .expect("force close must be allowed");
-
-    // Once all descendants terminate, leader can close cleanly.
+    // Once all descendants terminate, leader closes without advisory.
+    set_task_state(&rt, &leader.task_id, "proj-a:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+    set_task_state(&rt, &sub.task_id, "proj-a:implicit", TaskStatus::Succeeded, TaskStage::Closed);
     set_task_state(&rt, &worker.task_id, "proj-a:worker", TaskStatus::Succeeded, TaskStage::Closed);
     let closed = rt
         .task_op(&leader.task_id, "close", &json!({}))
-        .expect("leader close succeeds once descendants are terminal");
-    assert!(closed.get("task").is_some());
-    let leader_after = rt.store.snapshot().tasks[&leader.task_id].clone();
-    assert!(matches!(leader_after.status, TaskStatus::Succeeded | TaskStatus::Stopped));
+        .expect("leader close succeeds cleanly");
+    assert!(closed.get("advisory").is_none());
 }
 
 #[tokio::test]
@@ -351,4 +330,256 @@ async fn consecutive_chat_submits_steer_single_interactive_task_instead_of_spawn
     assert_ne!(tid5, tid1);
     assert_ne!(tid5, tid4);
     assert_eq!(rt.store.snapshot().tasks.len(), 3);
+}
+
+#[tokio::test]
+async fn broken_chain_escalates_handoff_to_nearest_live_ancestor_and_probe_reports_it() {
+    let root = TempRoot::new("ancestor-esc");
+    let rt = boot_rt(&root).await;
+
+    let leader = rt
+        .create_task("leader".into(), "lead".into(), Some("proj-e".into()), Some("proj-e:explicit".into()))
+        .expect("leader");
+    let stopped_sub = rt
+        .create_task_with_parent(
+            "stopped-sub".into(),
+            "sub".into(),
+            Some("proj-e".into()),
+            Some("proj-e:implicit".into()),
+            Some(leader.task_id.clone()),
+        )
+        .expect("stopped sub");
+    let worker = rt
+        .create_task_with_parent(
+            "worker".into(),
+            "work".into(),
+            Some("proj-e".into()),
+            Some("proj-e:worker".into()),
+            Some(stopped_sub.task_id.clone()),
+        )
+        .expect("worker");
+
+    set_task_state(&rt, &leader.task_id, "proj-e:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+    set_task_state(&rt, &stopped_sub.task_id, "proj-e:implicit", TaskStatus::Stopped, TaskStage::Closed);
+    set_task_state(&rt, &worker.task_id, "proj-e:worker", TaskStatus::Running, TaskStage::Executing);
+
+    let probe = mini_skeleton::runtime_probe::build_runtime_probe_json(&rt);
+    let broken = probe["dagIntegrity"]["brokenDagLinks"].as_array().expect("brokenDagLinks");
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0]["taskId"], worker.task_id);
+    assert_eq!(broken[0]["nearestLiveAncestor"], leader.task_id);
+    assert!(probe["pipelineSlots"]["globalCap"].as_u64().unwrap_or(0) >= 1);
+
+    let w_snap = rt.store.snapshot().tasks[&worker.task_id].clone();
+    let cooldowns = Mutex::new(BTreeMap::new());
+    settle_dispatched_turn_ok(&rt, w_snap, base_outcome(&worker.task_id, Some("completed")), &cooldowns).await;
+
+    let w_journal = rt.store.read_journal(&worker.task_id).expect("worker journal");
+    let escalated = w_journal.records.iter().any(|e| {
+        e.kind == "task.handoff"
+            && e.data.get("toTaskId").and_then(serde_json::Value::as_str) == Some(leader.task_id.as_str())
+            && e.data.get("escalatedFromParentId").and_then(serde_json::Value::as_str) == Some(stopped_sub.task_id.as_str())
+    });
+    assert!(escalated, "handoff must escalate to nearest live ancestor");
+    assert_eq!(rt.store.snapshot().tasks[&leader.task_id].status, TaskStatus::Queued);
+}
+
+#[tokio::test]
+async fn retry_reset_on_progress_stopped_error_guard_and_exhaustion_alert() {
+    let root = TempRoot::new("retry-guards");
+    let rt = boot_rt(&root).await;
+    let cooldowns = Mutex::new(BTreeMap::new());
+
+    let leader = rt
+        .create_task("leader".into(), "lead".into(), Some("proj-r".into()), Some("proj-r:explicit".into()))
+        .expect("leader");
+    let child = rt
+        .create_task_with_parent(
+            "child".into(),
+            "work".into(),
+            Some("proj-r".into()),
+            Some("proj-r:worker".into()),
+            Some(leader.task_id.clone()),
+        )
+        .expect("child");
+    set_task_state(&rt, &leader.task_id, "proj-r:explicit", TaskStatus::Waiting, TaskStage::WaitingUser);
+
+    // 1. Substantive progress resets retry_count back to 0.
+    let mut c = rt.store.snapshot().tasks[&child.task_id].clone();
+    c.status = TaskStatus::Running;
+    c.stage = TaskStage::Executing;
+    c.retry_count = 7;
+    rt.store.update_task_in_memory(c.clone());
+    settle_dispatched_turn_ok(&rt, c, base_outcome(&child.task_id, Some("completed")), &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&child.task_id].retry_count, 0);
+
+    // 2. Stopped task ignores late turn errors instead of overwriting back to Queued/Blocked.
+    set_task_state(&rt, &child.task_id, "proj-r:worker", TaskStatus::Stopped, TaskStage::Closed);
+    let stopped_snap = rt.store.snapshot().tasks[&child.task_id].clone();
+    settle_dispatched_turn_err(&rt, stopped_snap, "TIMEOUT", "late error", &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&child.task_id].status, TaskStatus::Stopped);
+
+    // 3. Retry exhaustion alerts parent/leader on board and hands off `blocked_exhausted`.
+    let mut exhausting = rt.store.snapshot().tasks[&child.task_id].clone();
+    exhausting.status = TaskStatus::Running;
+    exhausting.stage = TaskStage::Executing;
+    exhausting.retry_count = 10;
+    rt.store.update_task_in_memory(exhausting.clone());
+    settle_dispatched_turn_err(&rt, exhausting, "TIMEOUT", "upstream down", &cooldowns).await;
+    assert_eq!(rt.store.snapshot().tasks[&child.task_id].status, TaskStatus::Blocked);
+    let c_journal = rt.store.read_journal(&child.task_id).expect("child journal");
+    assert!(c_journal.records.iter().any(|e| {
+        e.kind == "task.handoff"
+            && e.data.get("outcome").and_then(serde_json::Value::as_str) == Some("blocked_exhausted")
+    }));
+}
+
+#[tokio::test]
+async fn save_checkpoint_rejects_invalid_or_unknown_task_id_without_creating_dir() {
+    let root = TempRoot::new("cp-validate");
+    let rt = boot_rt(&root).await;
+    let cp = mini_config::CheckpointData {
+        checkpoint_id: "cp-test".to_string(),
+        summary: "s".to_string(),
+        detail: "d".to_string(),
+        created_at: "2027-01-01T00:00:00Z".to_string(),
+        turn_count: 1,
+        parent_checkpoint_id: None,
+        kind: mini_config::CheckpointKind::AgentSave,
+        compaction_status: mini_config::CheckpointCompactionStatus::MechanicalOnly,
+        branch_status: mini_config::CheckpointBranchStatus::Active,
+        journal_from_seq: None,
+        journal_to_seq: None,
+        tags: Vec::new(),
+        compressed: None,
+        recovery_state: None,
+        policy_version: None,
+        tool_schema_version: None,
+        extra: BTreeMap::new(),
+    };
+    for bad in ["task-123 REPLACE", "../escape", "nonexistent-task-id"] {
+        let err = rt.save_checkpoint(bad, cp.clone()).expect_err("must reject bad/unknown taskId");
+        assert!(err.contains("INVALID_TASK_ID_SEGMENT") || err.contains("CHECKPOINT_UNKNOWN_TASK"), "{err}");
+        assert!(!root.0.join("tasks").join(bad).exists(), "must not create dir for {bad}");
+    }
+}
+
+#[tokio::test]
+async fn code_op_invokes_real_nn_code_for_search_symbols_and_files() {
+    let root = TempRoot::new("code-op-real");
+    let rt = boot_rt(&root).await;
+    let repo = root.0.join("repo");
+    fs::create_dir_all(&repo).expect("mkdir repo");
+    fs::write(repo.join("sample.rs"), "pub fn probe_alpha_unique() -> u32 { 42 }\n").expect("write rs");
+    let ctx = mini_skeleton::ToolExecContext {
+        task_id: "t-code".into(),
+        agent_key: "p:explicit".into(),
+        project_id: Some("p".into()),
+        workspace_root: repo.clone(),
+        data_root: root.0.clone(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn ToolRuntimeHooks>,
+    };
+    let s_res = mini_skeleton::execute_tool_v2(
+        "code.op",
+        &json!({ "op": "search", "pattern": "probe_alpha_unique" }),
+        &ctx,
+    )
+    .await;
+    assert!(s_res.ok, "search failed: {:?}", s_res.output);
+    assert!(s_res.output.to_string().contains("probe_alpha_unique"), "{:?}", s_res.output);
+
+    let sym_res = mini_skeleton::execute_tool_v2(
+        "code.op",
+        &json!({ "op": "symbols", "symbol": "probe_alpha_unique" }),
+        &ctx,
+    )
+    .await;
+    assert!(sym_res.ok, "symbols failed: {:?}", sym_res.output);
+
+    let f_res = mini_skeleton::execute_tool_v2("code.op", &json!({ "op": "files" }), &ctx).await;
+    assert!(f_res.ok, "files failed: {:?}", f_res.output);
+    assert!(f_res.output.to_string().contains("sample.rs"), "{:?}", f_res.output);
+
+    let bad_op = mini_skeleton::execute_tool_v2("code.op", &json!({ "op": "bogus" }), &ctx).await;
+    assert!(!bad_op.ok);
+}
+
+#[tokio::test]
+async fn create_task_accepts_agent_key_returns_legacy_contract_and_dedups_monitor_events() {
+    let root = TempRoot::new("monitor-dedup");
+    let rt = boot_rt(&root).await;
+    let body = json!({
+        "projectId": "proj-43ed7fd5",
+        "agentKey": "proj-43ed7fd5:explicit",
+        "title": "[monitor:evt-unique-001]",
+        "directive": "resource alert"
+    });
+    let (st1, axum::Json(r1)) = mini_skeleton::http::handlers_core::create_task(
+        axum::extract::State(Arc::clone(&rt)),
+        axum::Json(body.clone()),
+    )
+    .await;
+    assert_eq!(st1, axum::http::StatusCode::CREATED);
+    assert_eq!(r1["projectId"], "proj-43ed7fd5");
+    assert_eq!(r1["agentKey"], "proj-43ed7fd5:explicit");
+    assert_eq!(r1["sessionId"], "main");
+    assert_eq!(r1["deduplicated"], false);
+    let tid1 = r1["taskId"].as_str().expect("top-level taskId").to_string();
+
+    let (st2, axum::Json(r2)) = mini_skeleton::http::handlers_core::create_task(
+        axum::extract::State(Arc::clone(&rt)),
+        axum::Json(body),
+    )
+    .await;
+    assert_eq!(st2, axum::http::StatusCode::CREATED);
+    assert_eq!(r2["taskId"], tid1);
+    assert_eq!(r2["deduplicated"], true);
+    assert_eq!(rt.store.snapshot().tasks.len(), 1);
+}
+
+#[tokio::test]
+async fn checkpoint_op_save_persists_key_facts_artifacts_and_reports_context_folded() {
+    let root = TempRoot::new("cp-stage-save");
+    let rt = boot_rt(&root).await;
+    let task = rt
+        .create_task("stage".into(), "run".into(), Some("p".into()), Some("p:explicit".into()))
+        .expect("create task");
+    let ctx = mini_skeleton::ToolExecContext {
+        task_id: task.task_id.clone(),
+        agent_key: "p:explicit".into(),
+        project_id: Some("p".into()),
+        workspace_root: root.0.clone(),
+        data_root: root.0.clone(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn ToolRuntimeHooks>,
+    };
+    let res = mini_skeleton::execute_tool_v2(
+        "checkpoint.op",
+        &json!({
+            "op": "save",
+            "summary": "Stage 1 complete",
+            "purpose": "Audit context growth",
+            "process": "Checked logs",
+            "result": "Added folding",
+            "keyFacts": ["BP1 stays pinned", "threshold 45/65"],
+            "artifacts": ["src/stage_checkpoint.rs"]
+        }),
+        &ctx,
+    )
+    .await;
+    assert!(res.ok, "checkpoint save failed: {:?}", res.output);
+    assert_eq!(res.output["contextFolded"], true);
+    let saved_cp = &res.output["checkpoint"];
+    assert_eq!(saved_cp["compactionStatus"], "compacted");
+    assert_eq!(saved_cp["compressed"]["keyFacts"], json!(["BP1 stays pinned", "threshold 45/65"]));
+    assert_eq!(saved_cp["compressed"]["artifacts"], json!(["src/stage_checkpoint.rs"]));
+    let foldable = mini_skeleton::stage_checkpoint::extract_foldable_saved_checkpoint(
+        &json!({ "op": "save" }),
+        &res.output,
+    )
+    .expect("foldable");
+    assert_eq!(foldable.checkpoint_id, saved_cp["checkpointId"].as_str().unwrap_or(""));
 }
