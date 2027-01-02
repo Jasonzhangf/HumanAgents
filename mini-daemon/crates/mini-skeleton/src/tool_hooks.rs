@@ -68,9 +68,19 @@ impl MiniRuntime {
             task_id,
             sub_op,
         );
+        let wt_advisory = crate::tools::build_worktree_cleanup_advisory(&existing, sub_op);
         if let Some(ref adv) = advisory {
             self.append_task_advisory(task_id, adv);
         }
+        if let Some(ref wt_adv) = wt_advisory {
+            self.append_task_advisory(task_id, wt_adv);
+        }
+        let advisory = match (advisory, wt_advisory) {
+            (Some(a), Some(w)) => Some(json!({ "code": "LIFECYCLE_ADVISORIES", "nonBlocking": true, "advisories": [a, w] })),
+            (Some(a), None) => Some(a),
+            (None, Some(w)) => Some(w),
+            (None, None) => None,
+        };
         if matches!(sub_op, "approve" | "reject" | "answer" | "resolve_approval") {
             let decision = args
                 .get("decision")
@@ -453,6 +463,9 @@ impl ToolRuntimeHooks for MiniRuntime {
             bug_ids: Vec::new(),
             workspace_cwd: None,
             session_id: None,
+            verify_target_task_id: None,
+            assigned_verifier: None,
+            workspace_mode: None,
         })
     }
 
@@ -462,60 +475,48 @@ impl ToolRuntimeHooks for MiniRuntime {
         }
         let ts = now_rfc3339();
         let task_id = format!("task-{}", uuid::Uuid::new_v4().simple());
-        let owner_key = req
-            .owner
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                req.project_id
-                    .as_deref()
-                    .map(|p| format!("{p}:explicit"))
-                    .unwrap_or_else(|| "global:ceo".to_string())
-            });
+        let pre_snap = self.store.snapshot();
+        let parent_snap = pre_snap.tasks.get(&req.parent_task_id);
+        let owner_key = req.owner.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+            req.project_id.as_deref().map(|p| format!("{p}:explicit")).unwrap_or_else(|| "global:ceo".to_string())
+        });
         let mut extra = BTreeMap::new();
         extra.insert("agentKey".to_string(), json!(owner_key));
-        let leader_key = self
-            .store
-            .snapshot()
-            .tasks
-            .get(&req.parent_task_id)
+        let leader_key = parent_snap
             .and_then(|p| {
                 let owner = p.current_owner.trim();
                 (!owner.is_empty()).then(|| owner.to_string()).or_else(|| {
-                    p.extra.get("agentKey").and_then(Value::as_str)
-                        .map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
+                    p.extra.get("agentKey").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
                 })
             })
             .unwrap_or_else(|| {
                 req.project_id.as_deref().filter(|p| !p.trim().is_empty() && *p != "global")
-                    .map(|p| format!("{p}:explicit"))
-                    .unwrap_or_else(|| "global:ceo".to_string())
+                    .map(|p| format!("{p}:explicit")).unwrap_or_else(|| "global:ceo".to_string())
             });
         extra.insert("leaderAgentKey".to_string(), json!(leader_key));
-        if let Some(ref role) = req.subagent_role.filter(|s| !s.trim().is_empty()) {
-            extra.insert("subagentRole".to_string(), json!(role));
+        for (k, v) in [
+            ("subagentRole", req.subagent_role.as_deref()),
+            ("taskKind", req.task_kind.as_deref()),
+            ("sessionId", req.session_id.as_deref()),
+            ("verifyTargetTaskId", req.verify_target_task_id.as_deref()),
+            ("assignedVerifier", req.assigned_verifier.as_deref()),
+            ("workspaceMode", req.workspace_mode.as_deref()),
+        ] {
+            if let Some(s) = v.map(str::trim).filter(|s| !s.is_empty()) {
+                extra.insert(k.to_string(), json!(s));
+            }
         }
-        if let Some(ref kind) = req.task_kind.filter(|s| !s.trim().is_empty()) {
-            extra.insert("taskKind".to_string(), json!(kind));
-        }
-        let inherited_cwd = req
-            .workspace_cwd
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                self.store
-                    .snapshot()
-                    .tasks
-                    .get(&req.parent_task_id)
-                    .and_then(|p| p.extra.get("workspaceCwd"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToOwned::to_owned)
-            });
+        let inherited_cwd = req.workspace_cwd.filter(|s| !s.trim().is_empty()).or_else(|| {
+            parent_snap.and_then(|p| p.extra.get("workspaceCwd")).and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned)
+        });
         if let Some(ref cwd) = inherited_cwd {
             extra.insert("workspaceCwd".to_string(), json!(cwd));
         }
-        if let Some(ref sid) = req.session_id.filter(|s| !s.trim().is_empty()) {
-            extra.insert("sessionId".to_string(), json!(sid));
-        }
+        let advisories = crate::tools::build_spawn_advisories(
+            &pre_snap.tasks, req.project_id.as_deref(), &owner_key,
+            req.workspace_mode.as_deref(), inherited_cwd.as_deref(), &req.parent_task_id,
+        );
         let task = TaskSnapshot {
             task_id: task_id.clone(),
             title: req.title,
@@ -545,6 +546,17 @@ impl ToolRuntimeHooks for MiniRuntime {
             extra,
         };
         self.store.save_task(&task).map_err(|e| e.to_string())?;
+        if let Some(target_id) = req.verify_target_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(mut target) = self.store.snapshot().tasks.get(target_id).cloned() {
+                target.extra.insert("assignedVerifier".to_string(), json!(task.current_owner));
+                target.extra.insert("assignedVerifierTaskId".to_string(), json!(task.task_id));
+                self.store.update_task_in_memory(target.clone());
+                if let Err(err) = self.store.append_journal_entry(target_id, "task.updated", BTreeMap::from([("assignedVerifier".to_string(), json!(task.current_owner)), ("assignedVerifierTaskId".to_string(), json!(task.task_id))])) {
+                    log_warn("append assignedVerifier task.updated journal", err);
+                }
+                self.publish_task_updated_inline(&target);
+            }
+        }
         let mut created_data = BTreeMap::from([
             ("title".to_string(), json!(task.title)),
             ("directive".to_string(), json!(task.directive)),
@@ -553,6 +565,11 @@ impl ToolRuntimeHooks for MiniRuntime {
             ("currentOwner".to_string(), json!(task.current_owner)),
             ("ownerEpoch".to_string(), json!(task.owner_epoch)),
         ]);
+        for k in ["verifyTargetTaskId", "assignedVerifier", "workspaceMode"] {
+            if let Some(v) = task.extra.get(k) {
+                created_data.insert(k.to_string(), v.clone());
+            }
+        }
         if let Some(ref pid) = task.project_id {
             created_data.insert("projectId".to_string(), json!(pid));
         }
@@ -596,7 +613,11 @@ impl ToolRuntimeHooks for MiniRuntime {
             },
         );
         self.queue_notify.notify_one();
-        Ok(json!({ "task": task }))
+        if advisories.is_empty() {
+            Ok(json!({ "task": task }))
+        } else {
+            Ok(json!({ "task": task, "advisory": advisories }))
+        }
     }
 
     fn send_task_message(
@@ -921,6 +942,9 @@ mod tests {
                 bug_ids: Vec::new(),
                 workspace_cwd: None,
                 session_id: None,
+                verify_target_task_id: None,
+                assigned_verifier: None,
+                workspace_mode: None,
             })
             .expect_err("empty directive must fail");
         assert!(err.contains("directive"));
@@ -937,6 +961,9 @@ mod tests {
                 bug_ids: vec!["BUG-1".into(), "BUG-2".into()],
                 workspace_cwd: Some("/Volumes/extension/code/demo".into()),
                 session_id: Some("sess-42".into()),
+                verify_target_task_id: None,
+                assigned_verifier: None,
+                workspace_mode: None,
             })
             .expect("spawn child");
         let t = &out["task"];

@@ -71,6 +71,7 @@ const LEDGER_OP_TABLE: &[LedgerOpRoute] = &[
     route("design.list", handle_design_list),
     route("board.list", handle_board_list),
     route("board.post", handle_board_post),
+    route("review.record", handle_review_record),
     route("ticket.list", handle_ticket_list),
     route("ticket.get", handle_ticket_get),
     route("ticket.op", handle_ticket_op_nested),
@@ -322,6 +323,25 @@ fn handle_design_list(rt: &MiniRuntime, _: &LedgerOpRoute, _: &Value) -> Result<
 
 fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
     let project_id = opt_trimmed(args, "projectId").unwrap_or("global");
+    let from_task_id = opt_trimmed(args, "fromTaskId");
+    let unread_mode = args
+        .get("since")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("unread"))
+        || args.get("unreadOnly").and_then(Value::as_bool).unwrap_or(false);
+    let prev_seen = from_task_id.and_then(|tid| {
+        rt.store
+            .snapshot()
+            .tasks
+            .get(tid)
+            .and_then(|t| t.extra.get("lastSeenBoardSeq"))
+            .and_then(Value::as_u64)
+    });
+    let since = if unread_mode {
+        Some(prev_seen.unwrap_or(0))
+    } else {
+        args.get("since").and_then(Value::as_u64)
+    };
     let query = crate::board_ticket::SwarmBoardQuery {
         scope: opt_trimmed(args, "scope").map(ToOwned::to_owned),
         filter: opt_trimmed(args, "filter").map(ToOwned::to_owned),
@@ -329,7 +349,7 @@ fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Resul
             .or_else(|| opt_trimmed(args, "agentKey"))
             .or_else(|| opt_trimmed(args, "author"))
             .map(ToOwned::to_owned),
-        since: args.get("since").and_then(Value::as_u64),
+        since,
         limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
         include_roster: Some(
             args.get("includeRoster")
@@ -338,7 +358,50 @@ fn handle_board_list(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Resul
         ),
         ..Default::default()
     };
-    crate::board_ticket::read_scoped_board_filtered(rt, project_id, &query)
+    let res = crate::board_ticket::read_scoped_board_filtered(rt, project_id, &query)?;
+    if let (Some(tid), Some(head)) = (from_task_id, res.get("head").and_then(Value::as_u64)) {
+        if head > prev_seen.unwrap_or(0) {
+            if let Some(mut task) = rt.store.snapshot().tasks.get(tid).cloned() {
+                task.extra.insert("lastSeenBoardSeq".to_string(), json!(head));
+                rt.store.update_task_in_memory(task);
+                if let Err(err) = rt.store.append_journal_entry(
+                    tid,
+                    "task.updated",
+                    std::collections::BTreeMap::from([("lastSeenBoardSeq".to_string(), json!(head))]),
+                ) {
+                    crate::util::log_warn(&format!("append lastSeenBoardSeq for {tid}"), err);
+                }
+            }
+        }
+    }
+    Ok(res)
+}
+
+fn handle_review_record(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {
+    let raw_verdict = opt_trimmed(args, "verdict")
+        .or_else(|| opt_trimmed(args, "reviewVerdict"))
+        .ok_or_else(|| "review.record requires `verdict`".to_string())?;
+    let reviewer_task_id = opt_trimmed(args, "reviewerTaskId")
+        .or_else(|| opt_trimmed(args, "fromTaskId"))
+        .ok_or_else(|| "review.record requires `reviewerTaskId` or `fromTaskId`".to_string())?;
+    let mut reviewer_task = rt
+        .ensure_task_loaded(reviewer_task_id)?
+        .ok_or_else(|| format!("reviewer task not found: {reviewer_task_id}"))?;
+    if let Some(actor) = opt_trimmed(args, "author").or_else(|| opt_trimmed(args, "callerAgentKey")) {
+        reviewer_task.current_owner = actor.to_string();
+    }
+    let reviewed_task_id = opt_trimmed(args, "reviewedTaskId");
+    let summary = args.get("summary").and_then(Value::as_str).unwrap_or("");
+    let report_path = opt_trimmed(args, "reportPath");
+    let receipt = crate::swarm_closure::record_review_receipt(
+        rt,
+        &reviewer_task,
+        raw_verdict,
+        reviewed_task_id,
+        summary,
+        report_path,
+    )?;
+    Ok(json!({ "ok": true, "receipt": receipt }))
 }
 
 fn handle_board_post(rt: &MiniRuntime, _: &LedgerOpRoute, args: &Value) -> Result<Value, String> {

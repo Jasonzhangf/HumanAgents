@@ -101,6 +101,9 @@ pub struct SpawnChildRequest {
     pub bug_ids: Vec<String>,
     pub workspace_cwd: Option<String>,
     pub session_id: Option<String>,
+    pub verify_target_task_id: Option<String>,
+    pub assigned_verifier: Option<String>,
+    pub workspace_mode: Option<String>,
 }
 
 /// Narrow callback trait breaking circular dependency between `tools.rs` and `MiniRuntime`.
@@ -222,6 +225,12 @@ pub async fn execute_tool_v2(
                 .map(ToOwned::to_owned)
                 .or_else(|| Some(ctx.workspace_root.display().to_string()));
             let session_id = first_non_empty_str(args, &["sessionId"]).map(ToOwned::to_owned);
+            let verify_target_task_id =
+                first_non_empty_str(args, &["verifyTargetTaskId"]).map(ToOwned::to_owned);
+            let assigned_verifier =
+                first_non_empty_str(args, &["assignedVerifier"]).map(ToOwned::to_owned);
+            let workspace_mode =
+                first_non_empty_str(args, &["workspaceMode"]).map(ToOwned::to_owned);
             wrap_hook_res(ctx.hooks.spawn_child_task_with_meta(SpawnChildRequest {
                 parent_task_id: ctx.task_id.clone(),
                 title,
@@ -233,6 +242,9 @@ pub async fn execute_tool_v2(
                 bug_ids,
                 workspace_cwd,
                 session_id,
+                verify_target_task_id,
+                assigned_verifier,
+                workspace_mode,
             }))
         }
         "swarm.send" => {
@@ -789,6 +801,93 @@ pub(crate) fn build_enriched_path(home: Option<&str>, inherited: Option<&str>) -
         }
     }
     parts.join(":")
+}
+
+/// Build non-blocking `swarm.spawn` advisories for duplicate owner or shared worktree cwd.
+pub(crate) fn build_spawn_advisories(
+    existing_tasks: &BTreeMap<String, mini_config::TaskSnapshot>,
+    project_id: Option<&str>,
+    owner_key: &str,
+    workspace_mode: Option<&str>,
+    child_cwd: Option<&str>,
+    parent_task_id: &str,
+) -> Vec<Value> {
+    let mut advisories = Vec::new();
+    let dup_ids: Vec<String> = existing_tasks
+        .values()
+        .filter(|t| {
+            !crate::projection::is_task_archived(t)
+                && !matches!(
+                    t.status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                )
+                && t.project_id.as_deref() == project_id
+                && t.current_owner == owner_key
+        })
+        .map(|t| t.task_id.clone())
+        .collect();
+    if !dup_ids.is_empty() {
+        advisories.push(json!({
+            "code": "DUPLICATE_OWNER_ADVISORY",
+            "nonBlocking": true,
+            "owner": owner_key,
+            "conflictingTaskIds": dup_ids,
+            "message": format!("DUPLICATE_OWNER_ADVISORY: owner `{owner_key}` already owns active task(s) in the same project."),
+        }));
+    }
+    let is_worktree = workspace_mode.is_some_and(|m| m.trim().eq_ignore_ascii_case("worktree"));
+    let parent_cwd = existing_tasks
+        .get(parent_task_id)
+        .and_then(|p| p.extra.get("workspaceCwd"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (true, Some(c_cwd), Some(p_cwd)) = (is_worktree, child_cwd.map(str::trim), parent_cwd) {
+        if !c_cwd.is_empty() && c_cwd == p_cwd {
+            advisories.push(json!({
+                "code": "SHARED_WORKTREE_CWD_ADVISORY",
+                "nonBlocking": true,
+                "parentTaskId": parent_task_id,
+                "workspaceCwd": c_cwd,
+                "message": format!("SHARED_WORKTREE_CWD_ADVISORY: workspaceMode=worktree shares parent cwd `{c_cwd}`."),
+            }));
+        }
+    }
+    advisories
+}
+
+/// Build a non-blocking `WORKTREE_CLEANUP_ADVISORY` on `close`/`stop`/`archive` when a worktree path still exists.
+pub(crate) fn build_worktree_cleanup_advisory(
+    task: &mini_config::TaskSnapshot,
+    sub_op: &str,
+) -> Option<Value> {
+    if !matches!(sub_op, "close" | "stop" | "archive") {
+        return None;
+    }
+    let is_worktree = task
+        .extra
+        .get("workspaceMode")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("worktree"));
+    if !is_worktree {
+        return None;
+    }
+    let cwd = task
+        .extra
+        .get("workspaceCwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if !Path::new(cwd).exists() {
+        return None;
+    }
+    Some(json!({
+        "code": "WORKTREE_CLEANUP_ADVISORY",
+        "op": sub_op,
+        "workspaceCwd": cwd,
+        "nonBlocking": true,
+        "message": format!("WORKTREE_CLEANUP_ADVISORY: task {} performed `{sub_op}` while worktree path `{cwd}` still exists on disk.", task.task_id),
+    }))
 }
 
 /// Helper mapping legacy task status strings safely.

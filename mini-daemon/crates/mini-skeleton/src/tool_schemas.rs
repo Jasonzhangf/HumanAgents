@@ -129,7 +129,10 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             "type": "object",
             "properties": {
                 "summary": { "type": "string", "description": "Final summary of the turn outcome." },
-                "status": { "type": "string", "description": "Completion status (e.g. completed, handed_off, blocked_candidate). Workers never self-block or self-fail: submit blocked_candidate to @your leader; top-level leaders must call ask.user only when human input is genuinely required." }
+                "status": { "type": "string", "description": "Completion status (e.g. completed, handed_off, blocked_candidate). Workers never self-block or self-fail: submit blocked_candidate to @your leader; top-level leaders must call ask.user only when human input is genuinely required." },
+                "reviewVerdict": { "type": "string", "enum": ["pass", "rework"], "description": "Optional structured reviewer verdict (pass or rework)." },
+                "reviewedTaskId": { "type": "string", "description": "Optional target worker task ID being reviewed." },
+                "reportPath": { "type": "string", "description": "Optional path to the verification or review report." }
             },
             "required": ["summary"]
         }),
@@ -149,6 +152,9 @@ pub fn tool_parameters_schema(name: &str) -> Value {
                     "description": "Optional linked bug IDs."
                 },
                 "workspaceCwd": { "type": "string", "description": "Optional working directory path." },
+                "workspaceMode": { "type": "string", "enum": ["inherit", "worktree"], "description": "Optional workspace mode (`inherit` for readers/reviewers, `worktree` for isolated concurrent writers)." },
+                "verifyTargetTaskId": { "type": "string", "description": "Optional worker task ID this spawned verifier checks; back-links assignedVerifier on that worker." },
+                "assignedVerifier": { "type": "string", "description": "Optional verifier agent key assigned to review this spawned worker task." },
                 "sessionId": { "type": "string", "description": "Optional chat session ID." }
             },
             "required": ["title", "directive"]
@@ -207,7 +213,7 @@ pub fn tool_parameters_schema(name: &str) -> Value {
         "ledger.op" => json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "description": "Ledger operation: bug.{list,create,update,dispatch_ticket}, ticket.{list,get,create,update,triage,start,resolve,reject,audit,reopen}, board.{list,post}, memory.{list,read,upsert,delete,consolidate}, workspace.list, design.list." },
+                "op": { "type": "string", "description": "Ledger operation: bug.{list,create,update,dispatch_ticket}, ticket.{list,get,create,update,triage,start,resolve,reject,audit,reopen}, board.{list,post}, review.record, memory.{list,read,upsert,delete,consolidate}, workspace.list, design.list." },
                 "id": { "type": "string", "description": "Optional bug, ticket, or memory entry ID." },
                 "bugId": { "type": "string", "description": "Optional bug ID." },
                 "ticketId": { "type": "string", "description": "Optional ticket ID." },
@@ -218,8 +224,15 @@ pub fn tool_parameters_schema(name: &str) -> Value {
                 "body": { "type": "string", "description": "Message body for board.post (include `@<target>` to mention/wake members)." },
                 "kind": { "type": "string", "description": "Board message kind for board.post (`progress`, `handoff`, `question`, `blocker`, `review_ok`, `done`, `note`)." },
                 "author": { "type": "string", "description": "Optional board author agent key (defaults to current caller agent)." },
+                "since": { "description": "Optional board.list lower-bound seq integer or `\"unread\"` to read after this task's `lastSeenBoardSeq` cursor." },
+                "unreadOnly": { "type": "boolean", "description": "If true on board.list, returns only entries after this task's `lastSeenBoardSeq` cursor and advances the cursor." },
                 "includeRoster": { "type": "boolean", "description": "Defaults to true for board.list: returns active non-archived tasks (`roster`) and caller's owned/supervised tasks (`myTasks`)." },
                 "rootTaskId": { "type": "string", "description": "Optional root task ID for board.post (defaults to current task)." },
+                "reviewerTaskId": { "type": "string", "description": "Optional reviewer task ID for review.record (defaults to fromTaskId)." },
+                "reviewedTaskId": { "type": "string", "description": "Optional target worker task ID for review.record." },
+                "verdict": { "type": "string", "description": "Review verdict for review.record (`pass`/`approved`/`ok`/`verified`/`lgtm` -> `pass`, `rework`/`reject`/`fail`/`changes_requested` -> `rework`)." },
+                "reviewVerdict": { "type": "string", "description": "Alias for verdict on review.record (`pass` or `rework`)." },
+                "reportPath": { "type": "string", "description": "Optional review report path for review.record." },
                 "status": { "type": "string", "description": "Optional target status." },
                 "resolution": { "type": "string", "description": "Optional resolution note for ticket updates." },
                 "reviewReceiptId": { "type": "string", "description": "Optional linked review receipt ID for ticket updates." },
