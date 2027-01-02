@@ -107,7 +107,7 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         ontology_object: "Review",
         applies_to_roles: &["reviewer"],
         when: "Verifying a multi-file delivery",
-        action: "Stay read-only, check Architecture / Charter & Gates / Completeness / Evidence in 1 pass, and end with `[done] PASS` or `REWORK_REQUIRED`.",
+        action: "Stay read-only, check Architecture / Charter & Gates / Completeness / Evidence in 1 pass, actively hunt and report every redundant flow, unnecessary validation, dead/ceremony wrapper, and duplicated/junk code site with `file:line`, reject with `REWORK_REQUIRED` until physically removed, and end with `[done] PASS` or `REWORK_REQUIRED`.",
     },
     PromptOntologyTriggerRow {
         trigger_id: "memory_l1_read_on_demand",
