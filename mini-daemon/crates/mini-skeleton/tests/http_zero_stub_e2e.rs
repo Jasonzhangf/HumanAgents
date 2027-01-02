@@ -315,6 +315,25 @@ async fn agent_state_returns_real_approvals_inbox_tickets_board_sandbox_and_comp
     assert_eq!(body["board"].as_array().map(Vec::len), Some(1));
     assert_eq!(body["board"][0]["entryId"], "b-1");
 
+    let slim: Value = client
+        .get(format!("{base}/api/agents/{agent}/state?completedLimit=0&includeInbox=false&includeTickets=false&includeBoard=false&includeScope=false"))
+        .send()
+        .await
+        .expect("get slim agent state")
+        .json()
+        .await
+        .expect("slim json");
+    assert_eq!(slim["ok"], true);
+    assert_eq!(slim["sandboxMode"], "turbo");
+    assert_eq!(slim["completedTotal"], 2);
+    assert_eq!(slim["approvals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(slim["tasks"].as_array().map(Vec::len), Some(1));
+    assert_eq!(slim["inbox"].as_array().map(Vec::len), Some(0));
+    assert_eq!(slim["tickets"].as_array().map(Vec::len), Some(0));
+    assert_eq!(slim["ticketsHasMore"], false);
+    assert_eq!(slim["board"].as_array().map(Vec::len), Some(0));
+    assert_eq!(slim["allowedPaths"].as_array().map(Vec::len), Some(0));
+
     teardown(rt, srv, root).await;
 }
 

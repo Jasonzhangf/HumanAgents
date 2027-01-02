@@ -286,3 +286,69 @@ async fn projection_marks_waiting_leader_with_inflight_child_as_reasoning() {
     assert_eq!(worker_ui["parentTaskId"], leader.task_id);
     assert!(leader_ui["parentTaskId"].is_null());
 }
+
+#[tokio::test]
+async fn consecutive_chat_submits_steer_single_interactive_task_instead_of_spawning_duplicate() {
+    let root = TempRoot::new("single-interactive");
+    let rt = boot_rt(&root).await;
+    let agent = "proj-s:explicit";
+
+    let (st1, axum::Json(res1)) = mini_skeleton::http::handlers_parity::handle_ui_chat_submit(
+        &rt,
+        &json!({ "agentKey": agent, "sessionId": "main", "input": "你有每小时的定时巡检吗？" }),
+    );
+    assert_eq!(st1, axum::http::StatusCode::OK);
+    let tid1 = res1["taskId"].as_str().expect("tid1").to_string();
+    assert_eq!(rt.store.snapshot().tasks.len(), 1);
+
+    // Second consecutive command (no explicit mode="steer") MUST steer the same interactive task.
+    let (st2, axum::Json(res2)) = mini_skeleton::http::handlers_parity::handle_ui_chat_submit(
+        &rt,
+        &json!({ "agentKey": agent, "sessionId": "main", "input": "还是你做了巡检 脚本有问题通知你？" }),
+    );
+    assert_eq!(st2, axum::http::StatusCode::OK);
+    assert_eq!(res2["steered"], true);
+    assert_eq!(res2["taskId"], tid1);
+    assert_eq!(rt.store.snapshot().tasks.len(), 1);
+    let journal = rt.store.read_journal(&tid1).expect("read journal");
+    assert!(journal.records.iter().any(|e| {
+        e.kind == "task.steered"
+            && e.data.get("message").and_then(serde_json::Value::as_str)
+                == Some("还是你做了巡检 脚本有问题通知你？")
+    }));
+
+    // Waiting (waiting_children) task MUST also be steered & woken instead of duplicated.
+    set_task_state(&rt, &tid1, agent, TaskStatus::Waiting, TaskStage::WaitingUser);
+    let (st3, axum::Json(res3)) = mini_skeleton::http::handlers_parity::handle_ui_chat_submit(
+        &rt,
+        &json!({ "agentKey": agent, "sessionId": "main", "input": "再检查一下 launchd" }),
+    );
+    assert_eq!(st3, axum::http::StatusCode::OK);
+    assert_eq!(res3["steered"], true);
+    assert_eq!(res3["taskId"], tid1);
+    assert_eq!(rt.store.snapshot().tasks[&tid1].status, TaskStatus::Queued);
+    assert_eq!(rt.store.snapshot().tasks.len(), 1);
+
+    // Explicit mode="new_task" creates a new task.
+    let (st4, axum::Json(res4)) = mini_skeleton::http::handlers_parity::handle_ui_chat_submit(
+        &rt,
+        &json!({ "agentKey": agent, "sessionId": "main", "mode": "new_task", "input": "新任务" }),
+    );
+    assert_eq!(st4, axum::http::StatusCode::OK);
+    let tid4 = res4["taskId"].as_str().expect("tid4").to_string();
+    assert_ne!(tid4, tid1);
+    assert_eq!(rt.store.snapshot().tasks.len(), 2);
+
+    // Once all tasks are terminal, a normal message creates a new task cleanly.
+    set_task_state(&rt, &tid1, agent, TaskStatus::Succeeded, TaskStage::Closed);
+    set_task_state(&rt, &tid4, agent, TaskStatus::Succeeded, TaskStage::Closed);
+    let (st5, axum::Json(res5)) = mini_skeleton::http::handlers_parity::handle_ui_chat_submit(
+        &rt,
+        &json!({ "agentKey": agent, "sessionId": "main", "input": "收尾后的新问题" }),
+    );
+    assert_eq!(st5, axum::http::StatusCode::OK);
+    let tid5 = res5["taskId"].as_str().expect("tid5").to_string();
+    assert_ne!(tid5, tid1);
+    assert_ne!(tid5, tid4);
+    assert_eq!(rt.store.snapshot().tasks.len(), 3);
+}

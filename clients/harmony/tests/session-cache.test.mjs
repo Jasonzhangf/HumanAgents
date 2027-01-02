@@ -29,15 +29,15 @@ function makeMsgs(fromSeq, toSeq, contentPrefix = 'msg') {
 test('sync strategy table returns incremental=30 on cache hit, tail=20 on miss, older=25 on demand', () => {
   assert.deepEqual(
     decideChatSyncStrategy({ trigger: 'open', hasCachedEntry: true, cachedLatestSeq: 42 }),
-    { mode: 'incremental', limit: 30, includeTasks: false, activeTasksOnly: false, taskLimit: 0 },
+    { mode: 'incremental', limit: 30, includeTasks: true, activeTasksOnly: true, taskLimit: 12 },
   );
   assert.deepEqual(
     decideChatSyncStrategy({ trigger: 'switch', hasCachedEntry: true, cachedLatestSeq: 7 }),
-    { mode: 'incremental', limit: 30, includeTasks: false, activeTasksOnly: false, taskLimit: 0 },
+    { mode: 'incremental', limit: 30, includeTasks: true, activeTasksOnly: true, taskLimit: 12 },
   );
   assert.deepEqual(
     decideChatSyncStrategy({ trigger: 'reconnect', hasCachedEntry: true, cachedLatestSeq: 99 }),
-    { mode: 'incremental', limit: 30, includeTasks: false, activeTasksOnly: false, taskLimit: 0 },
+    { mode: 'incremental', limit: 30, includeTasks: true, activeTasksOnly: true, taskLimit: 12 },
   );
   assert.deepEqual(
     decideChatSyncStrategy({ trigger: 'open', hasCachedEntry: false, cachedLatestSeq: 0 }),

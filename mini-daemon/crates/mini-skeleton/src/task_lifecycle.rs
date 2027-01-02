@@ -309,3 +309,252 @@ pub(crate) fn settle_ready_for_review_children_on_parent_close(
     }
     settled
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InteractiveSubmitDecision {
+    SteerActive,
+    ApproveWaiting,
+    SteerAndWake,
+    CreateNew,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InteractiveSubmitRoute {
+    SteerActive { task_id: String },
+    ApproveWaiting { task_id: String },
+    SteerAndWake { task_id: String },
+    CreateNew,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InteractiveSubmitRule {
+    pub is_new_task_mode: Option<bool>,
+    pub has_existing_task: Option<bool>,
+    pub is_scheduler_active: Option<bool>,
+    pub has_human_gate: Option<bool>,
+    pub status: Option<TaskStatus>,
+    pub decision: InteractiveSubmitDecision,
+}
+
+// @table:decisions object=InteractiveSubmitRule module=task_lifecycle
+pub(crate) const INTERACTIVE_SUBMIT_ROUTE_TABLE: &[InteractiveSubmitRule] = &[
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(true),
+        has_existing_task: None,
+        is_scheduler_active: None,
+        has_human_gate: None,
+        status: None,
+        decision: InteractiveSubmitDecision::CreateNew,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(false),
+        is_scheduler_active: None,
+        has_human_gate: None,
+        status: None,
+        decision: InteractiveSubmitDecision::CreateNew,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(true),
+        has_human_gate: None,
+        status: None,
+        decision: InteractiveSubmitDecision::SteerActive,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: Some(true),
+        status: Some(TaskStatus::Waiting),
+        decision: InteractiveSubmitDecision::ApproveWaiting,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: Some(false),
+        status: Some(TaskStatus::Waiting),
+        decision: InteractiveSubmitDecision::SteerAndWake,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Running),
+        decision: InteractiveSubmitDecision::SteerAndWake,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Queued),
+        decision: InteractiveSubmitDecision::SteerAndWake,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Created),
+        decision: InteractiveSubmitDecision::SteerAndWake,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::ReadyForReview),
+        decision: InteractiveSubmitDecision::SteerAndWake,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Blocked),
+        decision: InteractiveSubmitDecision::SteerAndWake,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Succeeded),
+        decision: InteractiveSubmitDecision::CreateNew,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Stopped),
+        decision: InteractiveSubmitDecision::CreateNew,
+    },
+    InteractiveSubmitRule {
+        is_new_task_mode: Some(false),
+        has_existing_task: Some(true),
+        is_scheduler_active: Some(false),
+        has_human_gate: None,
+        status: Some(TaskStatus::Failed),
+        decision: InteractiveSubmitDecision::CreateNew,
+    },
+];
+
+fn eval_submit_decision(
+    is_new_task_mode: bool,
+    has_existing_task: bool,
+    is_scheduler_active: bool,
+    has_human_gate: bool,
+    status: Option<TaskStatus>,
+) -> InteractiveSubmitDecision {
+    appsdk_table_engine::find_rule(INTERACTIVE_SUBMIT_ROUTE_TABLE, |r| {
+        r.is_new_task_mode.is_none_or(|v| v == is_new_task_mode)
+            && r.has_existing_task.is_none_or(|v| v == has_existing_task)
+            && r.is_scheduler_active.is_none_or(|v| v == is_scheduler_active)
+            && r.has_human_gate.is_none_or(|v| v == has_human_gate)
+            && r.status.is_none_or(|v| Some(v) == status)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.decision)
+    .unwrap_or(InteractiveSubmitDecision::CreateNew)
+}
+
+fn interactive_candidate_priority(task: &TaskSnapshot, is_scheduler_active: bool) -> u8 {
+    if is_scheduler_active {
+        5
+    } else if task.status == TaskStatus::Running {
+        4
+    } else if task.status == TaskStatus::Waiting
+        && (task.pending_ask.is_some() || task.pending_approval.is_some())
+    {
+        3
+    } else if task.status == TaskStatus::Queued {
+        2
+    } else {
+        1
+    }
+}
+
+/// Resolve whether an incoming interactive UI chat submission should steer the
+/// existing single-concurrency front-stage task, approve a waiting ask, or create a new task.
+pub(crate) fn resolve_interactive_submit_route(
+    rt: &MiniRuntime,
+    agent_key: &str,
+    session_id: &str,
+    explicit_tid: Option<&str>,
+    mode: &str,
+) -> InteractiveSubmitRoute {
+    let is_new_task_mode = mode.trim().eq_ignore_ascii_case("new_task");
+    if is_new_task_mode {
+        return InteractiveSubmitRoute::CreateNew;
+    }
+    let snap = rt.store.snapshot();
+    let is_non_terminal = |t: &TaskSnapshot| {
+        !crate::projection::is_task_archived(t)
+            && !matches!(
+                t.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            )
+    };
+    let explicit_candidate = explicit_tid
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|tid| snap.tasks.get(tid))
+        .filter(|t| is_non_terminal(t));
+
+    let chosen = explicit_candidate.or_else(|| {
+        snap.tasks
+            .values()
+            .filter(|t| {
+                is_non_terminal(t)
+                    && t.parent_task_id
+                        .as_deref()
+                        .is_none_or(|p| p.trim().is_empty())
+                    && (t.current_owner == agent_key
+                        || t.extra
+                            .get("agentKey")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|k| k == agent_key))
+                    && t.extra
+                        .get("sessionId")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("main")
+                        == session_id
+            })
+            .max_by(|a, b| {
+                let pa = interactive_candidate_priority(a, rt.scheduler.is_active(&a.task_id));
+                let pb = interactive_candidate_priority(b, rt.scheduler.is_active(&b.task_id));
+                pa.cmp(&pb).then_with(|| a.updated_at.cmp(&b.updated_at))
+            })
+    });
+
+    let Some(task) = chosen else {
+        return InteractiveSubmitRoute::CreateNew;
+    };
+    let is_active = rt.scheduler.is_active(&task.task_id);
+    let has_human_gate = task.pending_ask.is_some() || task.pending_approval.is_some();
+    match eval_submit_decision(
+        false,
+        true,
+        is_active,
+        has_human_gate,
+        Some(task.status),
+    ) {
+        InteractiveSubmitDecision::SteerActive => InteractiveSubmitRoute::SteerActive {
+            task_id: task.task_id.clone(),
+        },
+        InteractiveSubmitDecision::ApproveWaiting => InteractiveSubmitRoute::ApproveWaiting {
+            task_id: task.task_id.clone(),
+        },
+        InteractiveSubmitDecision::SteerAndWake => InteractiveSubmitRoute::SteerAndWake {
+            task_id: task.task_id.clone(),
+        },
+        InteractiveSubmitDecision::CreateNew => InteractiveSubmitRoute::CreateNew,
+    }
+}
