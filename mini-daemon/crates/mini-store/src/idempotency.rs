@@ -1,17 +1,18 @@
-//! Bounded `tool-idempotency.jsonl` index and atomic rotation at 16 MB.
-//! Prevents O(file_size) full-file scans (e.g., 101 MB) on every tool call.
+//! Bounded `tool-idempotency.jsonl` index and atomic rotation at 2 MB.
+//! Matches `TOOL_IDEMPOTENCY_MAX_BYTES == TOOL_IDEMPOTENCY_TAIL_BYTES` so active + `.1`
+//! backups have zero unindexed blind spot.
 
 use crate::error::{StoreError, StoreResult};
-use crate::wal::JsonlStore;
+use crate::wal::{append_line_durable, sync_dir, JsonlStore};
 use mini_config::provider_config::ToolIdempotencyRecord;
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// Rotate `tool-idempotency.jsonl` -> `tool-idempotency.jsonl.1` when size reaches 16 MB.
-pub const TOOL_IDEMPOTENCY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Rotate `tool-idempotency.jsonl` -> `tool-idempotency.jsonl.1` when size reaches 2 MB.
+pub const TOOL_IDEMPOTENCY_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Maximum tail bytes read when rebuilding the in-memory idempotency index from disk.
 pub const TOOL_IDEMPOTENCY_TAIL_BYTES: u64 = 2 * 1024 * 1024;
@@ -92,6 +93,9 @@ pub(crate) fn rotate_if_oversized(path: &Path, max_bytes: u64) -> StoreResult<bo
     }
     let backup = rotated_backup_path(path);
     fs::rename(path, &backup).map_err(|e| StoreError::io(path, e))?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        sync_dir(parent)?;
+    }
     Ok(true)
 }
 
@@ -138,31 +142,26 @@ impl JsonlStore {
         let mut line = serde_json::to_vec(rec).map_err(|e| StoreError::json(&path, e))?;
         line.push(b'\n');
         let line_len = line.len() as u64;
-        let rotated = self.with_path_lock(&path, || {
+        self.with_path_lock(&path, || {
             let did_rotate = rotate_if_oversized(&path, max_bytes)?;
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
+            let (_created, new_disk_len) = append_line_durable(&path, &line)?;
+            if let Ok(mut guard) = self.idempotency_cache.inner.lock() {
+                if did_rotate || (!guard.loaded && new_disk_len == line_len) {
+                    guard.records.clear();
+                    guard.indexed_len = new_disk_len;
+                    guard.loaded = true;
+                    guard.records.insert(rec.tool_call_id.clone(), rec.clone());
+                } else if guard.loaded && guard.indexed_len.saturating_add(line_len) == new_disk_len {
+                    guard.indexed_len = new_disk_len;
+                    guard.records.insert(rec.tool_call_id.clone(), rec.clone());
+                } else {
+                    guard.loaded = false;
+                    guard.indexed_len = 0;
+                    guard.records.clear();
+                }
             }
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .map_err(|e| StoreError::io(&path, e))?;
-            file.write_all(&line).map_err(|e| StoreError::io(&path, e))?;
-            file.sync_data().map_err(|e| StoreError::io(&path, e))?;
-            Ok(did_rotate)
-        })?;
-        if let Ok(mut guard) = self.idempotency_cache.inner.lock() {
-            if rotated {
-                guard.records.clear();
-                guard.indexed_len = line_len;
-                guard.loaded = true;
-            } else if guard.loaded {
-                guard.indexed_len = guard.indexed_len.saturating_add(line_len);
-            }
-            guard.records.insert(rec.tool_call_id.clone(), rec.clone());
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -170,18 +169,23 @@ impl JsonlStore {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::io::Write;
 
-    fn sample_rec(id: &str) -> ToolIdempotencyRecord {
+    fn sample_rec_with_status(id: &str, status: &str) -> ToolIdempotencyRecord {
         ToolIdempotencyRecord {
             tool_call_id: id.to_string(),
             task_id: "task-1".to_string(),
             tool_name: "write_file".to_string(),
-            status: "succeeded".to_string(),
-            outcome: Some(serde_json::json!({ "ok": true, "id": id })),
+            status: status.to_string(),
+            outcome: Some(serde_json::json!({ "ok": status == "succeeded", "id": id })),
             created_at: "2027-01-01T00:00:00Z".to_string(),
             updated_at: "2027-01-01T00:00:00Z".to_string(),
             extra: BTreeMap::new(),
         }
+    }
+
+    fn sample_rec(id: &str) -> ToolIdempotencyRecord {
+        sample_rec_with_status(id, "succeeded")
     }
 
     #[test]
@@ -231,5 +235,81 @@ mod tests {
         if let Err(err) = fs::remove_dir_all(&dir) {
             eprintln!("cleanup warning: {err}");
         }
+    }
+
+    #[test]
+    fn idempotency_overwrites_in_flight_across_active_and_rotated_backup() {
+        assert_eq!(TOOL_IDEMPOTENCY_MAX_BYTES, 2 * 1024 * 1024);
+        assert_eq!(TOOL_IDEMPOTENCY_MAX_BYTES, TOOL_IDEMPOTENCY_TAIL_BYTES);
+
+        let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "mini-store-idem-overwrite-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("create test dir");
+        let store = JsonlStore::new(&dir);
+        let active = store.tool_idempotency_path();
+
+        // Write older entry + in_flight entry with a threshold that holds both before rotating.
+        store
+            .record_tool_idempotency_with_limit(&sample_rec_with_status("call-old", "succeeded"), 900)
+            .expect("record old");
+        store
+            .record_tool_idempotency_with_limit(&sample_rec_with_status("call-a", "in_flight"), 900)
+            .expect("record call-a in_flight");
+        store
+            .record_tool_idempotency_with_limit(&sample_rec_with_status("call-a", "succeeded"), 900)
+            .expect("overwrite call-a succeeded");
+
+        // Cache must stay incrementally updated (indexed_len == disk len).
+        let disk_len = fs::metadata(&active).expect("meta").len();
+        {
+            let guard = store.idempotency_cache.inner.lock().expect("lock");
+            assert!(guard.loaded);
+            assert_eq!(guard.indexed_len, disk_len);
+            assert_eq!(guard.records["call-a"].status, "succeeded");
+        }
+        assert_eq!(
+            store.find_tool_idempotency_bounded("call-a").expect("find").expect("hit").status,
+            "succeeded"
+        );
+        // Disk tail replay must agree (latest record wins).
+        let (_, disk_map) = read_tail_records(&active, TOOL_IDEMPOTENCY_TAIL_BYTES).expect("tail");
+        assert_eq!(disk_map["call-a"].status, "succeeded");
+
+        // Force rotation while call-b is in_flight, then overwrite call-b -> failed in new active file.
+        store
+            .record_tool_idempotency_with_limit(&sample_rec_with_status("call-b", "in_flight"), 900)
+            .expect("record call-b in_flight");
+        let mut rotated = false;
+        for i in 0..4 {
+            store
+                .record_tool_idempotency_with_limit(&sample_rec(&format!("pad-{i}")), 900)
+                .expect("record pad");
+            if rotated_backup_path(&active).is_file() {
+                rotated = true;
+                break;
+            }
+        }
+        assert!(rotated, "expected rotation to create .1 backup");
+        store
+            .record_tool_idempotency_with_limit(&sample_rec_with_status("call-b", "failed"), 900)
+            .expect("overwrite call-b failed after rotation");
+
+        assert_eq!(
+            store.find_tool_idempotency_bounded("call-b").expect("find b").expect("b").status,
+            "failed"
+        );
+        assert_eq!(
+            store.find_tool_idempotency_bounded("call-old").expect("find old").expect("old").status,
+            "succeeded"
+        );
+        assert_eq!(
+            store.find_tool_idempotency_bounded("call-a").expect("find a").expect("a").status,
+            "succeeded"
+        );
+
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

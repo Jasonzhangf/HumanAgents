@@ -134,6 +134,38 @@ pub struct JsonlStore {
     pub(crate) snapshot: RwLock<Arc<crate::ledger::RuntimeSnapshot>>,
 }
 
+pub(crate) fn sync_dir(dir: &Path) -> StoreResult<()> {
+    File::open(dir)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| StoreError::io(dir, e))
+}
+
+/// Append `line` to `path` with `sync_data()`, fsyncing parent dir when creating a new file.
+/// Returns `(created_new_file, resulting_file_len)`.
+pub(crate) fn append_line_durable(path: &Path, line: &[u8]) -> StoreResult<(bool, u64)> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
+    let existed = path.exists();
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| StoreError::io(path, e))?;
+    file.write_all(line).map_err(|e| StoreError::io(path, e))?;
+    file.sync_data().map_err(|e| StoreError::io(path, e))?;
+    if !existed {
+        sync_dir(parent)?;
+    }
+    let len = file
+        .metadata()
+        .map(|m| m.len())
+        .map_err(|e| StoreError::io(path, e))?;
+    Ok((!existed, len))
+}
+
 impl JsonlStore {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         let root_dir = root_dir.into();
@@ -292,18 +324,9 @@ impl JsonlStore {
 
     pub fn append_jsonl_record<T: Serialize>(&self, path: &Path, record: &T) -> StoreResult<()> {
         self.with_path_lock(path, || {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
-            }
             let mut line = serde_json::to_vec(record).map_err(|e| StoreError::json(path, e))?;
             line.push(b'\n');
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|e| StoreError::io(path, e))?;
-            file.write_all(&line).map_err(|e| StoreError::io(path, e))?;
-            file.sync_data().map_err(|e| StoreError::io(path, e))
+            append_line_durable(path, &line).map(|_| ())
         })
     }
 
@@ -359,18 +382,9 @@ impl JsonlStore {
                 data,
                 extra: BTreeMap::new(),
             };
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
-            }
             let mut line = serde_json::to_vec(&entry).map_err(|e| StoreError::json(&path, e))?;
             line.push(b'\n');
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .map_err(|e| StoreError::io(&path, e))?;
-            file.write_all(&line).map_err(|e| StoreError::io(&path, e))?;
-            file.sync_data().map_err(|e| StoreError::io(&path, e))?;
+            append_line_durable(&path, &line)?;
             Ok(entry)
         })
     }

@@ -3,7 +3,7 @@
 
 use crate::atomic::{atomic_write_json, read_json_optional, validate_safe_segment};
 use crate::error::{StoreError, StoreResult};
-use crate::wal::{read_last_seq_from_tail, read_tail_string, JsonlReplay, JsonlStore};
+use crate::wal::{append_line_durable, read_last_seq_from_tail, read_tail_string, JsonlReplay, JsonlStore};
 use chrono::Utc;
 use mini_config::entities::{BoardEntry, DesignSession, WorkspaceRecord};
 use mini_config::provider_config::{
@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Bounded O(1) tail page returned by `JsonlStore::read_chat_history_tail`.
@@ -309,18 +309,9 @@ impl JsonlStore {
                 "kind": "chat.message",
                 "data": Value::Object(data),
             });
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
-            }
             let mut line = serde_json::to_vec(&env).map_err(|e| StoreError::json(&path, e))?;
             line.push(b'\n');
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .map_err(|e| StoreError::io(&path, e))?;
-            file.write_all(&line).map_err(|e| StoreError::io(&path, e))?;
-            file.sync_data().map_err(|e| StoreError::io(&path, e))?;
+            append_line_durable(&path, &line)?;
             Ok(env)
         })
     }
@@ -622,7 +613,7 @@ impl JsonlStore {
         self.find_tool_idempotency_bounded(tool_call_id)
     }
 
-    /// Append a `tool_call_id` idempotency record to `tool-idempotency.jsonl` (rotates at 16 MB).
+    /// Append a `tool_call_id` idempotency record to `tool-idempotency.jsonl` (rotates at 2 MB).
     pub fn record_tool_idempotency(&self, rec: &ToolIdempotencyRecord) -> StoreResult<()> {
         self.record_tool_idempotency_with_limit(rec, crate::idempotency::TOOL_IDEMPOTENCY_MAX_BYTES)
     }
@@ -704,18 +695,9 @@ impl JsonlStore {
                 let max_seq = existing.iter().map(|e| e.seq).max().unwrap_or(0);
                 entry.seq = max_seq.saturating_add(1);
             }
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
-            }
             let mut line = serde_json::to_vec(&entry).map_err(|e| StoreError::json(&path, e))?;
             line.push(b'\n');
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .map_err(|e| StoreError::io(&path, e))?;
-            file.write_all(&line).map_err(|e| StoreError::io(&path, e))?;
-            file.sync_data().map_err(|e| StoreError::io(&path, e))?;
+            append_line_durable(&path, &line)?;
             Ok(entry)
         })?;
         self.update_snapshot_board_push(written.clone());

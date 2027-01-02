@@ -8,7 +8,7 @@
 use crate::atomic::validate_safe_segment;
 use crate::error::{StoreError, StoreResult};
 use crate::memory_store::load_consolidation_watermark;
-use crate::wal::JsonlStore;
+use crate::wal::{sync_dir, JsonlStore};
 use crate::wal_tail::{
     extract_json_str_field, read_tail_until_lifecycle, JOURNAL_TAIL_FOLD_BYTES,
     JOURNAL_TAIL_MAX_BYTES,
@@ -121,9 +121,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> StoreResult<()> {
             copy_dir_recursive(&sp, &dp)?;
         } else if ft.is_file() {
             fs::copy(&sp, &dp).map_err(|e| StoreError::io(&dp, e))?;
+            fs::File::open(&dp)
+                .map_err(|e| StoreError::io(&dp, e))?
+                .sync_all()
+                .map_err(|e| StoreError::io(&dp, e))?;
         }
     }
-    Ok(())
+    sync_dir(dst)
 }
 
 /// Cross-volume safe offload: copy `live_tasks_dir/<task_id>` to `cold_tasks_dir/.<task_id>.staging.<pid>`,
@@ -162,7 +166,9 @@ pub fn offload_terminal_task_dir(
     if target.exists() {
         fs::remove_dir_all(&target).map_err(|e| StoreError::io(&target, e))?;
     }
+    sync_dir(cold_tasks_dir)?;
     fs::rename(&staging, &target).map_err(|e| StoreError::io(&target, e))?;
+    sync_dir(cold_tasks_dir)?;
     fs::remove_dir_all(&live_dir).map_err(|e| StoreError::io(&live_dir, e))?;
     Ok(true)
 }
@@ -183,40 +189,41 @@ fn journal_kind_is_terminal(kind: &str) -> Option<bool> {
 }
 
 fn task_dir_is_terminal(task_dir: &Path) -> bool {
+    let jpath = task_dir.join("journal.jsonl");
+    if jpath.is_file() {
+        if let Ok((text, _, _)) =
+            read_tail_until_lifecycle(&jpath, JOURNAL_TAIL_FOLD_BYTES, JOURNAL_TAIL_MAX_BYTES)
+        {
+            for line in text.lines().rev() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
+                    if let Some(terminal) = journal_kind_is_terminal(kind) {
+                        return terminal;
+                    }
+                    if kind == "checkpoint" {
+                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+                            let st = map
+                                .get("data")
+                                .and_then(|d| d.get("status").or_else(|| d.get("outcome")))
+                                .or_else(|| map.get("status").or_else(|| map.get("outcome")))
+                                .and_then(Value::as_str);
+                            if let Some(s) = st {
+                                return status_is_terminal(s).unwrap_or(false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let snap_path = task_dir.join("snapshot.json");
     if let Ok(raw) = fs::read_to_string(&snap_path) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             if let Some(status) = val.get("status").and_then(Value::as_str) {
                 return status_is_terminal(status).unwrap_or(false);
-            }
-        }
-    }
-    let jpath = task_dir.join("journal.jsonl");
-    let Ok((text, _, _)) =
-        read_tail_until_lifecycle(&jpath, JOURNAL_TAIL_FOLD_BYTES, JOURNAL_TAIL_MAX_BYTES)
-    else {
-        return false;
-    };
-    for line in text.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
-            if let Some(terminal) = journal_kind_is_terminal(kind) {
-                return terminal;
-            }
-            if kind == "checkpoint" {
-                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-                    let st = map
-                        .get("data")
-                        .and_then(|d| d.get("status").or_else(|| d.get("outcome")))
-                        .or_else(|| map.get("status").or_else(|| map.get("outcome")))
-                        .and_then(Value::as_str);
-                    if let Some(s) = st {
-                        return status_is_terminal(s).unwrap_or(false);
-                    }
-                }
             }
         }
     }
@@ -617,4 +624,85 @@ pub(crate) fn select_project_tail_tasks(
     guaranteed.extend(rest.into_iter().take(remaining));
     guaranteed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     guaranteed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn set_mtime(path: &Path, epoch_secs: u64) {
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .expect("open for mtime");
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(epoch_secs))
+            .expect("set_modified");
+    }
+
+    #[test]
+    fn stale_queued_snapshot_with_closed_journal_is_reclaimed_by_sweep() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "mini-store-ret-stale-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let tasks_dir = root.join("tasks");
+        let t_closed = tasks_dir.join("t-stale-queued");
+        let t_reopened = tasks_dir.join("t-stale-succeeded");
+        let t_snap_only = tasks_dir.join("t-snap-only");
+        fs::create_dir_all(&t_closed).expect("mkdir closed");
+        fs::create_dir_all(&t_reopened).expect("mkdir reopened");
+        fs::create_dir_all(&t_snap_only).expect("mkdir snap only");
+
+        let now = 2_000_000_000u64;
+        let old = now - 40 * SECS_PER_DAY;
+
+        // Stale snapshot says "queued", journal ends in "task.closed" -> MUST be reclaimed.
+        fs::write(t_closed.join("snapshot.json"), r#"{"status":"queued"}"#).expect("write snap");
+        fs::write(
+            t_closed.join("journal.jsonl"),
+            "{\"seq\":1,\"kind\":\"task.queued\",\"data\":{}}\n{\"seq\":2,\"kind\":\"task.closed\",\"data\":{\"outcome\":\"succeeded\"}}\n",
+        )
+        .expect("write journal");
+        set_mtime(&t_closed.join("snapshot.json"), old);
+        set_mtime(&t_closed.join("journal.jsonl"), old);
+
+        // Stale snapshot says "succeeded", journal ends in "task.reopened" -> MUST be kept.
+        fs::write(t_reopened.join("snapshot.json"), r#"{"status":"succeeded"}"#).expect("write snap");
+        fs::write(
+            t_reopened.join("journal.jsonl"),
+            "{\"seq\":1,\"kind\":\"task.closed\",\"data\":{}}\n{\"seq\":2,\"kind\":\"task.reopened\",\"data\":{}}\n",
+        )
+        .expect("write journal");
+        set_mtime(&t_reopened.join("snapshot.json"), old);
+        set_mtime(&t_reopened.join("journal.jsonl"), old);
+
+        // Absent journal falls back to snapshot.json ("succeeded") -> MUST be reclaimed.
+        fs::write(t_snap_only.join("snapshot.json"), r#"{"status":"succeeded"}"#).expect("write snap");
+        set_mtime(&t_snap_only.join("snapshot.json"), old);
+
+        assert!(task_dir_is_terminal(&t_closed));
+        assert!(!task_dir_is_terminal(&t_reopened));
+        assert!(task_dir_is_terminal(&t_snap_only));
+
+        let opts = RetentionCleanupOptions {
+            retention_days: 7,
+            backstop_days: 30,
+            dry_run: false,
+            now_epoch_secs: Some(now),
+        };
+        let mut report = RetentionCleanupReport::default();
+        sweep_tasks_dir(&tasks_dir, None, &HashSet::new(), now, None, &opts, &mut report);
+
+        assert_eq!(report.deleted_tasks, 2);
+        assert_eq!(report.skipped_active, 1);
+        assert!(!t_closed.exists(), "stale queued snapshot with task.closed journal must be deleted");
+        assert!(!t_snap_only.exists(), "snapshot-only succeeded task must be deleted");
+        assert!(t_reopened.is_dir(), "reopened journal must override stale succeeded snapshot");
+
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
 }
