@@ -299,20 +299,27 @@ pub fn attach_inline_skills_if_mentioned(data_root: &Path, text: &str) -> String
 fn format_journal_delta_lines(entries: &[JournalEntry]) -> Vec<String> {
     let mut lines = Vec::new();
     for e in entries {
-        match e.kind.as_str() {
-            "tool.result" => {
+        let fmt = appsdk_table_engine::find_rule(
+            crate::g15_tables::JOURNAL_DELTA_FORMAT_TABLE,
+            |r| r.kind == e.kind.as_str(),
+        )
+        .ok()
+        .flatten()
+        .map(|r| r.format);
+        match fmt {
+            Some(crate::g15_tables::JournalDeltaFormat::ToolResult) => {
                 let name = e.data.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let ok = e.data.get("ok").and_then(Value::as_bool).unwrap_or(true);
                 let out = e.data.get("output").and_then(Value::as_str).unwrap_or("");
                 lines.push(format!("[tool:{name} ok={ok}] {}", truncate_chars(out, 220)));
             }
-            "model.text" => {
+            Some(crate::g15_tables::JournalDeltaFormat::ModelText) => {
                 let txt = e.data.get("text").and_then(Value::as_str).unwrap_or("");
                 if !txt.trim().is_empty() {
                     lines.push(format!("[assistant] {}", truncate_chars(txt.trim(), 220)));
                 }
             }
-            "task.steered" | "task.input" | "task.handoff" | "user.input" => {
+            Some(crate::g15_tables::JournalDeltaFormat::InboundMessage) => {
                 let txt = e
                     .data
                     .get("message")
@@ -324,7 +331,7 @@ fn format_journal_delta_lines(entries: &[JournalEntry]) -> Vec<String> {
                     lines.push(format!("[{}] {}", e.kind, truncate_chars(txt.trim(), 320)));
                 }
             }
-            _ => {}
+            None => {}
         }
     }
     if lines.len() > 24 {
