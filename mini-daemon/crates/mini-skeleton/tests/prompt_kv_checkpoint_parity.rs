@@ -75,10 +75,19 @@ fn all_9_roles_compile_full_prompts_self_reflection_and_tool_whitelists() {
         assert!(spec.system_prefix.contains("Own-Fault First"), "role {role} missing Own-Fault First");
         assert!(spec.system_prefix.contains("Full Lifecycle Management"), "role {role} missing Full Lifecycle Management");
         assert!(spec.system_prefix.contains("RAII"), "role {role} missing RAII lifecycle rule");
+        assert!(
+            spec.system_prefix.contains("if omitting it will not collapse or break the system"),
+            "role {role} missing bright-line defensive/SHA ban"
+        );
+        assert!(spec.system_prefix.contains("SHA-256"), "role {role} missing SHA-256 ban");
         if matches!(role, "ceo" | "explicit" | "implicit" | "worker" | "reviewer" | "auditor" | "tech_master") {
             assert!(
                 spec.system_prefix.contains("lifecycle management in code"),
                 "engineering role {role} missing code lifecycle discipline"
+            );
+            assert!(
+                spec.system_prefix.contains("No Unnecessary Defensive Code or SHA"),
+                "engineering role {role} missing No Unnecessary Defensive Code or SHA discipline"
             );
         }
         assert!(!spec.system_prefix.contains("{{RETRY_"), "role {role} has unresolved token");

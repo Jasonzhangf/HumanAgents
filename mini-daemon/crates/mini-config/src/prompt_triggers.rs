@@ -33,6 +33,13 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         action: "You are the sole responsible owner of your scope: look up facts yourself, pick the strongest default, and execute directly. Never invent missing approvers or ask the user.",
     },
     PromptOntologyTriggerRow {
+        trigger_id: "forbid_unnecessary_defensive_and_sha",
+        ontology_object: "Code",
+        applies_to_roles: &[],
+        when: "Considering adding a defensive check, fallback guard, or SHA/checksum/hash",
+        action: "Apply the single rule: if omitting it will not collapse or break the system, DO NOT add it. Unnecessary defensive code and non-protocol SHA/SHA-256 digests or fingerprints are strictly forbidden.",
+    },
+    PromptOntologyTriggerRow {
         trigger_id: "code_read_first",
         ontology_object: "Workspace",
         applies_to_roles: &[],
@@ -122,6 +129,13 @@ pub const MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE: &[PromptOntologyTriggerRow] = &[
         applies_to_roles: &["ceo", "explicit", "tech_master"],
         when: "Learning a durable user preference, correction, or verified cross-turn decision",
         action: "Persist immediately via `ledger.op(op=\"memory.upsert\", ...)` with concise L1 summary, `#tags`, and L2 detail because non-interactive tasks/chats expire after 7 days.",
+    },
+    PromptOntologyTriggerRow {
+        trigger_id: "board_mention_collab",
+        ontology_object: "Board",
+        applies_to_roles: &["ceo", "explicit", "implicit", "worker", "reviewer", "tech_master"],
+        when: "Dispatching, handing off, replying, flagging a blocker, or returning a review verdict",
+        action: "Post on the Scoped Board tagging `@<target>` via `ledger.op(op=\"board.post\", kind=\"assign\"|\"handoff\"|\"progress\"|\"question\"|\"blocker\"|\"review_ok\", body=\"@<target> ...\")` (and inspect mentions via `ledger.op(op=\"board.list\")`).",
     },
 ];
 

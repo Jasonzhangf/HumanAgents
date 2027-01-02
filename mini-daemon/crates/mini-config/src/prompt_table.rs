@@ -629,6 +629,21 @@ mod tests {
                 "role `{}` missing [Ownership] Ontology trigger",
                 role.role_id
             );
+            assert!(
+                compiled.contains("[Code]"),
+                "role `{}` missing [Code] Ontology trigger",
+                role.role_id
+            );
+            assert!(
+                compiled.contains("if omitting it will not collapse or break the system"),
+                "role `{}` missing bright-line defensive/SHA ban",
+                role.role_id
+            );
+            assert!(
+                compiled.contains("SHA"),
+                "role `{}` missing SHA ban",
+                role.role_id
+            );
             if matches!(role.role_id, "explicit" | "ceo") {
                 assert!(
                     compiled.contains("Wake-Up Drive Loop"),
@@ -674,5 +689,16 @@ mod tests {
                 && reviewer.contains("dead/ceremony wrapper"),
             "reviewer prompt missing mandatory REWORK_REQUIRED/file:line/dead-wrapper enforcement"
         );
+        for board_role in ["ceo", "explicit", "implicit", "worker", "reviewer", "tech_master"] {
+            let compiled = compile_role_prompt(board_role).expect("compile board-aware role");
+            assert!(
+                compiled.contains("[Board]"),
+                "role `{board_role}` missing [Board] Ontology trigger"
+            );
+            assert!(
+                compiled.contains("board.post"),
+                "role `{board_role}` missing board.post guidance"
+            );
+        }
     }
 }

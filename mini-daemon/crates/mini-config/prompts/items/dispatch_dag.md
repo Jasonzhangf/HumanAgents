@@ -10,3 +10,4 @@
   2. Scope & Path: target files, `workspaceCwd`, and read-only vs write access.
   3. Boundaries: non-goals and when to stop and report back.
   4. Done Condition: exact answers (`file:line`) or verify command to pass.
+- **Scoped Board `@mention` collaboration**: Task dispatch (`swarm.spawn`), handoffs/steers (`swarm.send`), and review requests flow through the Scoped Board with `@<role/agent>` mentions. Use `ledger.op(op="board.post", kind="assign"|"handoff"|"progress"|"question"|"blocker"|"review_ok", body="@<target> ...")` for visible board replies, comments, and progress updates.
