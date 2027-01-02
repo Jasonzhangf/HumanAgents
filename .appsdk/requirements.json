@@ -1619,9 +1619,36 @@
         "version": 1
       },
       "version": 60
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "把这些监控做成可插拔遥测，支持新增模块，通过 zterm relay 拉取并用 zterm 存储中转站作为遥测存储路径",
+          "role": "user",
+          "source": "user request 2027-01-02 (pluggable telemetry plugin via zterm relay & zterm file hub)"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-plugin-telemetry-zterm-hub-v1-20270102",
+        "requirement_id": "humanagent-plugin-telemetry-zterm-hub",
+        "text": "Add pluggable Sidecar plugin plugin-telemetry with 5 built-in collectors (runtime.health, lifecycle.dispatch, lifecycle.hierarchy, kv.cache, resource.reclaim), dynamic external command/http modules under ~/.humanagent/telemetry/modules/*.json, dual-write local + ZTerm File Hub storage (local mount or zterm hub put/list/get), and ZTerm Relay pull endpoints (/api/telemetry/*); sink shared locate_zterm_binary and lookup_kv_rule helpers into plugin-common/mini-config.\nappsdk-feature: {\"feature_id\":\"FEAT-plugin-telemetry-zterm-hub\",\"files\":[\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/crates/mini-skeleton/src/http/handlers_plugins.rs\",\"mini-daemon/crates/mini-skeleton/src/http/op_dispatch_table.rs\",\"mini-daemon/plugins/common/src/helpers.rs\",\"mini-daemon/plugins/plugin-telemetry/src/collectors.rs\",\"mini-daemon/plugins/plugin-telemetry/src/main.rs\",\"mini-daemon/plugins/plugin-telemetry/src/storage.rs\",\"mini-daemon/plugins/plugin-zterm/src/main.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p plugin-telemetry -p plugin-zterm -p mini-config -p mini-operators --lib --bins --tests --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "把这些监控做成可插拔遥测，支持新增模块，通过 zterm relay 拉取并用 zterm 存储中转站作为遥测存储路径",
+          "role": "user",
+          "source": "user request 2027-01-02 (pluggable telemetry plugin via zterm relay & zterm file hub)"
+        },
+        "requirement_id": "humanagent-plugin-telemetry-zterm-hub",
+        "status": "active",
+        "text": "Add pluggable Sidecar plugin plugin-telemetry with 5 built-in collectors (runtime.health, lifecycle.dispatch, lifecycle.hierarchy, kv.cache, resource.reclaim), dynamic external command/http modules under ~/.humanagent/telemetry/modules/*.json, dual-write local + ZTerm File Hub storage (local mount or zterm hub put/list/get), and ZTerm Relay pull endpoints (/api/telemetry/*); sink shared locate_zterm_binary and lookup_kv_rule helpers into plugin-common/mini-config.\nappsdk-feature: {\"feature_id\":\"FEAT-plugin-telemetry-zterm-hub\",\"files\":[\"mini-daemon/crates/mini-config/src/tables_dispatch.rs\",\"mini-daemon/crates/mini-skeleton/src/http/handlers_plugins.rs\",\"mini-daemon/crates/mini-skeleton/src/http/op_dispatch_table.rs\",\"mini-daemon/plugins/common/src/helpers.rs\",\"mini-daemon/plugins/plugin-telemetry/src/collectors.rs\",\"mini-daemon/plugins/plugin-telemetry/src/main.rs\",\"mini-daemon/plugins/plugin-telemetry/src/storage.rs\",\"mini-daemon/plugins/plugin-zterm/src/main.rs\"],\"acceptance_cmd\":\"bash mini-daemon/scripts/check-governance.sh && cargo test --manifest-path mini-daemon/Cargo.toml -p plugin-telemetry -p plugin-zterm -p mini-config -p mini-operators --lib --bins --tests --quiet\"}",
+        "version": 1
+      },
+      "version": 61
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 60
+  "version": 61
 }

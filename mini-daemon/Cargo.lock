@@ -959,6 +959,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-telemetry"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "mini-config",
+ "plugin-common",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "plugin-zterm"
 version = "0.1.0"
 dependencies = [

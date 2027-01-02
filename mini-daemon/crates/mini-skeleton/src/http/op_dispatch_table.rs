@@ -110,6 +110,10 @@ pub(crate) const PLUGIN_QUERY_METHOD_TABLE: &[(&str, &str)] = &[
     ("patrol.jobs", "patrol.list"),
     ("qqbot.status", "qqbot.status"),
     ("provider.quota", "provider.list"),
+    ("telemetry.snapshot", "telemetry.collect"),
+    ("telemetry.modules", "telemetry.modules"),
+    ("telemetry.history", "telemetry.history"),
+    ("telemetry.storage", "telemetry.storage_status"),
 ];
 
 pub(crate) fn resolve_plugin_query_method(route_key: &str) -> &str {

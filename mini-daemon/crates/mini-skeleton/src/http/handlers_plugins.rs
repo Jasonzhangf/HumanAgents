@@ -532,6 +532,22 @@ pub async fn patrol_status(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, J
     forward_plugin(&rt, "plugin-patrol", "patrol.status", json!({})).await
 }
 
+pub async fn telemetry_snapshot(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
+    forward_plugin(&rt, "plugin-telemetry", "telemetry.collect", json!({})).await
+}
+
+pub async fn telemetry_modules(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
+    forward_plugin(&rt, "plugin-telemetry", "telemetry.modules", json!({})).await
+}
+
+pub async fn telemetry_history(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
+    forward_plugin(&rt, "plugin-telemetry", "telemetry.history", json!({})).await
+}
+
+pub async fn telemetry_storage(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
+    forward_plugin(&rt, "plugin-telemetry", "telemetry.storage_status", json!({})).await
+}
+
 pub async fn browser_nodes(State(rt): State<Arc<MiniRuntime>>) -> (StatusCode, Json<Value>) {
     forward_plugin(&rt, "plugin-browser", "browser.nodes", json!({})).await
 }

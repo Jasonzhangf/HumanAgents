@@ -142,6 +142,15 @@ pub const RESOURCE_OP_DISPATCH_TABLE: &[ResourceOpSpec] = &[
     op_spec("patrol.update", "patrol", "plugin-patrol", "global_patrol_singleton"),
     op_spec("patrol.trigger", "patrol", "plugin-patrol", "global_patrol_singleton"),
     op_spec("patrol.delete", "patrol", "plugin-patrol", "global_patrol_singleton"),
+    // telemetry.* (8)
+    op_spec("telemetry.collect", "telemetry", "plugin-telemetry", "project_scoped"),
+    op_spec("telemetry.module_register", "telemetry", "plugin-telemetry", "human_or_tech_master"),
+    op_spec("telemetry.module_toggle", "telemetry", "plugin-telemetry", "human_or_tech_master"),
+    op_spec("telemetry.module_remove", "telemetry", "plugin-telemetry", "human_or_tech_master"),
+    op_spec("telemetry.configure_storage", "telemetry", "plugin-telemetry", "human_only"),
+    op_spec("telemetry.push_hub", "telemetry", "plugin-telemetry", "project_scoped"),
+    op_spec("telemetry.pull_hub", "telemetry", "plugin-telemetry", "project_scoped"),
+    op_spec("telemetry.relay_pull", "telemetry", "plugin-telemetry", "project_scoped"),
     // project.* (6)
     op_spec("project.review", "project", "kernel.runtime", "project_scoped"),
     op_spec("project.audit_dead_upstream", "project", "kernel.runtime", "project_scoped"),
@@ -300,6 +309,10 @@ pub const RESOURCE_QUERY_DISPATCH_TABLE: &[ResourceQuerySpec] = &[
     query_spec("memory.reconcile", "MemoryEntry", "kernel.store", "readonly_query"),
     query_spec("memory.stored", "MemoryEntry", "kernel.store", "readonly_query"),
     query_spec("patrol.jobs", "Workspace", "plugin-patrol", "readonly_query"),
+    query_spec("telemetry.snapshot", "Workspace", "plugin-telemetry", "readonly_query"),
+    query_spec("telemetry.modules", "Workspace", "plugin-telemetry", "readonly_query"),
+    query_spec("telemetry.history", "Workspace", "plugin-telemetry", "readonly_query"),
+    query_spec("telemetry.storage", "Workspace", "plugin-telemetry", "readonly_query"),
     query_spec("plugin.cordis_graph", "DynamicPlugin", "kernel.plugin_host", "readonly_query"),
     query_spec("plugin.list", "DynamicPlugin", "kernel.plugin_host", "readonly_query"),
     query_spec("plugin.rehearsal_receipts", "DynamicPlugin", "kernel.plugin_host", "readonly_query"),
@@ -378,6 +391,10 @@ pub const HTTP_ROUTE_MANIFEST: &[HttpRouteSpec] = &[
     route_spec("/api/qqbot/inbound", "POST", "qqbot.inbound", "plugin-qqbot"),
     route_spec("/api/patrol/{project_id}/receive", "POST", "patrol.receive", "plugin-patrol"),
     route_spec("/api/patrol/events", "GET/POST", "patrol.events", "plugin-patrol"),
+    route_spec("/api/telemetry/snapshot", "GET", "telemetry.snapshot", "plugin-telemetry"),
+    route_spec("/api/telemetry/modules", "GET", "telemetry.modules", "plugin-telemetry"),
+    route_spec("/api/telemetry/history", "GET", "telemetry.history", "plugin-telemetry"),
+    route_spec("/api/telemetry/storage", "GET", "telemetry.storage", "plugin-telemetry"),
     route_spec("/api/browser/nodes", "GET", "browser.nodes", "plugin-browser"),
     route_spec("/api/browser/op", "POST", "browser.op", "plugin-browser"),
     route_spec("/api/browser/frame", "GET", "browser.frame", "plugin-browser"),
@@ -521,6 +538,7 @@ pub const PLUGIN_RPC_TIMEOUT_TABLE: &[(&str, u64)] = &[
     ("plugin-browser", 90),
     ("plugin-mcp", 60),
     ("plugin-cua", 60),
+    ("plugin-telemetry", 60),
 ];
 
 // @table:protocols id=mini_config.schedule_op_methods direction=req_out protocol=patrol_rpc
@@ -708,6 +726,21 @@ pub fn lookup_task_journal_event(kind: &str) -> Result<Option<&'static TaskJourn
     appsdk_table_engine::find_rule(TASK_JOURNAL_EVENT_TABLE, |row| row.kind == kind)
 }
 
+/// Shared key lookup helper over static `(&str, T)` rule tables (exact or ASCII case-insensitive).
+pub fn lookup_kv_rule<T: Copy>(table: &[(&str, T)], raw: &str, ignore_case: bool) -> Option<T> {
+    let trimmed = raw.trim();
+    appsdk_table_engine::find_rule(table, |(k, _)| {
+        if ignore_case {
+            k.eq_ignore_ascii_case(trimmed)
+        } else {
+            *k == trimmed
+        }
+    })
+    .ok()
+    .flatten()
+    .map(|(_, v)| *v)
+}
+
 /// Look up a `POST /api/op/{resource}/{id}` dispatch rule uniquely via `appsdk_table_engine::find_rule`.
 pub fn lookup_resource_op(op: &str) -> Result<Option<&'static ResourceOpSpec>, &'static str> {
     appsdk_table_engine::find_rule(RESOURCE_OP_DISPATCH_TABLE, |row| row.op == op)
@@ -727,7 +760,7 @@ mod tests {
         for row in TASK_JOURNAL_EVENT_TABLE {
             assert!(lookup_task_journal_event(row.kind).expect("unique kind").is_some());
         }
-        assert_eq!(RESOURCE_OP_DISPATCH_TABLE.len(), 145);
+        assert_eq!(RESOURCE_OP_DISPATCH_TABLE.len(), 153);
         for row in RESOURCE_OP_DISPATCH_TABLE {
             assert!(lookup_resource_op(row.op).expect("unique op").is_some());
         }
@@ -747,11 +780,11 @@ mod tests {
                 "expected restored op `{restored}`"
             );
         }
-        assert_eq!(RESOURCE_QUERY_DISPATCH_TABLE.len(), 40);
+        assert_eq!(RESOURCE_QUERY_DISPATCH_TABLE.len(), 44);
         for row in RESOURCE_QUERY_DISPATCH_TABLE {
             assert!(lookup_resource_query(row.route).expect("unique query").is_some());
         }
-        assert_eq!(HTTP_ROUTE_MANIFEST.len(), 114);
+        assert_eq!(HTTP_ROUTE_MANIFEST.len(), 118);
         assert!(HTTP_ROUTE_MANIFEST
             .iter()
             .any(|r| r.path == "/api/projects/{project_id}/swarm-board"));

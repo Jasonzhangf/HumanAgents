@@ -78,6 +78,20 @@ pub fn locate_cli_binary(env_override: &str, bin_name: &str) -> Option<PathBuf> 
     None
 }
 
+/// Shared `zterm` CLI locator (`HA_ZTERM_BIN` -> `PATH` -> `~/.local/bin/zterm`).
+pub fn locate_zterm_binary() -> Option<PathBuf> {
+    if let Some(p) = locate_cli_binary("HA_ZTERM_BIN", "zterm") {
+        return Some(p);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let local_bin = PathBuf::from(home).join(".local").join("bin").join("zterm");
+        if local_bin.is_file() {
+            return Some(local_bin);
+        }
+    }
+    None
+}
+
 const TRUTHY_FLAGS: &[&str] = &["1", "true", "TRUE", "yes"];
 
 const HERMETIC_MODES: &[&str] = &["echo", "hermetic", "mock", "rehearsal"];

@@ -295,8 +295,8 @@ fn review_gate_decouples_delivery_acceptance_from_turn_end() {
 
 #[test]
 fn op_and_query_adjudicate_chips_cover_all_145_ops_and_40_queries() {
-    assert_eq!(RESOURCE_OP_DISPATCH_TABLE.len(), 145);
-    assert_eq!(RESOURCE_QUERY_DISPATCH_TABLE.len(), 40);
+    assert_eq!(RESOURCE_OP_DISPATCH_TABLE.len(), 153);
+    assert_eq!(RESOURCE_QUERY_DISPATCH_TABLE.len(), 44);
 
     let op_chip = op_route_adjudicate_chip();
     for spec in RESOURCE_OP_DISPATCH_TABLE {
