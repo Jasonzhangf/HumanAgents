@@ -404,27 +404,43 @@ impl JsonlStore {
     /// List all task IDs under `tasks/` having either `journal.jsonl` or `snapshot.json`.
     pub fn list_task_ids(&self) -> StoreResult<Vec<String>> {
         let dir = self.tasks_dir();
-        let entries = match fs::read_dir(&dir) {
-            Ok(it) => it,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(StoreError::io(&dir, e)),
-        };
-        let mut ids = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| StoreError::io(&dir, e))?;
-            let path = entry.path();
-            if !path.is_dir() {
+        let mut scan_attempt: usize = 0;
+        loop {
+            let entries = match read_dir_retry_eintr(&dir) {
+                Ok(it) => it,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(e) => return Err(StoreError::io(&dir, e)),
+            };
+            let mut ids = Vec::new();
+            let mut interrupted = false;
+            for entry in entries {
+                let entry = match entry {
+                    Ok(ev) => ev,
+                    Err(e) if e.kind() == ErrorKind::Interrupted && scan_attempt < 3 => {
+                        interrupted = true;
+                        break;
+                    }
+                    Err(e) => return Err(StoreError::io(&dir, e)),
+                };
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                if !path.join("journal.jsonl").exists() && !path.join("snapshot.json").exists() {
+                    continue;
+                }
+                if let Some(id) = entry.file_name().to_str() {
+                    ids.push(id.to_string());
+                }
+            }
+            if interrupted {
+                scan_attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100 * scan_attempt as u64));
                 continue;
             }
-            if !path.join("journal.jsonl").exists() && !path.join("snapshot.json").exists() {
-                continue;
-            }
-            if let Some(id) = entry.file_name().to_str() {
-                ids.push(id.to_string());
-            }
+            ids.sort();
+            return Ok(ids);
         }
-        ids.sort();
-        Ok(ids)
     }
 
     /// Rebuild a `TaskSnapshot` by streaming `tasks/<id>/journal.jsonl` (when present on disk,
@@ -608,6 +624,49 @@ impl JsonlStore {
             }
         }
         Ok(out)
+    }
+}
+
+fn read_dir_retry_eintr(dir: &Path) -> std::io::Result<fs::ReadDir> {
+    const DELAYS_MS: &[u64] = &[100, 250, 500, 1_000, 2_000];
+    let mut attempt: usize = 0;
+    loop {
+        match fs::read_dir(dir) {
+            Ok(it) => return Ok(it),
+            Err(e) if e.kind() == ErrorKind::Interrupted && attempt < DELAYS_MS.len() => {
+                std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[attempt]));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_task_ids_returns_sorted_task_dirs_and_ignores_non_tasks() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = PathBuf::from(format!("/Volumes/extension/tmp/humanagent/wal-list-test-{stamp}"));
+        let store = JsonlStore::new(&root);
+        let tdir_b = root.join("tasks").join("task-b");
+        let tdir_a = root.join("tasks").join("task-a");
+        let empty = root.join("tasks").join("not-a-task");
+        fs::create_dir_all(&tdir_b).expect("mkdir b");
+        fs::create_dir_all(&tdir_a).expect("mkdir a");
+        fs::create_dir_all(&empty).expect("mkdir empty");
+        fs::write(tdir_b.join("journal.jsonl"), "").expect("journal b");
+        fs::write(tdir_a.join("snapshot.json"), "{}").expect("snap a");
+        fs::write(root.join("tasks").join("stray.txt"), "x").expect("stray");
+
+        let ids = store.list_task_ids().expect("list_task_ids");
+        assert_eq!(ids, vec!["task-a".to_string(), "task-b".to_string()]);
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }
 
